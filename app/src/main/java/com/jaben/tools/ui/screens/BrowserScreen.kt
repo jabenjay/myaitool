@@ -17,7 +17,12 @@ import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
+import android.os.Message
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import androidx.compose.material.icons.rounded.AutoAwesome
 import com.jaben.tools.data.AdBlockManager
+import com.jaben.tools.data.BrowserCleanModeHelper
 import com.jaben.tools.data.GitHubMirrorHelper
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.Checkbox
@@ -295,6 +300,8 @@ fun BrowserScreen(
     var customDomains by remember { mutableStateOf(adBlockManager.getCustomDomains()) }
     var compiledAdRules by remember { mutableStateOf(adBlockManager.compileActiveRules()) }
     val currentAdBlockEnabled by rememberUpdatedState(adBlockEnabled)
+    var cleanModeEnabled by remember { mutableStateOf(BrowserCleanModeHelper.isEnabled(context)) }
+    val currentCleanModeEnabled by rememberUpdatedState(cleanModeEnabled)
     val currentCompiledAdRules by rememberUpdatedState(compiledAdRules)
 
     var detectedVideoUrl by remember { mutableStateOf<String?>(null) }
@@ -761,7 +768,7 @@ fun BrowserScreen(
                                 request: WebResourceRequest?
                             ): android.webkit.WebResourceResponse? {
                                 val reqUrl = request?.url?.toString().orEmpty()
-                                if (currentAdBlockEnabled && request != null && !request.isForMainFrame) {
+                                if ((currentAdBlockEnabled || currentCleanModeEnabled) && request != null && !request.isForMainFrame) {
                                     if (adBlockManager.shouldBlock(reqUrl, currentCompiledAdRules)) {
                                         return AdBlockManager.emptyResponse()
                                     }
@@ -806,8 +813,13 @@ fun BrowserScreen(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): Boolean {
+                                val reqUrl = request?.url?.toString().orEmpty()
                                 val scheme = request?.url?.scheme?.lowercase() ?: return true
-                                return scheme != "http" && scheme != "https"
+                                if (scheme != "http" && scheme != "https") return true
+                                if (currentCleanModeEnabled && adBlockManager.shouldBlock(reqUrl, currentCompiledAdRules)) {
+                                    return true
+                                }
+                                return false
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -825,8 +837,11 @@ fun BrowserScreen(
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
-                                if (currentAdBlockEnabled) {
+                                if (currentAdBlockEnabled || currentCleanModeEnabled) {
                                     view?.evaluateJavascript(AdBlockManager.COSMETIC_JS, null)
+                                }
+                                if (currentCleanModeEnabled) {
+                                    view?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_GUARD_JS, null)
                                 }
                                 view?.evaluateJavascript(VIDEO_DETECTOR_JS, null)
                             }
@@ -848,6 +863,15 @@ fun BrowserScreen(
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
+                                if (currentCleanModeEnabled) {
+                                    view?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_GUARD_JS, null)
+                                    view?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_JS, null)
+                                    view?.postDelayed({
+                                        if (currentCleanModeEnabled) {
+                                            view.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_JS, null)
+                                        }
+                                    }, 1100)
+                                }
                             }
 
                             override fun onReceivedError(
@@ -891,6 +915,56 @@ fun BrowserScreen(
 
                             override fun onHideCustomView() {
                                 exitVideoFullscreen()
+                            }
+
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?
+                            ): Boolean {
+                                if (currentCleanModeEnabled) return false
+                                return super.onCreateWindow(view, isDialog, isUserGesture, resultMsg)
+                            }
+
+                            override fun onJsAlert(
+                                view: WebView?,
+                                url: String?,
+                                message: String?,
+                                result: JsResult?
+                            ): Boolean {
+                                if (currentCleanModeEnabled) {
+                                    result?.cancel()
+                                    return true
+                                }
+                                return super.onJsAlert(view, url, message, result)
+                            }
+
+                            override fun onJsConfirm(
+                                view: WebView?,
+                                url: String?,
+                                message: String?,
+                                result: JsResult?
+                            ): Boolean {
+                                if (currentCleanModeEnabled) {
+                                    result?.cancel()
+                                    return true
+                                }
+                                return super.onJsConfirm(view, url, message, result)
+                            }
+
+                            override fun onJsPrompt(
+                                view: WebView?,
+                                url: String?,
+                                message: String?,
+                                defaultValue: String?,
+                                result: JsPromptResult?
+                            ): Boolean {
+                                if (currentCleanModeEnabled) {
+                                    result?.cancel()
+                                    return true
+                                }
+                                return super.onJsPrompt(view, url, message, defaultValue, result)
                             }
                         }
 
@@ -1931,7 +2005,64 @@ fun BrowserScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.weight(1f))
+                    // 4. 清爽模式
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                val next = !cleanModeEnabled
+                                cleanModeEnabled = next
+                                BrowserCleanModeHelper.setEnabled(context, next)
+                                showMenuSheet = false
+                                Toast.makeText(
+                                    context,
+                                    if (next) "已开启清爽模式" else "已关闭清爽模式",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                runCatching {
+                                    if (next) {
+                                        webViewRef?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_GUARD_JS, null)
+                                        webViewRef?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_JS, null)
+                                    } else {
+                                        webViewRef?.reload()
+                                    }
+                                }
+                            }
+                            .padding(vertical = 10.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (cleanModeEnabled) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            },
+                            modifier = Modifier.size(46.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = "清爽模式",
+                                    tint = if (cleanModeEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (cleanModeEnabled) "清爽模式·开" else "清爽模式·关",
+                            fontSize = 12.sp,
+                            color = if (cleanModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 // Row 2 (4 columns reserved)
