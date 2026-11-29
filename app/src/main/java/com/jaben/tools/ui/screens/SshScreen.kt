@@ -1121,7 +1121,6 @@ fun SshScreen(
                                     Text("磁盘: ${serverStatus.diskInfo}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
                             }
-                            }
                         }
 
                         Spacer(modifier = Modifier.height(8.dp))
@@ -1148,44 +1147,47 @@ fun SshScreen(
                                     keyboardController?.show()
                                 }
                         ) {
-                            SelectionContainer {
-                                LazyColumn(
-                                    state = termListState,
-                                    modifier = Modifier.fillMaxSize().padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                            LazyColumn(
+                                state = termListState,
+                                modifier = Modifier.fillMaxSize().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 if (terminalLog.isNotBlank()) {
                                     item {
-                                        Text(
-                                            text = terminalLog.trim(),
-                                            color = Color(0xFF9FB0C3),
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.5.sp
-                                        )
+                                        SelectionContainer {
+                                            Text(
+                                                text = terminalLog.trim(),
+                                                color = Color(0xFF9FB0C3),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
                                     }
                                 }
                                 items(terminalBlocks, key = { it.id }) { block ->
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 2.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = "${if (isRootMode) "#" else "$"} ${block.command}",
-                                            color = if (isRootMode) Color(0xFFF59E0B) else Color(0xFF59D98C),
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 12.sp
-                                        )
-                                        if (block.output.isNotEmpty()) {
+                                    SelectionContainer {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 2.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
                                             Text(
-                                                text = block.output,
-                                                color = if (block.isError) Color(0xFFF87171) else Color(0xFFE6EDF3),
+                                                text = "${if (isRootMode) "#" else "$"} ${block.command}",
+                                                color = if (isRootMode) Color(0xFFF59E0B) else Color(0xFF59D98C),
                                                 fontFamily = FontFamily.Monospace,
-                                                fontSize = 12.sp,
-                                                lineHeight = 17.sp
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 12.sp
                                             )
+                                            if (block.output.isNotEmpty()) {
+                                                Text(
+                                                    text = block.output,
+                                                    color = if (block.isError) Color(0xFFF87171) else Color(0xFFE6EDF3),
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 17.sp
+                                                )
+                                            }
                                         }
                                     }
                                 }
