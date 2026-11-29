@@ -11,6 +11,8 @@
 		A1B2C3D4E5F6000100000001 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D4E5F6000100000003 /* NIOCore */; };
 		A1B2C3D4E5F6000100000002 /* NIOFoundationCompat in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D4E5F6000100000004 /* NIOFoundationCompat */; };
 		56F58C9D70824AB8B5775B4D /* SshView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDAC0B5BE3B04239B98ED5D7 /* Tools/SshView.swift */; };
+		A7E1C2D3E4F5000100000001 /* DownloaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1C2D3E4F5000100000003 /* Tools/DownloaderView.swift */; };
+		A7E1C2D3E4F5000100000002 /* UniversalDownloaderEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1C2D3E4F5000100000004 /* Data/UniversalDownloaderEngine.swift */; };
 		998197B811994D599530A981 /* SshRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3179DB5F81BA40FAAF7FAB27 /* Data/SshRepository.swift */; };
 		BA8D610C02344638BE96EC7C /* BrowserDownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A7EEE57C065484BA412309C /* Data/BrowserDownloadManager.swift */; };
 		5BDA3C96835B430FA748B72D /* BookmarkManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0428A502B9A4EC8A9FDC9C4 /* Data/BookmarkManager.swift */; };
@@ -45,6 +47,8 @@
 
 /* Begin PBXFileReference section */
 		BDAC0B5BE3B04239B98ED5D7 /* Tools/SshView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SshView.swift"; path = "Tools/SshView.swift"; sourceTree = "<group>"; };
+		A7E1C2D3E4F5000100000003 /* Tools/DownloaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DownloaderView.swift"; path = "Tools/DownloaderView.swift"; sourceTree = "<group>"; };
+		A7E1C2D3E4F5000100000004 /* Data/UniversalDownloaderEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "UniversalDownloaderEngine.swift"; path = "Data/UniversalDownloaderEngine.swift"; sourceTree = "<group>"; };
 		3179DB5F81BA40FAAF7FAB27 /* Data/SshRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SshRepository.swift"; path = "Data/SshRepository.swift"; sourceTree = "<group>"; };
 		6A7EEE57C065484BA412309C /* Data/BrowserDownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserDownloadManager.swift"; path = "Data/BrowserDownloadManager.swift"; sourceTree = "<group>"; };
 		D0428A502B9A4EC8A9FDC9C4 /* Data/BookmarkManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookmarkManager.swift; path = Data/BookmarkManager.swift; sourceTree = "<group>"; };
@@ -234,6 +238,8 @@
 				B24653E7F0BF78024AC7142F /* AppUpdateChecker.swift in Sources */,
 				5BDA3C96835B430FA748B72D /* BookmarkManager.swift in Sources */,
 				56F58C9D70824AB8B5775B4D /* SshView.swift in Sources */,
+				A7E1C2D3E4F5000100000001 /* DownloaderView.swift in Sources */,
+				A7E1C2D3E4F5000100000002 /* UniversalDownloaderEngine.swift in Sources */,
 				998197B811994D599530A981 /* SshRepository.swift in Sources */,
 				BA8D610C02344638BE96EC7C /* BrowserDownloadManager.swift in Sources */,
 				C7107DFAF3715C9C525EE475 /* GitHubMirrorHelper.swift in Sources */,

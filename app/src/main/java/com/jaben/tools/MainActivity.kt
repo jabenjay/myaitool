@@ -106,6 +106,7 @@ import com.jaben.tools.ui.screens.Base64Screen
 import com.jaben.tools.ui.screens.BrowserScreen
 import com.jaben.tools.ui.screens.FileCompressorScreen
 import com.jaben.tools.ui.screens.PushGitScreen
+import com.jaben.tools.ui.screens.DownloaderScreen
 import com.jaben.tools.ui.screens.FormatFactoryScreen
 import com.jaben.tools.ui.screens.StorageSettingsScreen
 import com.jaben.tools.ui.screens.LayoutSettingsScreen
@@ -409,6 +410,7 @@ fun PocketToolboxApp(
                                     when (toolId) {
                                         "base64" -> navController.navigate("tool/base64")
                                         "browser" -> navController.navigate("tool/browser")
+                                        "downloader" -> navController.navigate("tool/downloader")
                                         "qr" -> navController.navigate("tool/qr")
                                         "format_factory" -> navController.navigate("tool/format_factory")
                                         "compressor" -> navController.navigate("tool/compressor")
@@ -463,7 +465,7 @@ fun PocketToolboxApp(
                         onTestProxyNode = { proxyManager.testNode(it) },
                         onTestAllProxies = { proxyManager.testAllNodes() },
                         downloadItems = downloadItems,
-                        onStartDownload = { url, ua, cd, mime, len, name, dirPath, treeUri -> downloadManager.startDownload(url, ua, cd, mime, len, name, dirPath, treeUri) },
+                        onStartDownload = { url, ua, cd, mime, len, name, dirPath, treeUri, refUrl -> downloadManager.startDownload(url, ua, cd, mime, len, name, dirPath, treeUri, refUrl) },
                         onCancelDownload = { downloadManager.cancelDownload(it) },
                         onRemoveDownload = { downloadManager.removeRecord(it) },
                         onClearFinishedDownloads = { downloadManager.clearFinished() },
@@ -492,6 +494,16 @@ fun PocketToolboxApp(
                                     }
                                 }
                             )
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable("tool/downloader") {
+                    DownloaderScreen(
+                        proxyManager = proxyManager,
+                        onOpenInBrowser = { targetUrl ->
+                            val encoded = Uri.encode(targetUrl)
+                            navController.navigate("tool/browser?url=$encoded")
                         },
                         onBack = { navController.popBackStack() }
                     )

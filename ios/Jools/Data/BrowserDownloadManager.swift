@@ -1,4 +1,5 @@
 import Foundation
+import CommonCrypto
 
 enum BrowserDownloadStatus: String, Codable {
     case downloading
@@ -87,7 +88,8 @@ final class BrowserDownloadManager: ObservableObject {
         suggestedName: String? = nil,
         mimeType: String = "",
         customDirURL: URL? = nil,
-        customSubPath: String? = nil
+        customSubPath: String? = nil,
+        refererUrl: String? = nil
     ) {
         ensureDir()
         guard let url = URL(string: urlStr) else { return }
@@ -127,6 +129,13 @@ final class BrowserDownloadManager: ObservableObject {
                 do {
                     var req = URLRequest(url: candURL, timeoutInterval: 60)
                     req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+                    if let ref = refererUrl, !ref.isEmpty {
+                        req.setValue(ref, forHTTPHeaderField: "Referer")
+                        if let ru = URL(string: ref), let scheme = ru.scheme, let host = ru.host {
+                            let portStr = ru.port.map { ":\($0)" } ?? ""
+                            req.setValue("\(scheme)://\(host)\(portStr)", forHTTPHeaderField: "Origin")
+                        }
+                    }
 
                     let (bytes, response) = try await URLSession.shared.bytes(for: req)
                     if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -141,6 +150,13 @@ final class BrowserDownloadManager: ObservableObject {
                     if requiresBinary && respMime.contains("text/html") {
                         throw NSError(domain: "JoolsDownload", code: -2, userInfo: [
                             NSLocalizedDescriptionKey: "镜像返回了网页而非安装包"
+                        ])
+                    }
+                    let isVideoWanted = mimeType.lowercased().hasPrefix("video/") ||
+                        ["mp4", "mov", "mkv", "webm", "m4v", "ts", "m3u8"].contains(extLower)
+                    if isVideoWanted && respMime.contains("text/html") {
+                        throw NSError(domain: "JoolsDownload", code: -2, userInfo: [
+                            NSLocalizedDescriptionKey: "服务器返回了网页而非视频文件"
                         ])
                     }
 
@@ -175,10 +191,10 @@ final class BrowserDownloadManager: ObservableObject {
                         }
                     }
 
-                    let storedName = (customDirURL != nil || targetDir != downloadsDir)
+                    var storedName = (customDirURL != nil || targetDir != downloadsDir)
                         ? resolvedName
                         : "\(Int(Date().timeIntervalSince1970))_\(resolvedName)"
-                    let destURL = targetDir.appendingPathComponent(storedName)
+                    var destURL = targetDir.appendingPathComponent(storedName)
                     destURLToClean = destURL
                     if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
                     fm.createFile(atPath: destURL.path, contents: nil)
@@ -192,10 +208,31 @@ final class BrowserDownloadManager: ObservableObject {
                     var headerChecked = false
                     let needsZipHeader = ["ipa", "zip"].contains((resolvedName as NSString).pathExtension.lowercased())
 
+                    let isUrlM3u8 = candURL.pathExtension.lowercased() == "m3u8" || respMime.contains("mpegurl")
+                    var detectedM3u8 = isUrlM3u8
+                    var m3u8Checked = isUrlM3u8
+                    var m3u8Buffer = Data()
+
                     for try await byte in bytes {
                         if Task.isCancelled { throw CancellationError() }
+                        if detectedM3u8 {
+                            m3u8Buffer.append(byte)
+                            received += 1
+                            continue
+                        }
                         buffer.append(byte)
                         received += 1
+
+                        if !m3u8Checked && received >= 7 {
+                            m3u8Checked = true
+                            let head = String(data: buffer.prefix(16), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if head.hasPrefix("#EXTM3U") {
+                                detectedM3u8 = true
+                                m3u8Buffer.append(buffer)
+                                buffer.removeAll(keepingCapacity: true)
+                                continue
+                            }
+                        }
 
                         if needsZipHeader && !headerChecked && received >= 4 {
                             headerChecked = true
@@ -215,7 +252,42 @@ final class BrowserDownloadManager: ObservableObject {
                             }
                         }
                     }
-                    if !buffer.isEmpty {
+
+                    if detectedM3u8 {
+                        try handle.close()
+                        let playlistStr = String(data: m3u8Buffer, encoding: .utf8) ?? ""
+                        let hlsInfo = try await downloadHlsSegments(
+                            id: id,
+                            playlistUrl: response.url ?? candURL,
+                            playlistText: playlistStr,
+                            refererUrl: refererUrl ?? candStr,
+                            destURL: destURL
+                        )
+                        received = (try? fm.attributesOfItem(atPath: destURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+                        if !hlsInfo.isFmp4 && resolvedName.lowercased().hasSuffix(".m3u8") {
+                            let tsName = (resolvedName as NSString).deletingPathExtension + ".ts"
+                            let newDest = targetDir.appendingPathComponent(
+                                (customDirURL != nil || targetDir != downloadsDir)
+                                ? tsName
+                                : "\(Int(Date().timeIntervalSince1970))_\(tsName)"
+                            )
+                            try? fm.removeItem(at: newDest)
+                            try? fm.moveItem(at: destURL, to: newDest)
+                            resolvedName = tsName
+                            destURLToClean = newDest
+                        } else if !hlsInfo.isFmp4 && resolvedName.lowercased().hasSuffix(".mp4") {
+                            let tsName = (resolvedName as NSString).deletingPathExtension + ".ts"
+                            let newDest = targetDir.appendingPathComponent(
+                                (customDirURL != nil || targetDir != downloadsDir)
+                                ? tsName
+                                : "\(Int(Date().timeIntervalSince1970))_\(tsName)"
+                            )
+                            try? fm.removeItem(at: newDest)
+                            try? fm.moveItem(at: destURL, to: newDest)
+                            resolvedName = tsName
+                            destURLToClean = newDest
+                        }
+                    } else if !buffer.isEmpty {
                         try handle.write(contentsOf: buffer)
                     }
                     if needsZipHeader && received < 22 {
@@ -232,8 +304,9 @@ final class BrowserDownloadManager: ObservableObject {
                         items[idx].progress = 1.0
                         items[idx].downloadedBytes = received
                         items[idx].totalBytes = max(expected, received)
-                        items[idx].localFileName = storedName
-                        items[idx].customSavedPath = destURL.path
+                        let finalPath = destURLToClean?.path ?? destURL.path
+                        items[idx].localFileName = (finalPath as NSString).lastPathComponent
+                        items[idx].customSavedPath = finalPath
                         items[idx].importedToUnsignedIpa = importedIpa
                         saveMeta()
                     }
@@ -256,6 +329,196 @@ final class BrowserDownloadManager: ObservableObject {
             activeTasks.removeValue(forKey: id)
         }
         activeTasks[id] = task
+    }
+
+    private func fetchHlsData(url: URL, refererUrl: String?) async throws -> Data {
+        var req = URLRequest(url: url, timeoutInterval: 45)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        if let ref = refererUrl, !ref.isEmpty {
+            req.setValue(ref, forHTTPHeaderField: "Referer")
+            if let ru = URL(string: ref), let scheme = ru.scheme, let host = ru.host {
+                let portStr = ru.port.map { ":\($0)" } ?? ""
+                req.setValue("\(scheme)://\(host)\(portStr)", forHTTPHeaderField: "Origin")
+            }
+        }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "JoolsDownload", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"
+            ])
+        }
+        return data
+    }
+
+    private func parseHlsAttr(_ line: String, key: String) -> String? {
+        let pattern = "\(key)=(?:\"([^\"]*)\"|([^,]*))"
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else {
+            return nil
+        }
+        if let r1 = Range(match.range(at: 1), in: line) {
+            return String(line[r1]).trimmingCharacters(in: .whitespaces)
+        }
+        if let r2 = Range(match.range(at: 2), in: line) {
+            return String(line[r2]).trimmingCharacters(in: .whitespaces)
+        }
+        return nil
+    }
+
+    private func buildHlsIvData(ivHex: String?, seq: UInt64) -> Data {
+        var iv = [UInt8](repeating: 0, count: 16)
+        if let hex = ivHex, !hex.isEmpty {
+            let clean = hex.replacingOccurrences(of: "0x", with: "", options: .caseInsensitive)
+            let padded = String(repeating: "0", count: max(0, 32 - clean.count)) + clean
+            let tail = String(padded.suffix(32))
+            for i in 0..<16 {
+                let start = tail.index(tail.startIndex, offsetBy: i * 2)
+                let end = tail.index(start, offsetBy: 2)
+                iv[i] = UInt8(tail[start..<end], radix: 16) ?? 0
+            }
+            return Data(iv)
+        }
+        var s = seq
+        for i in stride(from: 15, through: 8, by: -1) {
+            iv[i] = UInt8(s & 0xFF)
+            s >>= 8
+        }
+        return Data(iv)
+    }
+
+    private func decryptAes128Cbc(data: Data, key: Data, iv: Data) -> Data? {
+        guard key.count == kCCKeySizeAES128, iv.count == kCCBlockSizeAES128 else { return nil }
+        let outLen = data.count + kCCBlockSizeAES128
+        var outBytes = [UInt8](repeating: 0, count: outLen)
+        var numBytesDecrypted: size_t = 0
+        let status = data.withUnsafeBytes { dataPtr in
+            key.withUnsafeBytes { keyPtr in
+                iv.withUnsafeBytes { ivPtr in
+                    CCCrypt(
+                        CCOperation(kCCDecrypt),
+                        CCAlgorithm(kCCAlgorithmAES),
+                        CCOptions(kCCOptionPKCS7Padding),
+                        keyPtr.baseAddress, kCCKeySizeAES128,
+                        ivPtr.baseAddress,
+                        dataPtr.baseAddress, data.count,
+                        &outBytes, outLen,
+                        &numBytesDecrypted
+                    )
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        return Data(bytes: outBytes, count: numBytesDecrypted)
+    }
+
+    private func downloadHlsSegments(
+        id: String,
+        playlistUrl: URL,
+        playlistText: String,
+        refererUrl: String?,
+        destURL: URL
+    ) async throws -> (isFmp4: Bool, Void) {
+        var mediaUrl = playlistUrl
+        var mediaText = playlistText
+
+        if mediaText.contains("#EXT-X-STREAM-INF") {
+            let lines = mediaText.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            var bestBw: Int64 = -1
+            var bestUri: String?
+            for i in 0..<lines.count {
+                let line = lines[i]
+                if line.hasPrefix("#EXT-X-STREAM-INF") {
+                    let bw = Int64(parseHlsAttr(line, key: "BANDWIDTH") ?? "0") ?? 0
+                    if let next = lines.dropFirst(i + 1).first(where: { !$0.isEmpty && !$0.hasPrefix("#") }), bw >= bestBw {
+                        bestBw = bw
+                        bestUri = next
+                    }
+                }
+            }
+            guard let chosen = bestUri, let resolved = URL(string: chosen, relativeTo: mediaUrl)?.absoluteURL else {
+                throw NSError(domain: "JoolsDownload", code: -5, userInfo: [NSLocalizedDescriptionKey: "未找到可用视频流"])
+            }
+            mediaUrl = resolved
+            let subData = try await fetchHlsData(url: mediaUrl, refererUrl: refererUrl)
+            mediaText = String(data: subData, encoding: .utf8) ?? ""
+        }
+
+        var mediaSeq: UInt64 = 0
+        var curKeyUri: URL?
+        var curKeyIv: String?
+        var mapUri: URL?
+        var segments: [(url: URL, seq: UInt64, keyUri: URL?, ivHex: String?)] = []
+
+        for rawLine in mediaText.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            if line.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
+                mediaSeq = UInt64(line.replacingOccurrences(of: "#EXT-X-MEDIA-SEQUENCE:", with: "").trimmingCharacters(in: .whitespaces)) ?? 0
+            } else if line.hasPrefix("#EXT-X-KEY:") {
+                let method = (parseHlsAttr(line, key: "METHOD") ?? "NONE").uppercased()
+                if method == "NONE" {
+                    curKeyUri = nil
+                    curKeyIv = nil
+                } else if method == "AES-128" {
+                    if let u = parseHlsAttr(line, key: "URI") {
+                        curKeyUri = URL(string: u, relativeTo: mediaUrl)?.absoluteURL
+                    }
+                    curKeyIv = parseHlsAttr(line, key: "IV")
+                }
+            } else if line.hasPrefix("#EXT-X-MAP:") {
+                if mapUri == nil, let u = parseHlsAttr(line, key: "URI") {
+                    mapUri = URL(string: u, relativeTo: mediaUrl)?.absoluteURL
+                }
+            } else if !line.hasPrefix("#") {
+                if let segUrl = URL(string: line, relativeTo: mediaUrl)?.absoluteURL {
+                    segments.append((segUrl, mediaSeq + UInt64(segments.count), curKeyUri, curKeyIv))
+                }
+            }
+        }
+
+        guard !segments.isEmpty else {
+            throw NSError(domain: "JoolsDownload", code: -6, userInfo: [NSLocalizedDescriptionKey: "播放列表中没有视频分片"])
+        }
+
+        if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
+        fm.createFile(atPath: destURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: destURL)
+        defer { try? handle.close() }
+
+        var keyCache: [URL: Data] = [:]
+        var totalDownloaded: Int64 = 0
+        let totalCount = segments.count
+
+        if let initUrl = mapUri {
+            let initData = try await fetchHlsData(url: initUrl, refererUrl: refererUrl)
+            try handle.write(contentsOf: initData)
+            totalDownloaded += Int64(initData.count)
+        }
+
+        for (idx, seg) in segments.enumerated() {
+            if Task.isCancelled { throw CancellationError() }
+            var segData = try await fetchHlsData(url: seg.url, refererUrl: refererUrl)
+            if let kUrl = seg.keyUri {
+                let keyData: Data
+                if let cached = keyCache[kUrl] {
+                    keyData = cached
+                } else {
+                    let fetched = try await fetchHlsData(url: kUrl, refererUrl: refererUrl)
+                    keyCache[kUrl] = fetched
+                    keyData = fetched
+                }
+                let iv = buildHlsIvData(ivHex: seg.ivHex, seq: seg.seq)
+                if let dec = decryptAes128Cbc(data: segData, key: keyData, iv: iv) {
+                    segData = dec
+                }
+            }
+            try handle.write(contentsOf: segData)
+            totalDownloaded += Int64(segData.count)
+            let estTotal = Int64((Double(totalDownloaded) / Double(idx + 1)) * Double(totalCount))
+            updateProgress(id: id, downloaded: totalDownloaded, total: max(estTotal, totalDownloaded), fileName: (destURL.lastPathComponent))
+        }
+
+        return (mapUri != nil, ())
     }
 
     private func updateProgress(id: String, downloaded: Int64, total: Int64, fileName: String) {

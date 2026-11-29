@@ -10,6 +10,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Menu
@@ -65,6 +66,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.CookieManager
 import android.content.Intent
 import android.net.Uri
 import android.webkit.WebViewClient
@@ -224,7 +226,7 @@ fun BrowserScreen(
     onTestProxyNode: (String) -> Unit,
     onTestAllProxies: () -> Unit,
     downloadItems: List<DownloadTaskItem>,
-    onStartDownload: (url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long, customFileName: String?, customDirPath: String?, customTreeUri: Uri?) -> Unit,
+    onStartDownload: (url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long, customFileName: String?, customDirPath: String?, customTreeUri: Uri?, refererUrl: String?) -> Unit,
     onCancelDownload: (String) -> Unit,
     onRemoveDownload: (String) -> Unit,
     onClearFinishedDownloads: () -> Unit,
@@ -308,6 +310,8 @@ fun BrowserScreen(
     var historyItems by remember { mutableStateOf(historyManager.getHistory()) }
     var showMenuSheet by remember { mutableStateOf(false) }
     var showAdBlockRulesDialog by remember { mutableStateOf(false) }
+    var showDevToolsDialog by remember { mutableStateOf(false) }
+    var extractedCookiesText by remember { mutableStateOf<String?>(null) }
     var adBlockDialogTab by remember { mutableIntStateOf(0) }
     var newSubNameInput by remember { mutableStateOf("") }
     var newSubUrlInput by remember { mutableStateOf("") }
@@ -397,7 +401,8 @@ fun BrowserScreen(
             userAgent = userAgent,
             contentDisposition = contentDisposition,
             mimeType = cleanMime,
-            contentLength = contentLength
+            contentLength = contentLength,
+            refererUrl = urlInput.takeIf { it.startsWith("http") }
         )
     }
     val clipboardManager = LocalClipboardManager.current
@@ -2404,9 +2409,7 @@ fun BrowserScreen(
 
                 // Row 2
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(74.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Column(
@@ -2416,9 +2419,8 @@ fun BrowserScreen(
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
                                 showMenuSheet = false
-                                adBlockDialogTab = 2
-                                blockedRecordsVersion++
-                                showAdBlockRulesDialog = true
+                                extractedCookiesText = null
+                                showDevToolsDialog = true
                             }
                             .padding(vertical = 10.dp)
                     ) {
@@ -2429,8 +2431,8 @@ fun BrowserScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Block,
-                                    contentDescription = "屏蔽记录",
+                                    imageVector = Icons.Rounded.Code,
+                                    contentDescription = "开发者工具",
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(22.dp)
                                 )
@@ -2438,7 +2440,7 @@ fun BrowserScreen(
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "屏蔽记录",
+                            text = "开发者工具",
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -2610,6 +2612,105 @@ fun BrowserScreen(
                     }
                 ) {
                     Text(if (isHistoryMultiSelect) "取消多选" else "关闭")
+                }
+            }
+        )
+    }
+
+    if (showDevToolsDialog) {
+        val currentPageUrl = webViewRef?.url?.takeIf { it.startsWith("http") } ?: urlInput
+        AlertDialog(
+            onDismissRequest = { showDevToolsDialog = false },
+            title = { Text("开发者工具", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                val raw = runCatching {
+                                    CookieManager.getInstance().getCookie(currentPageUrl).orEmpty()
+                                }.getOrDefault("")
+                                if (raw.isNotBlank()) {
+                                    extractedCookiesText = raw
+                                } else {
+                                    webViewRef?.evaluateJavascript("document.cookie") { jsRes ->
+                                        val cleaned = jsRes?.trim('"')?.replace("\\"", """) ?: ""
+                                        extractedCookiesText = cleaned.ifBlank { "(当前页面暂无 Cookies)" }
+                                    } ?: run {
+                                        extractedCookiesText = "(当前页面暂无 Cookies)"
+                                    }
+                                }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Code,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("提取当前网页 Cookies", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text("包含 Cookie 键值并支持一键复制", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    val cookieResult = extractedCookiesText
+                    if (cookieResult != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = cookieResult,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 200.dp)
+                                        .verticalScroll(rememberScrollState())
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            clipboardManager.setText(AnnotatedString(cookieResult))
+                                            Toast.makeText(context, "已复制 Cookies", Toast.LENGTH_SHORT).show()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("复制 Cookies", fontSize = 12.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDevToolsDialog = false }) {
+                    Text("关闭", maxLines = 1)
                 }
             }
         )
@@ -3079,7 +3180,8 @@ fun BrowserScreen(
                             req.contentLength,
                             finalName,
                             finalDir,
-                            treeUri
+                            treeUri,
+                            req.refererUrl
                         )
                         Toast.makeText(context, "开始下载", Toast.LENGTH_SHORT).show()
                     }
@@ -3743,7 +3845,8 @@ private data class PendingDownloadRequest(
     val userAgent: String?,
     val contentDisposition: String?,
     val mimeType: String?,
-    val contentLength: Long
+    val contentLength: Long,
+    val refererUrl: String? = null
 )
 
 private data class BrowserLongPressTarget(

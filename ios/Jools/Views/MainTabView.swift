@@ -59,6 +59,7 @@ struct MainTabView: View {
                         case .qrGenerator: QrToolView(prefs: prefs)
                         case .qrScanner: QrScannerView { url in path.append(.browserWithUrl(url)) }
                         case .browser: BrowserView(prefs: prefs, initialUrl: "")
+                        case .downloader: DownloaderView(prefs: prefs) { url in path.append(.browserWithUrl(url)) }
                         case .pushGit: PushGitView(prefs: prefs)
                         case .ssh: SshView(prefs: prefs)
                         }

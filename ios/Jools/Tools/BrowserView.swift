@@ -1042,6 +1042,7 @@ private struct PendingBrowserDownload: Identifiable {
     let urlStr: String
     let fileName: String
     let mimeType: String
+    var refererUrl: String? = nil
 }
 
 struct BrowserView: View {
@@ -1088,6 +1089,8 @@ struct BrowserView: View {
         : UserDefaults.standard.bool(forKey: "adblock_enabled")
     @State private var cleanModeEnabled: Bool = UserDefaults.standard.bool(forKey: "clean_mode_enabled")
     @State private var showBlockedAdsSheet = false
+    @State private var showDevToolsSheet = false
+    @State private var extractedCookiesText: String? = nil
     @State private var blockedRecordsVersion = 0
     @State private var undoBlockedBanner: (host: String, selector: String)? = nil
     @State private var undoDismissTask: Task<Void, Never>? = nil
@@ -1192,8 +1195,9 @@ struct BrowserView: View {
                     onClose: { activeVideoUrl = nil },
                     onDownload: { dl in
                         let rawLast = URL(string: dl)?.lastPathComponent ?? ""
-                        let guessed = rawLast.isEmpty ? "video_\(Int(Date().timeIntervalSince1970)).mp4" : rawLast
-                        pendingDownloadPrompt = PendingBrowserDownload(urlStr: dl, fileName: guessed, mimeType: "video/mp4")
+                        let cleanLast = rawLast.lowercased().hasSuffix(".m3u8") ? "video_\(Int(Date().timeIntervalSince1970)).mp4" : rawLast
+                        let guessed = cleanLast.isEmpty ? "video_\(Int(Date().timeIntervalSince1970)).mp4" : cleanLast
+                        pendingDownloadPrompt = PendingBrowserDownload(urlStr: dl, fileName: guessed, mimeType: "video/mp4", refererUrl: currentUrl)
                     }
                 )
             }
@@ -1249,6 +1253,7 @@ struct BrowserView: View {
         .sheet(isPresented: $showTabsSheet) { tabsGridSheet }
         .sheet(isPresented: $showMenuSheet) { menuSheet }
         .sheet(isPresented: $showBlockedAdsSheet) { blockedAdsSheet }
+        .sheet(isPresented: $showDevToolsSheet) { devToolsSheet }
         .sheet(isPresented: $showLibrarySheet) { librarySheet }
         .sheet(isPresented: $showDownloadsSheet) { downloadsSheet }
         .sheet(item: $pendingDownloadPrompt) { prompt in
@@ -1261,7 +1266,8 @@ struct BrowserView: View {
                         suggestedName: finalName,
                         mimeType: prompt.mimeType,
                         customDirURL: customDirURL,
-                        customSubPath: customSubPath
+                        customSubPath: customSubPath,
+                        refererUrl: prompt.refererUrl
                     )
                     pendingDownloadPrompt = nil
                     showDownloadsSheet = true
@@ -2098,6 +2104,21 @@ struct BrowserView: View {
 
                     Button {
                         showMenuSheet = false
+                        extractedCookiesText = nil
+                        showDevToolsSheet = true
+                    } label: {
+                        HStack {
+                            Label("开发者工具", systemImage: "chevron.left.forwardslash.chevron.right")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .foregroundColor(.primary)
+
+                    Button {
+                        showMenuSheet = false
                         blockedRecordsVersion += 1
                         showBlockedAdsSheet = true
                     } label: {
@@ -2383,6 +2404,85 @@ struct BrowserView: View {
                 await MainActor.run {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         undoBlockedBanner = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private var devToolsSheet: some View {
+        NavigationStack {
+            List {
+                Section("调试工具") {
+                    Button {
+                        extractCurrentPageCookies()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("提取当前网页 Cookies")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text("读取当前站点的 Cookie 键值并支持复制")
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .foregroundColor(.accentColor)
+                        }
+                    }
+                    .foregroundColor(.primary)
+                }
+
+                if let cookieText = extractedCookiesText {
+                    Section("Cookies 结果") {
+                        ScrollView {
+                            Text(cookieText)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 240)
+
+                        Button {
+                            UIPasteboard.general.string = cookieText
+                            toastMsg = "已复制 Cookies"
+                        } label: {
+                            Label("复制 Cookies", systemImage: "doc.on.doc")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("开发者工具")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showDevToolsSheet = false }
+                }
+            }
+        }
+    }
+
+    private func extractCurrentPageCookies() {
+        guard let wv = webViewMap[activeTabId] else {
+            extractedCookiesText = "(当前无活跃网页)"
+            return
+        }
+        let curHost = wv.url?.host?.lowercased() ?? ""
+        wv.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+            let matched = cookies.filter { cookie in
+                let dom = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+                return curHost.isEmpty || curHost == dom || curHost.hasSuffix("." + dom)
+            }
+            if !matched.isEmpty {
+                let formatted = matched.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                DispatchQueue.main.async {
+                    extractedCookiesText = formatted
+                }
+            } else {
+                wv.evaluateJavaScript("document.cookie") { res, _ in
+                    let raw = (res as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    DispatchQueue.main.async {
+                        extractedCookiesText = raw.isEmpty ? "(当前页面暂无 Cookies)" : raw
                     }
                 }
             }

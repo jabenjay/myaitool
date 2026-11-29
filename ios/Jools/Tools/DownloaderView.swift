@@ -1,0 +1,520 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct DownloaderView: View {
+    @ObservedObject var prefs: AppPreferences
+    let onOpenInBrowser: (String) -> Void
+
+    @StateObject private var engine = UniversalDownloaderEngine.shared
+
+    @State private var selectedMode: DownloaderSourceMode = .directLink
+    @State private var linkInput: String = ""
+    @State private var customFileName: String = ""
+    @State private var threadCount: Int = 8
+    @State private var customDirURL: URL? = nil
+    @State private var showDirPicker = false
+
+    @State private var filterTab: Int = 0 // 0: 全部, 1: 进行中, 2: 已完成
+    @State private var isParsing = false
+    @State private var parseError: String? = nil
+    @State private var parsedMedia: [ParsedMediaCandidate] = []
+
+    @State private var showAria2Sheet = false
+    @State private var aria2UrlInput = ""
+    @State private var aria2SecretInput = ""
+    @State private var shareFileURL: URL? = nil
+    @State private var toastMsg: String? = nil
+
+    private var filteredTasks: [MultiDownloadTask] {
+        switch filterTab {
+        case 1: return engine.tasks.filter { $0.status == .downloading || $0.status == .paused }
+        case 2: return engine.tasks.filter { $0.status == .completed }
+        default: return engine.tasks
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            // Top Mode Dropdown + Input Card
+            if selectedMode == .webParsers {
+                onlineParsersList
+            } else {
+                inputCard
+                filterTabBar
+                taskListSection
+            }
+        }
+        .navigationTitle("全能下载器")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Menu {
+                    ForEach(DownloaderSourceMode.allCases) { mode in
+                        Button {
+                            selectedMode = mode
+                            parseError = nil
+                            parsedMedia = []
+                        } label: {
+                            HStack {
+                                Text(mode.label)
+                                if selectedMode == mode {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(selectedMode.label)
+                            .font(.system(size: 15, weight: .bold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.accentColor.opacity(0.14))
+                    .clipShape(Capsule())
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    let cfg = engine.loadAria2Config()
+                    aria2UrlInput = cfg.url
+                    aria2SecretInput = cfg.secret
+                    showAria2Sheet = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $showDirPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { res in
+            if case .success(let urls) = res, let first = urls.first {
+                customDirURL = first
+            }
+        }
+        .sheet(isPresented: $showAria2Sheet) {
+            aria2ConfigSheet
+        }
+        .sheet(item: Binding(
+            get: { shareFileURL.map { IdentifiableURL(url: $0) } },
+            set: { if $0 == nil { shareFileURL = nil } }
+        )) { item in
+            DownloaderActivitySheet(activityItems: [item.url])
+        }
+        .alert(toastMsg ?? "", isPresented: Binding(get: { toastMsg != nil }, set: { if !$0 { toastMsg = nil } })) {
+            Button("确定", role: .cancel) {}
+        }
+    }
+
+    private var inputCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField(selectedMode.placeholder, text: $linkInput)
+                    .textFieldStyle(.roundedBorder)
+                    .autocapitalization(.none)
+                    .disableAutocorrection(true)
+                Button {
+                    if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                        linkInput = clip
+                    } else {
+                        toastMsg = "剪贴板为空"
+                    }
+                } label: {
+                    Image(systemName: "doc.on.clipboard")
+                        .padding(8)
+                        .background(Color.secondary.opacity(0.15))
+                        .cornerRadius(8)
+                }
+            }
+
+            if selectedMode == .directLink {
+                HStack(spacing: 8) {
+                    TextField("自定义文件名（可选）", text: $customFileName)
+                        .textFieldStyle(.roundedBorder)
+                        .autocapitalization(.none)
+                    Button {
+                        showDirPicker = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder")
+                            Text(customDirURL?.lastPathComponent ?? "默认目录")
+                                .lineLimit(1)
+                        }
+                        .font(.system(size: 12))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color.secondary.opacity(0.14))
+                        .cornerRadius(8)
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Text("线程:")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                    ForEach([1, 4, 8, 16], id: \.self) { n in
+                        Button {
+                            threadCount = n
+                        } label: {
+                            Text("\(n)线程")
+                                .font(.system(size: 11.5, weight: threadCount == n ? .bold : .regular))
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(threadCount == n ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.12))
+                                .foregroundColor(threadCount == n ? .accentColor : .primary)
+                                .cornerRadius(7)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                    Button {
+                        let raw = linkInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !raw.isEmpty else {
+                            toastMsg = "请输入下载链接"
+                            return
+                        }
+                        engine.startOrEnqueueLink(
+                            rawInput: raw,
+                            threads: threadCount,
+                            customFileName: customFileName,
+                            customDirURL: customDirURL
+                        )
+                        linkInput = ""
+                        customFileName = ""
+                    } label: {
+                        Label("下载", systemImage: "arrow.down.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button {
+                        let raw = linkInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !raw.isEmpty else {
+                            toastMsg = "请先粘贴链接"
+                            return
+                        }
+                        isParsing = true
+                        parseError = nil
+                        parsedMedia = []
+                        Task {
+                            do {
+                                let res = try await engine.parsePlatformMedia(mode: selectedMode, rawUrl: raw)
+                                parsedMedia = res
+                            } catch {
+                                parseError = error.localizedDescription
+                            }
+                            isParsing = false
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isParsing {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "bolt.fill")
+                            }
+                            Text(isParsing ? "解析中..." : "解析媒体")
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isParsing)
+
+                    Button("网页解析站") {
+                        let fallback: String
+                        switch selectedMode {
+                        case .twitterX: fallback = "https://ssstwitter.com/"
+                        case .youtube: fallback = "https://www.y2mate.com/"
+                        case .tiktok: fallback = "https://ssstik.io/"
+                        case .instagram: fallback = "https://snapinsta.app/"
+                        case .bilibili, .xiaohongshu: fallback = "https://snapany.com/zh"
+                        default: fallback = "https://cobalt.tools/"
+                        }
+                        onOpenInBrowser(fallback)
+                    }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                }
+
+                if let err = parseError {
+                    Text(err)
+                        .font(.system(size: 12))
+                        .foregroundColor(.red)
+                }
+
+                if !parsedMedia.isEmpty {
+                    ForEach(parsedMedia) { cand in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(cand.title)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .lineLimit(1)
+                                Text("\(cand.quality) · \(cand.fileName)")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button("下载") {
+                                engine.startOrEnqueueLink(
+                                    rawInput: cand.url,
+                                    threads: threadCount,
+                                    customFileName: cand.fileName,
+                                    customDirURL: customDirURL
+                                )
+                                toastMsg = "已开始多线程下载"
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .lineLimit(1)
+                        }
+                        .padding(8)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .cornerRadius(10)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .cornerRadius(14)
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+    }
+
+    private var filterTabBar: some View {
+        let activeCount = engine.tasks.filter { $0.status == .downloading || $0.status == .paused }.count
+        let doneCount = engine.tasks.filter { $0.status == .completed }.count
+        return Picker("", selection: $filterTab) {
+            Text("全部 (\(engine.tasks.count))").tag(0)
+            Text("进行中 (\(activeCount))").tag(1)
+            Text("已完成 (\(doneCount))").tag(2)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 14)
+    }
+
+    private var taskListSection: some View {
+        Group {
+            if filteredTasks.isEmpty {
+                Spacer()
+                Text("暂无下载任务，支持 HTTP / M3U8 / 磁力 / eD2k")
+                    .font(.system(size: 13))
+                    .foregroundColor(.secondary)
+                Spacer()
+            } else {
+                List {
+                    ForEach(filteredTasks) { task in
+                        taskRow(task)
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+    }
+
+    private func taskRow(_ task: MultiDownloadTask) -> some View {
+        let isP2p = task.linkType == "MAGNET" || task.linkType == "ED2K"
+        let progress = task.totalBytes > 0 ? min(1.0, Double(task.downloadedBytes) / Double(task.totalBytes)) : 0.0
+        let dlStr = ByteCountFormatter.string(fromByteCount: task.downloadedBytes, countStyle: .file)
+        let totalStr = task.totalBytes > 0 ? ByteCountFormatter.string(fromByteCount: task.totalBytes, countStyle: .file) : ""
+        let speedStr = task.speedBytesPerSec > 0 ? "\(ByteCountFormatter.string(fromByteCount: task.speedBytesPerSec, countStyle: .file))/s" : ""
+        let sizeLabel = isP2p
+            ? (task.totalBytes > 0 ? totalStr : "P2P 链接")
+            : (totalStr.isEmpty ? dlStr : "\(dlStr) / \(totalStr)")
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: task.status == .completed ? "checkmark.circle.fill" : (task.status == .failed ? "exclamationmark.circle.fill" : (isP2p ? "link.circle.fill" : "arrow.down.circle.fill")))
+                    .font(.system(size: 24))
+                    .foregroundColor(task.status == .completed ? .green : (task.status == .failed ? .red : .accentColor))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(task.fileName)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(isP2p ? task.linkType : "\(task.threads)线程")
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.16))
+                            .cornerRadius(4)
+                        Text(speedStr.isEmpty ? sizeLabel : "\(sizeLabel) · \(speedStr)")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                if !isP2p {
+                    if task.status == .downloading {
+                        Button { engine.pauseTask(id: task.id) } label: {
+                            Image(systemName: "pause.circle")
+                        }
+                        .buttonStyle(.borderless)
+                    } else if task.status == .paused || task.status == .failed {
+                        Button { engine.resumeTask(id: task.id) } label: {
+                            Image(systemName: "play.circle")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                Button(role: .destructive) { engine.removeTask(id: task.id) } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+            }
+
+            if task.status == .downloading {
+                if task.totalBytes > 0 {
+                    ProgressView(value: progress)
+                } else {
+                    ProgressView()
+                }
+            }
+
+            if task.status == .failed, let err = task.errorMessage {
+                Text(err)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.red)
+            }
+
+            if isP2p {
+                if !task.metaDetail.isEmpty {
+                    Text(task.metaDetail)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Button("复制") {
+                        UIPasteboard.general.string = task.url
+                        toastMsg = "已复制链接"
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .lineLimit(1)
+
+                    Button("Aria2推送") {
+                        Task {
+                            do {
+                                let res = try await engine.pushToAria2(link: task.url)
+                                toastMsg = "已推送到 Aria2 (\(res))"
+                            } catch {
+                                toastMsg = error.localizedDescription
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .lineLimit(1)
+                }
+            } else if task.status == .completed, let path = task.savedPath {
+                HStack {
+                    Spacer()
+                    Button("分享 / 打开") {
+                        shareFileURL = URL(fileURLWithPath: path)
+                    }
+                    .font(.system(size: 12))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .lineLimit(1)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var onlineParsersList: some View {
+        List {
+            Section {
+                Text("在内置浏览器中打开以下在线解析站，配合悬浮视频嗅探可直接下载：")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.secondary)
+            }
+            ForEach(engine.onlineParserSites) { site in
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(site.name)
+                                .font(.system(size: 14, weight: .bold))
+                            Text(site.platforms)
+                                .font(.system(size: 10, weight: .medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.15))
+                                .cornerRadius(5)
+                        }
+                        Text(site.desc)
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    Button("打开") {
+                        onOpenInBrowser(site.url)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .lineLimit(1)
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    private var aria2ConfigSheet: some View {
+        NavigationStack {
+            Form {
+                Section("Aria2 JSON-RPC 配置") {
+                    TextField("RPC 地址，如 http://192.168.1.10:6800/jsonrpc", text: $aria2UrlInput)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                    SecureField("RPC 密钥（可选）", text: $aria2SecretInput)
+                }
+                Section {
+                    Text("配置 NAS 或服务器的 Aria2 后，可将磁力 / eD2k / 直链一键推送到远程下载。")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .navigationTitle("Aria2 设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showAria2Sheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        engine.saveAria2Config(url: aria2UrlInput, secret: aria2SecretInput)
+                        showAria2Sheet = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct IdentifiableURL: Identifiable {
+    let id = UUID().uuidString
+    let url: URL
+}
+
+private struct DownloaderActivitySheet: UIViewControllerRepresentable {
+    let activityItems: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}

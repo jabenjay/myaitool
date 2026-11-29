@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material3.IconButton
@@ -100,6 +101,12 @@ fun ToolboxHomeScreen(
 
     val catalog = remember {
         mapOf(
+            "downloader" to ToolboxModule(
+                id = "downloader",
+                title = "全能下载器",
+                subtitle = "多平台解析、1DM风格多线程与磁力",
+                icon = Icons.Rounded.Download
+            ),
             "browser" to ToolboxModule(
                 id = "browser",
                 title = "轻量浏览器",

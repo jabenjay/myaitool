@@ -1,0 +1,838 @@
+package com.jaben.tools.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import android.text.format.Formatter
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jaben.tools.data.OutputStorageHelper
+import com.jaben.tools.data.ProxyManager
+import com.jaben.tools.tools.downloader.DownloaderSourceMode
+import com.jaben.tools.tools.downloader.MultiDownloadStatus
+import com.jaben.tools.tools.downloader.MultiDownloadTask
+import com.jaben.tools.tools.downloader.ParsedMediaCandidate
+import com.jaben.tools.tools.downloader.UniversalDownloaderEngine
+import kotlinx.coroutines.launch
+
+@Composable
+fun DownloaderScreen(
+    proxyManager: ProxyManager,
+    onOpenInBrowser: (String) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val engine = remember(context, proxyManager) { UniversalDownloaderEngine(context, proxyManager) }
+    val tasks by engine.tasks.collectAsState()
+
+    var selectedMode by remember { mutableStateOf(DownloaderSourceMode.DIRECT_LINK) }
+    var modeMenuExpanded by remember { mutableStateOf(false) }
+
+    var linkInput by remember { mutableStateOf("") }
+    var customFileName by remember { mutableStateOf("") }
+    var threadCount by remember { mutableIntStateOf(8) }
+    var customDirLabel by remember { mutableStateOf(OutputStorageHelper.getDisplayPath(context, OutputStorageHelper.SUB_FILES)) }
+    var customTreeUri by remember { mutableStateOf<Uri?>(null) }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val seg = treeUri.lastPathSegment.orEmpty()
+                .removePrefix("primary:")
+                .replace(":", "/")
+                .ifBlank { "自定义目录" }
+            customTreeUri = treeUri
+            customDirLabel = seg
+        }
+    }
+
+    var filterTab by remember { mutableIntStateOf(0) } // 0: 全部, 1: 下载中, 2: 已完成
+    var isParsing by remember { mutableStateOf(false) }
+    var parseError by remember { mutableStateOf<String?>(null) }
+    var parsedMedia by remember { mutableStateOf<List<ParsedMediaCandidate>>(emptyList()) }
+
+    var showAria2Dialog by remember { mutableStateOf(false) }
+    val initialAria2 = remember { engine.loadAria2Config() }
+    var aria2UrlInput by remember { mutableStateOf(initialAria2.first) }
+    var aria2SecretInput by remember { mutableStateOf(initialAria2.second) }
+
+    val filteredTasks = remember(tasks, filterTab) {
+        when (filterTab) {
+            1 -> tasks.filter { it.status == MultiDownloadStatus.DOWNLOADING || it.status == MultiDownloadStatus.PAUSED }
+            2 -> tasks.filter { it.status == MultiDownloadStatus.COMPLETED }
+            else -> tasks
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // Top Bar with Mode Dropdown
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { modeMenuExpanded = true }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = selectedMode.label,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "切换下载模式",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = modeMenuExpanded,
+                    onDismissRequest = { modeMenuExpanded = false }
+                ) {
+                    DownloaderSourceMode.entries.forEach { mode ->
+                        DropdownMenuItem(
+                            text = { Text(mode.label, maxLines = 1) },
+                            onClick = {
+                                selectedMode = mode
+                                modeMenuExpanded = false
+                                parseError = null
+                                parsedMedia = emptyList()
+                            }
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = { showAria2Dialog = true }) {
+                Icon(Icons.Rounded.Settings, contentDescription = "Aria2设置")
+            }
+        }
+
+        if (selectedMode == DownloaderSourceMode.WEB_PARSERS) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 20.dp)
+            ) {
+                item {
+                    Text(
+                        text = "在内置浏览器中打开以下在线解析站，配合悬浮视频嗅探可直接下载：",
+                        fontSize = 12.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
+                items(engine.onlineParserSites, key = { it.url }) { site ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Public,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(site.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = site.platforms,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = site.desc,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = { onOpenInBrowser(site.url) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("打开", maxLines = 1, fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Input & Controls Card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = linkInput,
+                            onValueChange = { linkInput = it },
+                            placeholder = { Text(selectedMode.placeholder, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalIconButton(
+                            onClick = {
+                                val clip = clipboard.getText()?.text?.trim().orEmpty()
+                                if (clip.isNotEmpty()) {
+                                    linkInput = clip
+                                } else {
+                                    Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = "粘贴")
+                        }
+                    }
+
+                    if (selectedMode == DownloaderSourceMode.DIRECT_LINK) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = customFileName,
+                                onValueChange = { customFileName = it },
+                                placeholder = { Text("自定义文件名（可选）", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = customDirLabel,
+                                onValueChange = {
+                                    customDirLabel = it
+                                    customTreeUri = null
+                                },
+                                label = { Text("目录", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalIconButton(onClick = { folderPicker.launch(null) }) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = "选择目录")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("线程:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            listOf(1, 4, 8, 16).forEach { n ->
+                                FilterChip(
+                                    selected = threadCount == n,
+                                    onClick = { threadCount = n },
+                                    label = { Text("${n}线程", fontSize = 11.5.sp, maxLines = 1) }
+                                )
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            Button(
+                                onClick = {
+                                    val raw = linkInput.trim()
+                                    if (raw.isEmpty()) {
+                                        Toast.makeText(context, "请输入下载链接", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    engine.startOrEnqueueLink(
+                                        rawInput = raw,
+                                        threads = threadCount,
+                                        customFileName = customFileName,
+                                        customDirPath = customDirLabel,
+                                        customTreeUri = customTreeUri
+                                    )
+                                    linkInput = ""
+                                    customFileName = ""
+                                    Toast.makeText(context, "已加入下载队列", Toast.LENGTH_SHORT).show()
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("下载", maxLines = 1)
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val raw = linkInput.trim()
+                                    if (raw.isEmpty()) {
+                                        Toast.makeText(context, "请先粘贴链接", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    isParsing = true
+                                    parseError = null
+                                    parsedMedia = emptyList()
+                                    scope.launch {
+                                        engine.parsePlatformMedia(selectedMode, raw)
+                                            .onSuccess { list -> parsedMedia = list }
+                                            .onFailure { err -> parseError = err.message ?: "解析失败" }
+                                        isParsing = false
+                                    }
+                                },
+                                enabled = !isParsing,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (isParsing) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                } else {
+                                    Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                Text(if (isParsing) "解析中..." else "解析媒体", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val fallbackUrl = when (selectedMode) {
+                                        DownloaderSourceMode.TWITTER_X -> "https://ssstwitter.com/"
+                                        DownloaderSourceMode.YOUTUBE -> "https://www.y2mate.com/"
+                                        DownloaderSourceMode.TIKTOK -> "https://ssstik.io/"
+                                        DownloaderSourceMode.INSTAGRAM -> "https://snapinsta.app/"
+                                        DownloaderSourceMode.BILIBILI, DownloaderSourceMode.XIAOHONGSHU -> "https://snapany.com/zh"
+                                        else -> "https://cobalt.tools/"
+                                    }
+                                    onOpenInBrowser(fallbackUrl)
+                                }
+                            ) {
+                                Text("网页解析站", maxLines = 1)
+                            }
+                        }
+
+                        if (!parseError.isNullOrBlank()) {
+                            Text(
+                                text = parseError.orEmpty(),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        if (parsedMedia.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                parsedMedia.forEach { cand ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(cand.title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${cand.quality} · ${cand.fileName}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    engine.startOrEnqueueLink(
+                                                        rawInput = cand.url,
+                                                        threads = threadCount,
+                                                        customFileName = cand.fileName,
+                                                        customDirPath = customDirLabel,
+                                                        customTreeUri = customTreeUri
+                                                    )
+                                                    Toast.makeText(context, "已开始多线程下载", Toast.LENGTH_SHORT).show()
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("下载", fontSize = 12.sp, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 1DM-style Status Tabs
+            val activeCount = tasks.count { it.status == MultiDownloadStatus.DOWNLOADING || it.status == MultiDownloadStatus.PAUSED }
+            val doneCount = tasks.count { it.status == MultiDownloadStatus.COMPLETED }
+            TabRow(selectedTabIndex = filterTab) {
+                Tab(
+                    selected = filterTab == 0,
+                    onClick = { filterTab = 0 },
+                    text = { Text("全部 (${tasks.size})", fontSize = 12.5.sp, maxLines = 1) }
+                )
+                Tab(
+                    selected = filterTab == 1,
+                    onClick = { filterTab = 1 },
+                    text = { Text("进行中 ($activeCount)", fontSize = 12.5.sp, maxLines = 1) }
+                )
+                Tab(
+                    selected = filterTab == 2,
+                    onClick = { filterTab = 2 },
+                    text = { Text("已完成 ($doneCount)", fontSize = 12.5.sp, maxLines = 1) }
+                )
+            }
+
+            if (filteredTasks.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "暂无下载任务，支持 HTTP / M3U8 / 磁力 / eD2k 链接",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filteredTasks, key = { it.id }) { task ->
+                        DownloaderTaskCard(
+                            task = task,
+                            onPause = { engine.pauseTask(task.id) },
+                            onResume = { engine.resumeTask(task.id) },
+                            onDelete = { engine.removeTask(task.id) },
+                            onCopy = {
+                                clipboard.setText(AnnotatedString(task.url))
+                                Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
+                            },
+                            onOpenP2pExternal = {
+                                runCatching {
+                                    val i = Intent(Intent.ACTION_VIEW, Uri.parse(task.url))
+                                    context.startActivity(i)
+                                }.onFailure {
+                                    Toast.makeText(context, "未找到支持该协议的外部应用", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onPushAria2 = {
+                                scope.launch {
+                                    engine.pushToAria2(task.url)
+                                        .onSuccess { Toast.makeText(context, "已推送到 Aria2 ($it)", Toast.LENGTH_SHORT).show() }
+                                        .onFailure { Toast.makeText(context, it.message ?: "推送失败", Toast.LENGTH_SHORT).show() }
+                                }
+                            },
+                            onOpenFile = {
+                                val uriStr = task.savedUri ?: return@DownloaderTaskCard
+                                runCatching {
+                                    val i = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(Uri.parse(uriStr), task.mimeType)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(i)
+                                }.onFailure {
+                                    Toast.makeText(context, "无法打开该文件", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAria2Dialog) {
+        AlertDialog(
+            onDismissRequest = { showAria2Dialog = false },
+            title = { Text("Aria2 RPC 远程推送设置", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "配置 NAS / 服务器的 Aria2 JSON-RPC 地址后，可将磁力/eD2k/直链一键推送至远程下载。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = aria2UrlInput,
+                        onValueChange = { aria2UrlInput = it },
+                        label = { Text("RPC 地址") },
+                        placeholder = { Text("http://192.168.1.10:6800/jsonrpc", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = aria2SecretInput,
+                        onValueChange = { aria2SecretInput = it },
+                        label = { Text("RPC 密钥（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        engine.saveAria2Config(aria2UrlInput, aria2SecretInput)
+                        showAria2Dialog = false
+                        Toast.makeText(context, "已保存 Aria2 配置", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("保存", maxLines = 1)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAria2Dialog = false }) {
+                    Text("取消", maxLines = 1)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DownloaderTaskCard(
+    task: MultiDownloadTask,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onDelete: () -> Unit,
+    onCopy: () -> Unit,
+    onOpenP2pExternal: () -> Unit,
+    onPushAria2: () -> Unit,
+    onOpenFile: () -> Unit
+) {
+    val context = LocalContext.current
+    val isP2p = task.linkType == "MAGNET" || task.linkType == "ED2K"
+    val progress = if (task.totalBytes > 0L) {
+        (task.downloadedBytes.toFloat() / task.totalBytes.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val speedStr = if (task.speedBytesPerSec > 0L) {
+        "${Formatter.formatShortFileSize(context, task.speedBytesPerSec)}/s"
+    } else ""
+    val sizeStr = buildString {
+        if (isP2p) {
+            if (task.totalBytes > 0L) append(Formatter.formatShortFileSize(context, task.totalBytes))
+            else append("P2P 链接")
+        } else {
+            append(Formatter.formatShortFileSize(context, task.downloadedBytes))
+            if (task.totalBytes > 0L) {
+                append(" / ")
+                append(Formatter.formatShortFileSize(context, task.totalBytes))
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = when (task.status) {
+                        MultiDownloadStatus.COMPLETED -> Color(0xFF1B8E3E).copy(alpha = 0.16f)
+                        MultiDownloadStatus.FAILED -> MaterialTheme.colorScheme.errorContainer
+                        else -> MaterialTheme.colorScheme.primaryContainer
+                    },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = when (task.status) {
+                                MultiDownloadStatus.COMPLETED -> Icons.Rounded.CheckCircle
+                                MultiDownloadStatus.FAILED -> Icons.Rounded.ErrorOutline
+                                else -> if (isP2p) Icons.Rounded.Link else Icons.Rounded.Download
+                            },
+                            contentDescription = null,
+                            tint = when (task.status) {
+                                MultiDownloadStatus.COMPLETED -> Color(0xFF1B8E3E)
+                                MultiDownloadStatus.FAILED -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = task.fileName,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = if (isP2p) task.linkType else "${task.threads}线程",
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                        Text(
+                            text = if (speedStr.isNotEmpty()) "$sizeStr · $speedStr" else sizeStr,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (!isP2p) {
+                    if (task.status == MultiDownloadStatus.DOWNLOADING) {
+                        IconButton(onClick = onPause, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Pause, contentDescription = "暂停", modifier = Modifier.size(18.dp))
+                        }
+                    } else if (task.status == MultiDownloadStatus.PAUSED || task.status == MultiDownloadStatus.FAILED) {
+                        IconButton(onClick = onResume, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "继续", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", modifier = Modifier.size(18.dp))
+                }
+            }
+
+            if (task.status == MultiDownloadStatus.DOWNLOADING) {
+                if (task.totalBytes > 0L) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                    )
+                }
+            }
+
+            if (task.status == MultiDownloadStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = task.errorMessage,
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            if (isP2p) {
+                if (task.metaDetail.isNotBlank()) {
+                    Text(
+                        text = task.metaDetail,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onCopy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("复制", fontSize = 11.5.sp, maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenP2pExternal,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("本机客户端", fontSize = 11.5.sp, maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = onPushAria2,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("Aria2推送", fontSize = 11.5.sp, maxLines = 1)
+                    }
+                }
+            } else if (task.status == MultiDownloadStatus.COMPLETED && !task.savedUri.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onOpenFile, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
+                        Text("打开文件", fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
