@@ -61,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -105,6 +107,7 @@ fun Base64Screen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -122,7 +125,7 @@ fun Base64Screen(
             runCatching {
                 context.contentResolver.openInputStream(sharedUri)?.use { it.readBytes() }
             }.getOrNull()?.let { bytes ->
-                topText = "[已导入文件: ${sharedUri.lastPathComponent ?: "file"}, ${bytes.size} 字节]"
+                topText = "[已导入文件: ${sharedUri.lastPathSegment ?: "file"}, ${bytes.size} 字节]"
                 bottomText = Base64.encodeToString(bytes, Base64.NO_WRAP)
                 lastActionInfo = "已编码外部文件"
             }

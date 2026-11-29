@@ -102,11 +102,11 @@ object IncomingShareManager {
     fun consumeUris(route: String): List<Uri>? = routedUris.remove(route)
 
     private fun queryDisplayName(context: Context, uri: Uri): String? {
-        if (uri.scheme == "file") return uri.lastPathComponent
+        if (uri.scheme == "file") return uri.lastPathSegment
         return runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
             }
-        }.getOrNull() ?: uri.lastPathComponent
+        }.getOrNull() ?: uri.lastPathSegment
     }
 }

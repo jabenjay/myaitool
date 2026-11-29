@@ -780,7 +780,7 @@ object FormatFactoryEngine {
 
             val box = boxes.removeAt(splitIdx)
             val axis = box.longestAxis()
-            val slice = samples.copyOfRange(box.start, box.end)
+            val slice = samples.copyOfRange(box.start, box.end).toTypedArray()
             slice.sortWith { a, b ->
                 val va = when (axis) {
                     0 -> (a shr 16) and 0xFF
@@ -794,7 +794,9 @@ object FormatFactoryEngine {
                 }
                 va.compareTo(vb)
             }
-            System.arraycopy(slice, 0, samples, box.start, slice.size)
+            for (k in slice.indices) {
+                samples[box.start + k] = slice[k]
+            }
             val mid = (box.start + box.end) / 2
             boxes.add(ColorBox(box.start, mid))
             boxes.add(ColorBox(mid, box.end))

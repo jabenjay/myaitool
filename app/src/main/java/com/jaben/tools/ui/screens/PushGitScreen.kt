@@ -210,9 +210,9 @@ fun PushGitScreen(
             val isSingleZip = sharedUris.size == 1 && first.toString().lowercase().endsWith(".zip")
             val res = if (isSingleZip) engine.readZipUri(first) else engine.readFileUris(sharedUris, "")
             res.onSuccess { list ->
-                readyFiles = list
+                selectedFiles = list
                 diffSummary = null
-                pushStatusText = "已从外部导入 ${list.size} 个文件，请先比对差异"
+                pushStatus = "已从外部导入 ${list.size} 个文件，请先比对差异"
             }.onFailure { err ->
                 Toast.makeText(context, "导入失败: ${err.message}", Toast.LENGTH_SHORT).show()
             }
