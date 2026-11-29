@@ -16,12 +16,14 @@ import com.jaben.tools.MainActivity
 import com.jaben.tools.R
 import com.jaben.tools.data.AppShortcutHelper
 import com.jaben.tools.service.BuildMonitorService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 object BuildMonitorManager {
@@ -97,7 +99,9 @@ object BuildMonitorManager {
         val repo = engine.loadSavedRepo()
         if (pat.isBlank() || repo.isBlank()) return
         scope.launch {
-            val runs = engine.listWorkflowRuns(pat, repo).getOrNull() ?: return@launch
+            val runs = withTimeoutOrNull(20_000L) {
+                engine.listWorkflowRuns(pat, repo).getOrNull()
+            } ?: return@launch
             onRunsObserved(appCtx, pat, repo, runs)
         }
     }
@@ -127,8 +131,15 @@ object BuildMonitorManager {
                 var consecutiveErrors = 0
                 while (true) {
                     delay(4500)
-                    val result = engine.listWorkflowRuns(pat, repo)
-                    val runs = result.getOrNull()
+                    val runs = try {
+                        withTimeoutOrNull(25_000L) {
+                            engine.listWorkflowRuns(pat, repo).getOrNull()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
                     if (runs != null) {
                         consecutiveErrors = 0
                         onRunsObserved(appCtx, pat, repo, runs)
@@ -152,6 +163,7 @@ object BuildMonitorManager {
                     }
                 }
             } finally {
+                pollJob = null
                 BuildMonitorService.stop(appCtx)
             }
         }

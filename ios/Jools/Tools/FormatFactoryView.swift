@@ -35,77 +35,9 @@ struct FormatFactoryView: View {
                 .pickerStyle(.segmented)
 
                 if tab == 0 {
-                    VStack(spacing: 12) {
-                        PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                            Label(sourceImage == nil ? "从相册选择图片" : "重新选择图片", systemImage: "photo.on.rectangle")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                        }
-                        .buttonStyle(.bordered)
-
-                        if let img = sourceImage {
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxHeight: 200)
-                                .cornerRadius(12)
-                        }
-
-                        Picker("目标格式", selection: $targetImageFormat) {
-                            ForEach(ImageTargetFormat.allCases) { f in
-                                Text(f.rawValue).tag(f)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-
-                        if targetImageFormat != .png {
-                            VStack(alignment: .leading) {
-                                Text("压缩质量: \(Int(quality * 100))%").font(.system(size: 12))
-                                Slider(value: $quality, in: 0.1...1.0)
-                            }
-                        }
-
-                        Button {
-                            convertImage()
-                        } label: {
-                            Text("开始转换")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(sourceImage == nil)
-                    }
-                    .padding(14)
-                    .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+                    imageTabCard
                 } else {
-                    VStack(spacing: 12) {
-                        Button {
-                            showMediaImporter = true
-                        } label: {
-                            Label(mediaInputURL?.lastPathComponent ?? "选择视频或音频文件", systemImage: "film")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                        }
-                        .buttonStyle(.bordered)
-
-                        Picker("输出格式", selection: $mediaPreset) {
-                            Text("MP4 视频").tag(0)
-                            Text("M4A 音频提取").tag(1)
-                        }
-                        .pickerStyle(.segmented)
-
-                        Button {
-                            transcodeMedia()
-                        } label: {
-                            Text(isProcessing ? "转码中..." : "开始转码")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(mediaInputURL == nil || isProcessing)
-                    }
-                    .padding(14)
-                    .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+                    mediaTabCard
                 }
 
                 if !statusMsg.isEmpty {
@@ -139,10 +71,12 @@ struct FormatFactoryView: View {
         .onAppear {
             if let url = IncomingFileRouter.shared.consumeFile(for: .formatFactory) {
                 if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
-                    selectedImage = img
+                    tab = 0
+                    sourceImage = img
                     exportedFileURL = nil
                     statusMsg = "已载入图片 (\(Int(img.size.width))×\(Int(img.size.height)))"
                 } else {
+                    tab = 1
                     mediaInputURL = url
                     exportedFileURL = nil
                     statusMsg = "已就绪: \(url.lastPathComponent)"
@@ -161,6 +95,84 @@ struct FormatFactoryView: View {
                 statusMsg = "已就绪: \(url.lastPathComponent)"
             }
         }
+    }
+
+    private var imageTabCard: some View {
+        VStack(spacing: 12) {
+            PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                Label(sourceImage == nil ? "从相册选择图片" : "重新选择图片", systemImage: "photo.on.rectangle")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.bordered)
+
+            if let img = sourceImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 200)
+                    .cornerRadius(12)
+            }
+
+            Picker("目标格式", selection: $targetImageFormat) {
+                ForEach(ImageTargetFormat.allCases) { f in
+                    Text(f.rawValue).tag(f)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if targetImageFormat != .png {
+                let pct = Int(quality * 100)
+                VStack(alignment: .leading) {
+                    Text("压缩质量: \(pct)%")
+                        .font(.system(size: 12))
+                    Slider(value: $quality, in: 0.1...1.0)
+                }
+            }
+
+            Button {
+                convertImage()
+            } label: {
+                Text("开始转换")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(sourceImage == nil)
+        }
+        .padding(14)
+        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+    }
+
+    private var mediaTabCard: some View {
+        VStack(spacing: 12) {
+            Button {
+                showMediaImporter = true
+            } label: {
+                Label(mediaInputURL?.lastPathComponent ?? "选择视频或音频文件", systemImage: "film")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.bordered)
+
+            Picker("输出格式", selection: $mediaPreset) {
+                Text("MP4 视频").tag(0)
+                Text("M4A 音频提取").tag(1)
+            }
+            .pickerStyle(.segmented)
+
+            Button {
+                transcodeMedia()
+            } label: {
+                Text(isProcessing ? "转码中..." : "开始转码")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(mediaInputURL == nil || isProcessing)
+        }
+        .padding(14)
+        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
     }
 
     private func convertImage() {

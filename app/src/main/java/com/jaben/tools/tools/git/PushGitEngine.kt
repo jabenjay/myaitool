@@ -904,8 +904,12 @@ class PushGitEngine(private val context: Context) {
             if (method == "PATCH") {
                 setRequestProperty("X-HTTP-Method-Override", "PATCH")
             }
+            useCaches = false
             connectTimeout = 15000
-            readTimeout = 30000
+            readTimeout = 20000
+            if (method == "GET") {
+                setRequestProperty("Cache-Control", "no-cache")
+            }
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("Authorization", "Bearer ${pat.trim()}")
             setRequestProperty("User-Agent", "Jools-PushGit/1.0")
