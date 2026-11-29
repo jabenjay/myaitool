@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import AVFoundation
+import CoreMedia
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -9,6 +10,57 @@ enum ImageTargetFormat: String, CaseIterable, Identifiable {
     case jpeg = "JPEG"
     case heic = "HEIC"
     var id: String { rawValue }
+}
+
+private enum MediaTargetFormat: String, CaseIterable, Identifiable {
+    case mp4H264 = "MP4 (H.264)"
+    case mp4Hevc = "MP4 (HEVC)"
+    case mkv = "MKV"
+    case avi = "AVI"
+    case flv = "FLV"
+    case ts = "TS"
+    case mov = "MOV"
+    case m4v = "M4V"
+    case gif = "GIF 动图"
+    case m4a = "提取 M4A"
+
+    var id: String { rawValue }
+
+    var ext: String {
+        switch self {
+        case .mp4H264, .mp4Hevc: return "mp4"
+        case .mkv: return "mkv"
+        case .avi: return "avi"
+        case .flv: return "flv"
+        case .ts: return "ts"
+        case .mov: return "mov"
+        case .m4v: return "m4v"
+        case .gif: return "gif"
+        case .m4a: return "m4a"
+        }
+    }
+
+    var desc: String {
+        switch self {
+        case .mp4H264: return "全平台兼容"
+        case .mp4Hevc: return "H.265 高压缩"
+        case .mkv: return "Matroska 通用封装"
+        case .avi: return "RIFF 经典格式"
+        case .flv: return "流媒体封装"
+        case .ts: return "MPEG-TS 传输流"
+        case .mov: return "苹果生态封装"
+        case .m4v: return "iTunes / MP4"
+        case .gif: return "表情 / 动图"
+        case .m4a: return "提取 AAC 音轨"
+        }
+    }
+
+    var supportsResolution: Bool {
+        switch self {
+        case .gif, .m4a: return false
+        default: return true
+        }
+    }
 }
 
 private enum GifAspectRatioOption: String, CaseIterable, Identifiable {
@@ -67,7 +119,7 @@ struct FormatFactoryView: View {
     @State private var selectedVideoPhoto: PhotosPickerItem?
     @State private var mediaInputURL: URL?
     @State private var mediaDurationSec: Double = 0
-    @State private var mediaPreset = 0 // 0: MP4, 1: M4A, 2: GIF 动图
+    @State private var targetMediaFormat: MediaTargetFormat = .mp4H264
     @State private var mp4MaxHeight = 0 // 0: 原画, 1080, 720, 480
 
     // GIF 成品规格
@@ -98,7 +150,7 @@ struct FormatFactoryView: View {
                     mediaTabCard
                 }
 
-                if isProcessing && mediaPreset == 2 && tab == 1 {
+                if isProcessing && tab == 1 {
                     ProgressView(value: progressValue)
                         .progressViewStyle(.linear)
                 }
@@ -260,15 +312,43 @@ struct FormatFactoryView: View {
                 .padding(.horizontal, 4)
             }
 
-            Picker("输出格式", selection: $mediaPreset) {
-                Text("MP4 视频").tag(0)
-                Text("M4A 音频").tag(1)
-                Text("GIF 动图").tag(2)
+            Menu {
+                ForEach(MediaTargetFormat.allCases) { fmt in
+                    Button {
+                        targetMediaFormat = fmt
+                        exportedFileURL = nil
+                    } label: {
+                        if fmt == targetMediaFormat {
+                            Label("\(fmt.rawValue) · \(fmt.desc)", systemImage: "checkmark")
+                        } else {
+                            Text("\(fmt.rawValue) · \(fmt.desc)")
+                        }
+                    }
+                }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("目标格式")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                        Text("\(targetMediaFormat.rawValue) · \(targetMediaFormat.desc)")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.secondary.opacity(0.09))
+                .cornerRadius(12)
             }
-            .pickerStyle(.segmented)
             .disabled(isProcessing)
 
-            if mediaPreset == 0 {
+            if targetMediaFormat.supportsResolution {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("输出分辨率")
                         .font(.system(size: 13, weight: .semibold))
@@ -281,18 +361,19 @@ struct FormatFactoryView: View {
                     .pickerStyle(.segmented)
                     .disabled(isProcessing)
                 }
-            } else if mediaPreset == 2 {
+            } else if targetMediaFormat == .gif {
                 gifSpecsSection
             }
 
             Button {
-                if mediaPreset == 2 {
+                if targetMediaFormat == .gif {
                     convertVideoToGif()
                 } else {
                     transcodeMedia()
                 }
             } label: {
-                Text(isProcessing ? "处理中..." : (mediaPreset == 2 ? "生成 GIF 动图" : "开始转码"))
+                Text(isProcessing ? "处理中..." : "开始转换为 \(targetMediaFormat.rawValue)")
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
             }
@@ -464,43 +545,132 @@ struct FormatFactoryView: View {
     private func transcodeMedia() {
         guard let inUrl = mediaInputURL else { return }
         isProcessing = true
+        progressValue = 0.05
+        exportedFileURL = nil
         statusMsg = "正在转码..."
-        let asset = AVURLAsset(url: inUrl)
-        let preset: String
-        if mediaPreset == 1 {
-            preset = AVAssetExportPresetAppleM4A
-        } else {
-            switch mp4MaxHeight {
-            case 1080: preset = AVAssetExportPreset1920x1080
-            case 720: preset = AVAssetExportPreset1280x720
-            case 480: preset = AVAssetExportPreset640x480
-            default: preset = AVAssetExportPresetHighestQuality
+
+        let target = targetMediaFormat
+        let maxH = mp4MaxHeight
+
+        // Native AVAssetExportSession path for MP4, MOV, M4V, M4A
+        if target == .mp4H264 || target == .mp4Hevc || target == .mov || target == .m4v || target == .m4a {
+            let asset = AVURLAsset(url: inUrl)
+            let preset: String
+            let fileType: AVFileType
+            switch target {
+            case .m4a:
+                preset = AVAssetExportPresetAppleM4A
+                fileType = .m4a
+            case .mp4Hevc:
+                preset = AVAssetExportPresetHEVCHighestQuality
+                fileType = .mp4
+            case .mov:
+                preset = exportPresetForHeight(maxH, defaultPreset: AVAssetExportPresetHighestQuality)
+                fileType = .mov
+            case .m4v:
+                preset = exportPresetForHeight(maxH, defaultPreset: AVAssetExportPresetHighestQuality)
+                fileType = .m4v
+            default:
+                preset = exportPresetForHeight(maxH, defaultPreset: AVAssetExportPresetMediumQuality)
+                fileType = .mp4
             }
+            let outUrl = FileManager.default.temporaryDirectory
+                .appendingPathComponent("Jools_\(Int(Date().timeIntervalSince1970)).\(target.ext)")
+            try? FileManager.default.removeItem(at: outUrl)
+
+            guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) ??
+                    AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetMediumQuality) else {
+                isProcessing = false
+                statusMsg = "当前文件不支持该预设"
+                return
+            }
+            exporter.outputURL = outUrl
+            exporter.outputFileType = fileType
+            exporter.exportAsynchronously {
+                DispatchQueue.main.async {
+                    isProcessing = false
+                    progressValue = 1.0
+                    if exporter.status == .completed {
+                        exportedFileURL = outUrl
+                        let bytes = (try? Data(contentsOf: outUrl).count) ?? 0
+                        statusMsg = "转码完成 (\(bytes / 1024) KB)"
+                    } else {
+                        statusMsg = "转码失败: \(exporter.error?.localizedDescription ?? "未知错误")"
+                    }
+                }
+            }
+            return
         }
-        let fileType: AVFileType = mediaPreset == 0 ? .mp4 : .m4a
-        let ext = mediaPreset == 0 ? "mp4" : "m4a"
-        let outUrl = FileManager.default.temporaryDirectory.appendingPathComponent("Jools_\(Int(Date().timeIntervalSince1970)).\(ext)")
+
+        // Container muxer path for MKV, AVI, FLV, TS:
+        // Step 1: Export clean H.264 + AAC intermediate MP4
+        let tempMp4 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Jools_tmp_h264_\(Int(Date().timeIntervalSince1970)).mp4")
+        let outUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Jools_\(Int(Date().timeIntervalSince1970)).\(target.ext)")
+        try? FileManager.default.removeItem(at: tempMp4)
         try? FileManager.default.removeItem(at: outUrl)
 
+        let asset = AVURLAsset(url: inUrl)
+        let preset = exportPresetForHeight(maxH, defaultPreset: AVAssetExportPreset1280x720)
         guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) ??
                 AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetMediumQuality) else {
             isProcessing = false
-            statusMsg = "当前文件不支持该预设"
+            statusMsg = "当前视频不支持转码"
             return
         }
-        exporter.outputURL = outUrl
-        exporter.outputFileType = fileType
+        exporter.outputURL = tempMp4
+        exporter.outputFileType = .mp4
         exporter.exportAsynchronously {
-            DispatchQueue.main.async {
-                isProcessing = false
-                if exporter.status == .completed {
-                    exportedFileURL = outUrl
-                    let bytes = (try? Data(contentsOf: outUrl).count) ?? 0
-                    statusMsg = "转码完成 (\(bytes / 1024) KB)"
-                } else {
+            if exporter.status != .completed {
+                DispatchQueue.main.async {
+                    isProcessing = false
                     statusMsg = "转码失败: \(exporter.error?.localizedDescription ?? "未知错误")"
                 }
+                return
             }
+            DispatchQueue.main.async {
+                progressValue = 0.65
+                statusMsg = "正在封装 \(target.rawValue)..."
+            }
+            Task.detached(priority: .userInitiated) {
+                defer { try? FileManager.default.removeItem(at: tempMp4) }
+                do {
+                    switch target {
+                    case .mkv:
+                        try IosVideoContainerMuxer.remuxMp4ToMkv(mp4URL: tempMp4, outURL: outUrl)
+                    case .flv:
+                        try IosVideoContainerMuxer.remuxMp4ToFlv(mp4URL: tempMp4, outURL: outUrl)
+                    case .ts:
+                        try IosVideoContainerMuxer.remuxMp4ToTs(mp4URL: tempMp4, outURL: outUrl)
+                    case .avi:
+                        try IosVideoContainerMuxer.remuxMp4ToAvi(mp4URL: tempMp4, outURL: outUrl)
+                    default:
+                        break
+                    }
+                    let bytes = (try? Data(contentsOf: outUrl).count) ?? 0
+                    await MainActor.run {
+                        isProcessing = false
+                        progressValue = 1.0
+                        exportedFileURL = outUrl
+                        statusMsg = "\(target.rawValue) 转换完成 (\(bytes / 1024) KB)"
+                    }
+                } catch {
+                    await MainActor.run {
+                        isProcessing = false
+                        statusMsg = "\(target.rawValue) 封装失败: \(error.localizedDescription)"
+                    }
+                }
+            }
+        }
+    }
+
+    private func exportPresetForHeight(_ maxH: Int, defaultPreset: String) -> String {
+        switch maxH {
+        case 1080: return AVAssetExportPreset1920x1080
+        case 720: return AVAssetExportPreset1280x720
+        case 480: return AVAssetExportPreset640x480
+        default: return defaultPreset
         }
     }
 
@@ -652,5 +822,717 @@ struct FormatFactoryView: View {
         ctx.interpolationQuality = .high
         ctx.draw(source, in: CGRect(x: 0, y: 0, width: outW, height: outH))
         return ctx.makeImage()
+    }
+}
+
+// MARK: - Pure Swift Video Container Muxer (MKV / AVI / FLV / MPEG-TS)
+
+private enum IosVideoContainerMuxer {
+
+    private struct ExtractedTracks {
+        let width: Int
+        let height: Int
+        let fps: Int
+        let durationSec: Double
+        let sps: Data
+        let pps: Data
+        let avcConfig: Data
+        let aacConfig: Data?
+        let sampleRate: Int
+        let channels: Int
+        let samples: [(isVideo: Bool, ptsMs: Int64, isKey: Bool, data: Data)]
+    }
+
+    private static func readCompressedTracks(mp4URL: URL) async throws -> ExtractedTracks {
+        let asset = AVURLAsset(url: mp4URL)
+        let vTracks = try await asset.loadTracks(withMediaType: .video)
+        guard let vTrack = vTracks.first else {
+            throw NSError(domain: "Muxer", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到视频轨道"])
+        }
+        let aTracks = try await asset.loadTracks(withMediaType: .audio)
+        let aTrack = aTracks.first
+
+        let durTime = try await asset.load(.duration)
+        let durSec = max(0.1, CMTimeGetSeconds(durTime))
+        let nominalRate = (try? await vTrack.load(.nominalFrameRate)) ?? 30
+        let fps = max(1, min(120, Int(nominalRate.rounded())))
+
+        let reader = try AVAssetReader(asset: asset)
+        let vOutput = AVAssetReaderTrackOutput(track: vTrack, outputSettings: nil)
+        vOutput.alwaysCopiesSampleData = false
+        reader.add(vOutput)
+
+        var aOutput: AVAssetReaderTrackOutput?
+        if let aTrack {
+            let ao = AVAssetReaderTrackOutput(track: aTrack, outputSettings: nil)
+            ao.alwaysCopiesSampleData = false
+            reader.add(ao)
+            aOutput = ao
+        }
+
+        guard reader.startReading() else {
+            throw reader.error ?? NSError(domain: "Muxer", code: -2, userInfo: [NSLocalizedDescriptionKey: "无法读取视频流"])
+        }
+
+        var width = 1280
+        var height = 720
+        var sps = Data()
+        var pps = Data()
+        var avcConfig = Data()
+        var aacConfig: Data?
+        var sampleRate = 44100
+        var channels = 2
+        var samples: [(isVideo: Bool, ptsMs: Int64, isKey: Bool, data: Data)] = []
+
+        var vSample = vOutput.copyNextSampleBuffer()
+        var aSample = aOutput?.copyNextSampleBuffer()
+
+        while vSample != nil || aSample != nil {
+            let takeVideo: Bool
+            if let vs = vSample, let asmp = aSample {
+                takeVideo = CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(vs), CMSampleBufferGetPresentationTimeStamp(asmp)) <= 0
+            } else {
+                takeVideo = vSample != nil
+            }
+
+            if takeVideo, let sb = vSample {
+                if avcConfig.isEmpty, let desc = CMSampleBufferGetFormatDescription(sb) {
+                    let dims = CMVideoFormatDescriptionGetDimensions(desc)
+                    if dims.width > 0 && dims.height > 0 {
+                        width = Int(dims.width)
+                        height = Int(dims.height)
+                    }
+                    (sps, pps, avcConfig) = extractH264Config(desc)
+                }
+                if let data = copySampleBytes(sb) {
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sb)
+                    let ptsMs = max(0, Int64((CMTimeGetSeconds(pts) * 1000.0).rounded()))
+                    let isKey = isKeyFrame(sb)
+                    samples.append((true, ptsMs, isKey, data))
+                }
+                vSample = vOutput.copyNextSampleBuffer()
+            } else if let sb = aSample {
+                if aacConfig == nil, let desc = CMSampleBufferGetFormatDescription(sb) {
+                    if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) {
+                        sampleRate = max(8000, Int(asbd.pointee.mSampleRate))
+                        channels = max(1, Int(asbd.pointee.mChannelsPerFrame))
+                    }
+                    aacConfig = buildAudioSpecificConfig(sampleRate: sampleRate, channels: channels)
+                }
+                if let data = copySampleBytes(sb) {
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sb)
+                    let ptsMs = max(0, Int64((CMTimeGetSeconds(pts) * 1000.0).rounded()))
+                    samples.append((false, ptsMs, true, data))
+                }
+                aSample = aOutput?.copyNextSampleBuffer()
+            }
+        }
+
+        return ExtractedTracks(
+            width: width, height: height, fps: fps, durationSec: durSec,
+            sps: sps, pps: pps, avcConfig: avcConfig,
+            aacConfig: aacConfig, sampleRate: sampleRate, channels: channels,
+            samples: samples
+        )
+    }
+
+    static func remuxMp4ToFlv(mp4URL: URL, outURL: URL) async throws {
+        let tracks = try await readCompressedTracks(mp4URL: mp4URL)
+        var out = Data()
+        let hasAudio = tracks.aacConfig != nil
+        out.append(contentsOf: [0x46, 0x4C, 0x56, 0x01, hasAudio ? 0x05 : 0x01, 0x00, 0x00, 0x00, 0x09])
+        appendBE32(&out, 0)
+
+        var vSeq = Data([0x17, 0x00, 0x00, 0x00, 0x00])
+        vSeq.append(tracks.avcConfig)
+        appendFlvTag(&out, type: 9, tsMs: 0, payload: vSeq)
+
+        if let aacCfg = tracks.aacConfig {
+            var aSeq = Data([0xAF, 0x00])
+            aSeq.append(aacCfg)
+            appendFlvTag(&out, type: 8, tsMs: 0, payload: aSeq)
+        }
+
+        for s in tracks.samples {
+            let ts = Int32(clamping: s.ptsMs)
+            if s.isVideo {
+                var tag = Data([s.isKey ? 0x17 : 0x27, 0x01, 0x00, 0x00, 0x00])
+                tag.append(s.data)
+                appendFlvTag(&out, type: 9, tsMs: ts, payload: tag)
+            } else if hasAudio {
+                var tag = Data([0xAF, 0x01])
+                tag.append(s.data)
+                appendFlvTag(&out, type: 8, tsMs: ts, payload: tag)
+            }
+        }
+        try out.write(to: outURL)
+    }
+
+    static func remuxMp4ToMkv(mp4URL: URL, outURL: URL) async throws {
+        let tracks = try await readCompressedTracks(mp4URL: mp4URL)
+        var out = Data()
+
+        var ebml = Data()
+        appendEbmlUInt(&ebml, id: 0x4286, value: 1)
+        appendEbmlUInt(&ebml, id: 0x42F7, value: 1)
+        appendEbmlUInt(&ebml, id: 0x42F2, value: 4)
+        appendEbmlUInt(&ebml, id: 0x42F3, value: 8)
+        appendEbmlString(&ebml, id: 0x4282, str: "matroska")
+        appendEbmlUInt(&ebml, id: 0x4287, value: 2)
+        appendEbmlUInt(&ebml, id: 0x4285, value: 2)
+        appendEbmlElement(&out, id: 0x1A45DFA3, data: ebml)
+
+        out.append(contentsOf: [0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+
+        var info = Data()
+        appendEbmlUInt(&info, id: 0x2AD7B1, value: 1_000_000)
+        appendEbmlFloat64(&info, id: 0x4489, value: tracks.durationSec * 1000.0)
+        appendEbmlString(&info, id: 0x4D80, str: "JoolsMuxer")
+        appendEbmlString(&info, id: 0x5741, str: "JoolsMuxer")
+        appendEbmlElement(&out, id: 0x1549A966, data: info)
+
+        var tracksBody = Data()
+        var vPixel = Data()
+        appendEbmlUInt(&vPixel, id: 0xB0, value: UInt64(tracks.width))
+        appendEbmlUInt(&vPixel, id: 0xBA, value: UInt64(tracks.height))
+        var vEntry = Data()
+        appendEbmlUInt(&vEntry, id: 0xD7, value: 1)
+        appendEbmlUInt(&vEntry, id: 0x73C5, value: 1)
+        appendEbmlUInt(&vEntry, id: 0x83, value: 1)
+        appendEbmlString(&vEntry, id: 0x86, str: "V_MPEG4/ISO/AVC")
+        appendEbmlElement(&vEntry, id: 0x63A2, data: tracks.avcConfig)
+        appendEbmlElement(&vEntry, id: 0xE0, data: vPixel)
+        appendEbmlElement(&tracksBody, id: 0xAE, data: vEntry)
+
+        if let aacCfg = tracks.aacConfig {
+            var aAudio = Data()
+            appendEbmlFloat64(&aAudio, id: 0xB5, value: Double(tracks.sampleRate))
+            appendEbmlUInt(&aAudio, id: 0x9F, value: UInt64(tracks.channels))
+            var aEntry = Data()
+            appendEbmlUInt(&aEntry, id: 0xD7, value: 2)
+            appendEbmlUInt(&aEntry, id: 0x73C5, value: 2)
+            appendEbmlUInt(&aEntry, id: 0x83, value: 2)
+            appendEbmlString(&aEntry, id: 0x86, str: "A_AAC")
+            appendEbmlElement(&aEntry, id: 0x63A2, data: aacCfg)
+            appendEbmlElement(&aEntry, id: 0xE1, data: aAudio)
+            appendEbmlElement(&tracksBody, id: 0xAE, data: aEntry)
+        }
+        appendEbmlElement(&out, id: 0x1654AE6B, data: tracksBody)
+
+        var clusterStartMs: Int64 = -1
+        var clusterBuf = Data()
+        func flushCluster() {
+            if !clusterBuf.isEmpty && clusterStartMs >= 0 {
+                var body = Data()
+                appendEbmlUInt(&body, id: 0xE7, value: UInt64(clusterStartMs))
+                body.append(clusterBuf)
+                appendEbmlElement(&out, id: 0x1F43B675, data: body)
+                clusterBuf.removeAll(keepingCapacity: true)
+            }
+        }
+
+        for s in tracks.samples {
+            if clusterStartMs < 0 || (s.isVideo && s.isKey && s.ptsMs - clusterStartMs >= 2000) || (s.ptsMs - clusterStartMs >= 5000) {
+                flushCluster()
+                clusterStartMs = s.ptsMs
+            }
+            let relTs = Int16(clamping: s.ptsMs - clusterStartMs)
+            let trackNum: UInt8 = s.isVideo ? 1 : 2
+            var block = Data()
+            block.append(0x80 | trackNum)
+            block.append(UInt8((relTs >> 8) & 0xFF))
+            block.append(UInt8(relTs & 0xFF))
+            block.append(s.isVideo && s.isKey ? 0x80 : 0x00)
+            block.append(s.data)
+            appendEbmlElement(&clusterBuf, id: 0xA3, data: block)
+        }
+        flushCluster()
+        try out.write(to: outURL)
+    }
+
+    static func remuxMp4ToTs(mp4URL: URL, outURL: URL) async throws {
+        let tracks = try await readCompressedTracks(mp4URL: mp4URL)
+        var out = Data()
+        let hasAudio = tracks.aacConfig != nil
+        var patCc = 0, pmtCc = 0, vCc = 0, aCc = 0
+        var lastPsiMs: Int64 = -2000
+
+        func writePsi() {
+            appendTsPat(&out, cc: patCc); patCc += 1
+            appendTsPmt(&out, cc: pmtCc, hasAudio: hasAudio); pmtCc += 1
+        }
+        writePsi()
+
+        for s in tracks.samples {
+            let pts90k = s.ptsMs * 90
+            if s.isVideo {
+                if s.isKey && s.ptsMs - lastPsiMs >= 1000 {
+                    writePsi()
+                    lastPsiMs = s.ptsMs
+                }
+                var frame = Data()
+                if s.isKey && !tracks.sps.isEmpty {
+                    frame.append(contentsOf: [0, 0, 0, 1]); frame.append(tracks.sps)
+                    frame.append(contentsOf: [0, 0, 0, 1]); frame.append(tracks.pps)
+                }
+                frame.append(avccToAnnexB(s.data))
+                let pes = buildPesPacket(streamId: 0xE0, pts90k: pts90k, payload: frame)
+                vCc = appendTsPesPackets(&out, pid: 0x0100, pes: pes, startCc: vCc, pcr90k: s.isKey ? pts90k : -1)
+            } else if hasAudio {
+                let adts = addAdtsHeader(aac: s.data, sampleRate: tracks.sampleRate, channels: tracks.channels)
+                let pes = buildPesPacket(streamId: 0xC0, pts90k: pts90k, payload: adts)
+                aCc = appendTsPesPackets(&out, pid: 0x0101, pes: pes, startCc: aCc, pcr90k: -1)
+            }
+        }
+        try out.write(to: outURL)
+    }
+
+    static func remuxMp4ToAvi(mp4URL: URL, outURL: URL) async throws {
+        let tracks = try await readCompressedTracks(mp4URL: mp4URL)
+
+        // Read decoded 16-bit PCM audio if audio track exists
+        let asset = AVURLAsset(url: mp4URL)
+        let aTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        var pcmChunks: [(ptsMs: Int64, data: Data)] = []
+        var pcmRate = tracks.sampleRate
+        var pcmChannels = tracks.channels
+
+        if let aTrack = aTracks.first {
+            let reader = try AVAssetReader(asset: asset)
+            let settings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false
+            ]
+            let ao = AVAssetReaderTrackOutput(track: aTrack, outputSettings: settings)
+            reader.add(ao)
+            if reader.startReading() {
+                while let sb = ao.copyNextSampleBuffer() {
+                    if let desc = CMSampleBufferGetFormatDescription(sb),
+                       let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) {
+                        pcmRate = Int(asbd.pointee.mSampleRate)
+                        pcmChannels = Int(asbd.pointee.mChannelsPerFrame)
+                    }
+                    if let d = copySampleBytes(sb) {
+                        let ptsMs = max(0, Int64((CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb)) * 1000.0).rounded()))
+                        pcmChunks.append((ptsMs, d))
+                    }
+                }
+            }
+        }
+
+        let hasAudio = !pcmChunks.isEmpty
+        let videoSamples = tracks.samples.filter { $0.isVideo }
+        let totalFrames = videoSamples.count
+
+        var moviBody = Data("movi".utf8)
+        var idxEntries: [(fourCC: String, flags: UInt32, offset: UInt32, size: UInt32)] = []
+        var audioIdx = 0
+
+        for v in videoSamples {
+            while audioIdx < pcmChunks.count && pcmChunks[audioIdx].ptsMs <= v.ptsMs {
+                let pcm = pcmChunks[audioIdx].data
+                let off = UInt32(moviBody.count)
+                idxEntries.append(("01wb", 0x10, off, UInt32(pcm.count)))
+                moviBody.append(contentsOf: "01wb".utf8)
+                appendLE32(&moviBody, UInt32(pcm.count))
+                moviBody.append(pcm)
+                if (pcm.count & 1) != 0 { moviBody.append(0) }
+                audioIdx += 1
+            }
+
+            var frame = Data()
+            if v.isKey && !tracks.sps.isEmpty {
+                frame.append(contentsOf: [0, 0, 0, 1]); frame.append(tracks.sps)
+                frame.append(contentsOf: [0, 0, 0, 1]); frame.append(tracks.pps)
+            }
+            frame.append(avccToAnnexB(v.data))
+            let off = UInt32(moviBody.count)
+            idxEntries.append(("00dc", v.isKey ? 0x10 : 0x00, off, UInt32(frame.count)))
+            moviBody.append(contentsOf: "00dc".utf8)
+            appendLE32(&moviBody, UInt32(frame.count))
+            moviBody.append(frame)
+            if (frame.count & 1) != 0 { moviBody.append(0) }
+        }
+
+        while audioIdx < pcmChunks.count {
+            let pcm = pcmChunks[audioIdx].data
+            let off = UInt32(moviBody.count)
+            idxEntries.append(("01wb", 0x10, off, UInt32(pcm.count)))
+            moviBody.append(contentsOf: "01wb".utf8)
+            appendLE32(&moviBody, UInt32(pcm.count))
+            moviBody.append(pcm)
+            if (pcm.count & 1) != 0 { moviBody.append(0) }
+            audioIdx += 1
+        }
+
+        let hdrl = buildAviHdrl(
+            width: tracks.width, height: tracks.height, fps: tracks.fps,
+            totalFrames: totalFrames, hasAudio: hasAudio,
+            sampleRate: pcmRate, channels: pcmChannels
+        )
+        var idx1 = Data("idx1".utf8)
+        appendLE32(&idx1, UInt32(idxEntries.count * 16))
+        for e in idxEntries {
+            idx1.append(contentsOf: e.fourCC.utf8)
+            appendLE32(&idx1, e.flags)
+            appendLE32(&idx1, e.offset)
+            appendLE32(&idx1, e.size)
+        }
+
+        var riffBody = Data("AVI ".utf8)
+        riffBody.append(hdrl)
+        riffBody.append(contentsOf: "LIST".utf8)
+        appendLE32(&riffBody, UInt32(moviBody.count))
+        riffBody.append(moviBody)
+        riffBody.append(idx1)
+
+        var out = Data("RIFF".utf8)
+        appendLE32(&out, UInt32(riffBody.count))
+        out.append(riffBody)
+        try out.write(to: outURL)
+    }
+
+    // MARK: - Low-level helpers
+
+    private static func extractH264Config(_ desc: CMFormatDescription) -> (Data, Data, Data) {
+        var spsData = Data()
+        var ppsData = Data()
+        var spsPtr: UnsafePointer<UInt8>?
+        var spsSize = 0
+        if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(desc, parameterSetIndex: 0, parameterSetPointerOut: &spsPtr, parameterSetSizeOut: &spsSize, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
+           let ptr = spsPtr {
+            spsData = Data(bytes: ptr, count: spsSize)
+        }
+        var ppsPtr: UnsafePointer<UInt8>?
+        var ppsSize = 0
+        if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(desc, parameterSetIndex: 1, parameterSetPointerOut: &ppsPtr, parameterSetSizeOut: &ppsSize, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
+           let ptr = ppsPtr {
+            ppsData = Data(bytes: ptr, count: ppsSize)
+        }
+        var cfg = Data()
+        if spsData.count >= 4 {
+            cfg.append(1)
+            cfg.append(spsData[1])
+            cfg.append(spsData[2])
+            cfg.append(spsData[3])
+            cfg.append(0xFF)
+            cfg.append(0xE1)
+            cfg.append(UInt8((spsData.count >> 8) & 0xFF))
+            cfg.append(UInt8(spsData.count & 0xFF))
+            cfg.append(spsData)
+            cfg.append(1)
+            cfg.append(UInt8((ppsData.count >> 8) & 0xFF))
+            cfg.append(UInt8(ppsData.count & 0xFF))
+            cfg.append(ppsData)
+        }
+        return (spsData, ppsData, cfg)
+    }
+
+    private static func buildAudioSpecificConfig(sampleRate: Int, channels: Int) -> Data {
+        let freqIdx: Int = {
+            switch sampleRate {
+            case 96000: return 0; case 88200: return 1; case 64000: return 2; case 48000: return 3
+            case 44100: return 4; case 32000: return 5; case 24000: return 6; case 22050: return 7
+            case 16000: return 8; case 12000: return 9; case 11025: return 10; case 8000: return 11
+            default: return 4
+            }
+        }()
+        let val = UInt16((2 << 11) | (freqIdx << 7) | ((channels & 0x0F) << 3))
+        return Data([UInt8(val >> 8), UInt8(val & 0xFF)])
+    }
+
+    private static func copySampleBytes(_ sb: CMSampleBuffer) -> Data? {
+        guard let block = CMSampleBufferGetDataBuffer(sb) else { return nil }
+        let len = CMBlockBufferGetDataLength(block)
+        guard len > 0 else { return nil }
+        var data = Data(count: len)
+        data.withUnsafeMutableBytes { rawBuf in
+            if let base = rawBuf.baseAddress {
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: len, destination: base)
+            }
+        }
+        return data
+    }
+
+    private static func isKeyFrame(_ sb: CMSampleBuffer) -> Bool {
+        guard let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[CFString: Any]],
+              let first = arr.first else {
+            return true
+        }
+        return !(first[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
+    }
+
+    private static func avccToAnnexB(_ data: Data) -> Data {
+        var out = Data()
+        var off = 0
+        let bytes = [UInt8](data)
+        while off + 4 <= bytes.count {
+            let len = (Int(bytes[off]) << 24) | (Int(bytes[off + 1]) << 16) | (Int(bytes[off + 2]) << 8) | Int(bytes[off + 3])
+            off += 4
+            if len <= 0 || off + len > bytes.count { break }
+            out.append(contentsOf: [0, 0, 0, 1])
+            out.append(contentsOf: bytes[off..<(off + len)])
+            off += len
+        }
+        return out
+    }
+
+    private static func appendFlvTag(_ out: inout Data, type: UInt8, tsMs: Int32, payload: Data) {
+        let len = payload.count
+        let ts = UInt32(bitPattern: tsMs)
+        out.append(type & 0x1F)
+        out.append(UInt8((len >> 16) & 0xFF))
+        out.append(UInt8((len >> 8) & 0xFF))
+        out.append(UInt8(len & 0xFF))
+        out.append(UInt8((ts >> 16) & 0xFF))
+        out.append(UInt8((ts >> 8) & 0xFF))
+        out.append(UInt8(ts & 0xFF))
+        out.append(UInt8((ts >> 24) & 0xFF))
+        out.append(contentsOf: [0, 0, 0])
+        out.append(payload)
+        appendBE32(&out, UInt32(11 + len))
+    }
+
+    private static func appendEbmlElement(_ out: inout Data, id: UInt32, data: Data) {
+        if id <= 0xFF { out.append(UInt8(id)) }
+        else if id <= 0xFFFF { out.append(UInt8((id >> 8) & 0xFF)); out.append(UInt8(id & 0xFF)) }
+        else if id <= 0xFFFFFF { out.append(UInt8((id >> 16) & 0xFF)); out.append(UInt8((id >> 8) & 0xFF)); out.append(UInt8(id & 0xFF)) }
+        else { appendBE32(&out, id) }
+
+        let size = data.count
+        if size < 0x7F {
+            out.append(UInt8(0x80 | size))
+        } else if size < 0x3FFF {
+            out.append(UInt8(0x40 | (size >> 8))); out.append(UInt8(size & 0xFF))
+        } else if size < 0x1FFFFF {
+            out.append(UInt8(0x20 | (size >> 16))); out.append(UInt8((size >> 8) & 0xFF)); out.append(UInt8(size & 0xFF))
+        } else {
+            out.append(UInt8(0x10 | (size >> 24))); out.append(UInt8((size >> 16) & 0xFF)); out.append(UInt8((size >> 8) & 0xFF)); out.append(UInt8(size & 0xFF))
+        }
+        out.append(data)
+    }
+
+    private static func appendEbmlUInt(_ out: inout Data, id: UInt32, value: UInt64) {
+        var bytes: [UInt8] = []
+        var v = value
+        repeat {
+            bytes.insert(UInt8(v & 0xFF), at: 0)
+            v >>= 8
+        } while v > 0
+        appendEbmlElement(&out, id: id, data: Data(bytes))
+    }
+
+    private static func appendEbmlString(_ out: inout Data, id: UInt32, str: String) {
+        appendEbmlElement(&out, id: id, data: Data(str.utf8))
+    }
+
+    private static func appendEbmlFloat64(_ out: inout Data, id: UInt32, value: Double) {
+        var bits = value.bitPattern.bigEndian
+        let d = withUnsafeBytes(of: &bits) { Data($0) }
+        appendEbmlElement(&out, id: id, data: d)
+    }
+
+    private static func appendTsPat(_ out: inout Data, cc: Int) {
+        let sec: [UInt8] = [0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00, 0x00, 0x01, 0xF0, 0x00]
+        let crc = crc32Mpeg2(sec, offset: 1, len: sec.count - 1)
+        var pkt = [UInt8](repeating: 0xFF, count: 188)
+        pkt[0] = 0x47; pkt[1] = 0x40; pkt[2] = 0x00; pkt[3] = UInt8(0x10 | (cc & 0x0F))
+        for i in 0..<sec.count { pkt[4 + i] = sec[i] }
+        let c = 4 + sec.count
+        pkt[c] = UInt8((crc >> 24) & 0xFF); pkt[c + 1] = UInt8((crc >> 16) & 0xFF)
+        pkt[c + 2] = UInt8((crc >> 8) & 0xFF); pkt[c + 3] = UInt8(crc & 0xFF)
+        out.append(contentsOf: pkt)
+    }
+
+    private static func appendTsPmt(_ out: inout Data, cc: Int, hasAudio: Bool) {
+        var sec: [UInt8] = [0x00, 0x02]
+        let secLen = hasAudio ? 23 : 18
+        sec.append(UInt8(0xB0 | ((secLen >> 8) & 0x0F)))
+        sec.append(UInt8(secLen & 0xFF))
+        sec.append(contentsOf: [0x00, 0x01, 0xC1, 0x00, 0x00, 0xE1, 0x00, 0xF0, 0x00, 0x1B, 0xE1, 0x00, 0xF0, 0x00])
+        if hasAudio {
+            sec.append(contentsOf: [0x0F, 0xE1, 0x01, 0xF0, 0x00])
+        }
+        let crc = crc32Mpeg2(sec, offset: 1, len: sec.count - 1)
+        var pkt = [UInt8](repeating: 0xFF, count: 188)
+        pkt[0] = 0x47; pkt[1] = 0x50; pkt[2] = 0x00; pkt[3] = UInt8(0x10 | (cc & 0x0F))
+        for i in 0..<sec.count { pkt[4 + i] = sec[i] }
+        let c = 4 + sec.count
+        pkt[c] = UInt8((crc >> 24) & 0xFF); pkt[c + 1] = UInt8((crc >> 16) & 0xFF)
+        pkt[c + 2] = UInt8((crc >> 8) & 0xFF); pkt[c + 3] = UInt8(crc & 0xFF)
+        out.append(contentsOf: pkt)
+    }
+
+    private static func buildPesPacket(streamId: UInt8, pts90k: Int64, payload: Data) -> Data {
+        let lenField = (streamId != 0xE0 && payload.count + 8 <= 0xFFFF) ? (payload.count + 8) : 0
+        var pes = Data([0x00, 0x00, 0x01, streamId, UInt8((lenField >> 8) & 0xFF), UInt8(lenField & 0xFF), 0x80, 0x80, 5])
+        pes.append(UInt8(0x21 | Int(((pts90k >> 30) & 0x07) << 1)))
+        pes.append(UInt8((pts90k >> 22) & 0xFF))
+        pes.append(UInt8(0x01 | Int(((pts90k >> 15) & 0x7F) << 1)))
+        pes.append(UInt8((pts90k >> 7) & 0xFF))
+        pes.append(UInt8(0x01 | Int((pts90k & 0x7F) << 1)))
+        pes.append(payload)
+        return pes
+    }
+
+    private static func appendTsPesPackets(_ out: inout Data, pid: Int, pes: Data, startCc: Int, pcr90k: Int64) -> Int {
+        var cc = startCc
+        var off = 0
+        var first = true
+        let pesBytes = [UInt8](pes)
+        while off < pesBytes.count {
+            var pkt = [UInt8](repeating: 0xFF, count: 188)
+            pkt[0] = 0x47
+            pkt[1] = UInt8((first ? 0x40 : 0x00) | ((pid >> 8) & 0x1F))
+            pkt[2] = UInt8(pid & 0xFF)
+            let needPcr = first && pcr90k >= 0
+            let rem = pesBytes.count - off
+            if needPcr {
+                let pLen = min(rem, 176)
+                let adapt = 184 - pLen
+                pkt[3] = UInt8(0x30 | (cc & 0x0F))
+                pkt[4] = UInt8(adapt - 1)
+                pkt[5] = 0x10
+                pkt[6] = UInt8((pcr90k >> 25) & 0xFF)
+                pkt[7] = UInt8((pcr90k >> 17) & 0xFF)
+                pkt[8] = UInt8((pcr90k >> 9) & 0xFF)
+                pkt[9] = UInt8((pcr90k >> 1) & 0xFF)
+                pkt[10] = UInt8(((pcr90k & 1) << 7) | 0x7E)
+                pkt[11] = 0x00
+                for i in 0..<pLen { pkt[188 - pLen + i] = pesBytes[off + i] }
+                off += pLen
+            } else if rem < 184 {
+                let adapt = 184 - rem
+                pkt[3] = UInt8(0x30 | (cc & 0x0F))
+                pkt[4] = UInt8(adapt - 1)
+                if adapt >= 2 { pkt[5] = 0x00 }
+                for i in 0..<rem { pkt[4 + adapt + i] = pesBytes[off + i] }
+                off += rem
+            } else {
+                pkt[3] = UInt8(0x10 | (cc & 0x0F))
+                for i in 0..<184 { pkt[4 + i] = pesBytes[off + i] }
+                off += 184
+            }
+            out.append(contentsOf: pkt)
+            cc = (cc + 1) & 0x0F
+            first = false
+        }
+        return cc
+    }
+
+    private static func addAdtsHeader(aac: Data, sampleRate: Int, channels: Int) -> Data {
+        let freqIdx: Int = {
+            switch sampleRate {
+            case 96000: return 0; case 88200: return 1; case 64000: return 2; case 48000: return 3
+            case 44100: return 4; case 32000: return 5; case 24000: return 6; case 22050: return 7
+            case 16000: return 8; case 12000: return 9; case 11025: return 10; case 8000: return 11
+            default: return 4
+            }
+        }()
+        let frameLen = aac.count + 7
+        var adts = Data(count: 7)
+        adts[0] = 0xFF
+        adts[1] = 0xF1
+        adts[2] = UInt8((1 << 6) | (freqIdx << 2) | (channels >> 2))
+        adts[3] = UInt8(((channels & 3) << 6) | (frameLen >> 11))
+        adts[4] = UInt8((frameLen >> 3) & 0xFF)
+        adts[5] = UInt8(((frameLen & 7) << 5) | 0x1F)
+        adts[6] = 0xFC
+        adts.append(aac)
+        return adts
+    }
+
+    private static func crc32Mpeg2(_ data: [UInt8], offset: Int, len: Int) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for i in offset..<(offset + len) {
+            crc ^= UInt32(data[i]) << 24
+            for _ in 0..<8 {
+                crc = (crc & 0x8000_0000) != 0 ? (crc << 1) ^ 0x04C1_1DB7 : (crc << 1)
+            }
+        }
+        return crc
+    }
+
+    private static func buildAviHdrl(
+        width: Int, height: Int, fps: Int, totalFrames: Int,
+        hasAudio: Bool, sampleRate: Int, channels: Int
+    ) -> Data {
+        var avih = Data()
+        appendLE32(&avih, UInt32(1_000_000 / max(1, fps)))
+        appendLE32(&avih, 0); appendLE32(&avih, 0); appendLE32(&avih, 0x10)
+        appendLE32(&avih, UInt32(totalFrames)); appendLE32(&avih, 0)
+        appendLE32(&avih, hasAudio ? 2 : 1); appendLE32(&avih, 0)
+        appendLE32(&avih, UInt32(width)); appendLE32(&avih, UInt32(height))
+        for _ in 0..<4 { appendLE32(&avih, 0) }
+
+        var vStrh = Data("vidsH264".utf8)
+        appendLE32(&vStrh, 0); appendLE16(&vStrh, 0); appendLE16(&vStrh, 0); appendLE32(&vStrh, 0)
+        appendLE32(&vStrh, 1); appendLE32(&vStrh, UInt32(fps)); appendLE32(&vStrh, 0)
+        appendLE32(&vStrh, UInt32(totalFrames)); appendLE32(&vStrh, 0); appendLE32(&vStrh, 0xFFFF_FFFF)
+        appendLE32(&vStrh, 0)
+        appendLE16(&vStrh, 0); appendLE16(&vStrh, 0); appendLE16(&vStrh, UInt16(width)); appendLE16(&vStrh, UInt16(height))
+
+        var vStrf = Data()
+        appendLE32(&vStrf, 40); appendLE32(&vStrf, UInt32(width)); appendLE32(&vStrf, UInt32(height))
+        appendLE16(&vStrf, 1); appendLE16(&vStrf, 24)
+        vStrf.append(contentsOf: "H264".utf8)
+        appendLE32(&vStrf, UInt32(width * height * 3))
+        for _ in 0..<4 { appendLE32(&vStrf, 0) }
+
+        var vStrl = Data("strl".utf8)
+        vStrl.append(contentsOf: "strh".utf8); appendLE32(&vStrl, UInt32(vStrh.count)); vStrl.append(vStrh)
+        vStrl.append(contentsOf: "strf".utf8); appendLE32(&vStrl, UInt32(vStrf.count)); vStrl.append(vStrf)
+
+        var hdrlBody = Data("hdrl".utf8)
+        hdrlBody.append(contentsOf: "avih".utf8); appendLE32(&hdrlBody, UInt32(avih.count)); hdrlBody.append(avih)
+        hdrlBody.append(contentsOf: "LIST".utf8); appendLE32(&hdrlBody, UInt32(vStrl.count)); hdrlBody.append(vStrl)
+
+        if hasAudio {
+            let blockAlign = channels * 2
+            let avgBytes = sampleRate * blockAlign
+            var aStrh = Data("auds".utf8)
+            appendLE32(&aStrh, 0); appendLE32(&aStrh, 0); appendLE16(&aStrh, 0); appendLE16(&aStrh, 0); appendLE32(&aStrh, 0)
+            appendLE32(&aStrh, UInt32(blockAlign)); appendLE32(&aStrh, UInt32(avgBytes))
+            appendLE32(&aStrh, 0); appendLE32(&aStrh, 0); appendLE32(&aStrh, 0); appendLE32(&aStrh, 0xFFFF_FFFF)
+            appendLE32(&aStrh, UInt32(blockAlign))
+            appendLE16(&aStrh, 0); appendLE16(&aStrh, 0); appendLE16(&aStrh, 0); appendLE16(&aStrh, 0)
+
+            var aStrf = Data()
+            appendLE16(&aStrf, 1); appendLE16(&aStrf, UInt16(channels))
+            appendLE32(&aStrf, UInt32(sampleRate)); appendLE32(&aStrf, UInt32(avgBytes))
+            appendLE16(&aStrf, UInt16(blockAlign)); appendLE16(&aStrf, 16); appendLE16(&aStrf, 0)
+
+            var aStrl = Data("strl".utf8)
+            aStrl.append(contentsOf: "strh".utf8); appendLE32(&aStrl, UInt32(aStrh.count)); aStrl.append(aStrh)
+            aStrl.append(contentsOf: "strf".utf8); appendLE32(&aStrl, UInt32(aStrf.count)); aStrl.append(aStrf)
+            hdrlBody.append(contentsOf: "LIST".utf8); appendLE32(&hdrlBody, UInt32(aStrl.count)); hdrlBody.append(aStrl)
+        }
+
+        var hdrl = Data("LIST".utf8)
+        appendLE32(&hdrl, UInt32(hdrlBody.count))
+        hdrl.append(hdrlBody)
+        return hdrl
+    }
+
+    private static func appendBE32(_ out: inout Data, _ v: UInt32) {
+        out.append(UInt8((v >> 24) & 0xFF))
+        out.append(UInt8((v >> 16) & 0xFF))
+        out.append(UInt8((v >> 8) & 0xFF))
+        out.append(UInt8(v & 0xFF))
+    }
+
+    private static func appendLE32(_ out: inout Data, _ v: UInt32) {
+        out.append(UInt8(v & 0xFF))
+        out.append(UInt8((v >> 8) & 0xFF))
+        out.append(UInt8((v >> 16) & 0xFF))
+        out.append(UInt8((v >> 24) & 0xFF))
+    }
+
+    private static func appendLE16(_ out: inout Data, _ v: UInt16) {
+        out.append(UInt8(v & 0xFF))
+        out.append(UInt8((v >> 8) & 0xFF))
     }
 }

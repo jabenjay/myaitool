@@ -484,7 +484,11 @@ fun FormatFactoryScreen(
             // 3. Parameters & Pixel Dimensions
             val showQuality = selectedFormat in setOf(TargetFormat.IMG_JPG, TargetFormat.IMG_WEBP_LOSSY)
             val showImgDimensions = category == MediaCategory.IMAGE
-            val showVideoRes = selectedFormat in setOf(TargetFormat.VID_MP4_H264, TargetFormat.VID_MP4_HEVC, TargetFormat.VID_MOV)
+            val showVideoRes = selectedFormat in setOf(
+                TargetFormat.VID_MP4_H264, TargetFormat.VID_MP4_HEVC, TargetFormat.VID_MOV,
+                TargetFormat.VID_MKV, TargetFormat.VID_AVI, TargetFormat.VID_FLV,
+                TargetFormat.VID_TS, TargetFormat.VID_3GP
+            )
             val showGifSpecs = selectedFormat == TargetFormat.VID_GIF
             val showAudioBitrate = selectedFormat in setOf(
                 TargetFormat.AUD_M4A, TargetFormat.AUD_AAC, TargetFormat.AUD_OGG, TargetFormat.VID_TO_M4A

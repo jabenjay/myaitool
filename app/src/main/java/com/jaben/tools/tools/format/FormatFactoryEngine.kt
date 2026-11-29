@@ -72,10 +72,15 @@ enum class TargetFormat(
     IMG_TGA("img_tga", "TGA", "tga", "image/x-tga", MediaCategory.IMAGE, "游戏贴图"),
     IMG_PPM("img_ppm", "PPM", "ppm", "image/x-portable-pixmap", MediaCategory.IMAGE, "RGB原始图"),
 
-    // Video (6 formats)
+    // Video (11 formats)
     VID_MP4_H264("vid_mp4_h264", "MP4 (H.264)", "mp4", "video/mp4", MediaCategory.VIDEO, "全平台兼容"),
     VID_MP4_HEVC("vid_mp4_hevc", "MP4 (HEVC)", "mp4", "video/mp4", MediaCategory.VIDEO, "H.265高压缩"),
+    VID_MKV("vid_mkv", "MKV", "mkv", "video/x-matroska", MediaCategory.VIDEO, "Matroska 通用封装"),
+    VID_AVI("vid_avi", "AVI", "avi", "video/x-msvideo", MediaCategory.VIDEO, "RIFF 经典格式"),
+    VID_FLV("vid_flv", "FLV", "flv", "video/x-flv", MediaCategory.VIDEO, "流媒体封装"),
+    VID_TS("vid_ts", "TS", "ts", "video/mp2t", MediaCategory.VIDEO, "MPEG-TS 传输流"),
     VID_MOV("vid_mov", "MOV", "mov", "video/quicktime", MediaCategory.VIDEO, "苹果生态封装"),
+    VID_3GP("vid_3gp", "3GP", "3gp", "video/3gpp", MediaCategory.VIDEO, "移动兼容格式"),
     VID_GIF("vid_gif", "GIF 动图", "gif", "image/gif", MediaCategory.VIDEO, "表情/动图"),
     VID_TO_M4A("vid_to_m4a", "提取 M4A", "m4a", "audio/mp4", MediaCategory.VIDEO, "提取AAC音轨"),
     VID_TO_WAV("vid_to_wav", "提取 WAV", "wav", "audio/wav", MediaCategory.VIDEO, "提取无损音轨"),
@@ -247,6 +252,29 @@ object FormatFactoryEngine {
                 )
                 TargetFormat.VID_TO_M4A -> convertAudio(context, source.uri, TargetFormat.AUD_M4A, outFile, audioBitrateKbps, onProgress)
                 TargetFormat.VID_TO_WAV -> convertAudio(context, source.uri, TargetFormat.AUD_WAV, outFile, audioBitrateKbps, onProgress)
+                TargetFormat.VID_MKV, TargetFormat.VID_AVI, TargetFormat.VID_FLV, TargetFormat.VID_TS, TargetFormat.VID_3GP -> {
+                    val tempMp4 = File(outDir, "tmp_h264_${System.currentTimeMillis()}.mp4")
+                    try {
+                        convertVideoWithMedia3(context, source.uri, TargetFormat.VID_MP4_H264, tempMp4, videoMaxHeight) { p ->
+                            onProgress(p * 0.75f)
+                        }
+                        withContext(Dispatchers.IO) {
+                            when (target) {
+                                TargetFormat.VID_MKV -> VideoContainerMuxer.remuxMp4ToMkv(tempMp4, outFile) { p -> onProgress(0.75f + p * 0.25f) }
+                                TargetFormat.VID_AVI -> VideoContainerMuxer.remuxMp4ToAvi(tempMp4, outFile) { p -> onProgress(0.75f + p * 0.25f) }
+                                TargetFormat.VID_FLV -> VideoContainerMuxer.remuxMp4ToFlv(tempMp4, outFile) { p -> onProgress(0.75f + p * 0.25f) }
+                                TargetFormat.VID_TS -> VideoContainerMuxer.remuxMp4ToTs(tempMp4, outFile) { p -> onProgress(0.75f + p * 0.25f) }
+                                TargetFormat.VID_3GP -> {
+                                    VideoContainerMuxer.remuxMp4To3gp(tempMp4, outFile)
+                                    onProgress(1f)
+                                }
+                                else -> {}
+                            }
+                        }
+                    } finally {
+                        runCatching { tempMp4.delete() }
+                    }
+                }
                 else -> convertVideoWithMedia3(context, source.uri, target, outFile, videoMaxHeight, onProgress)
             }
             MediaCategory.AUDIO -> convertAudio(context, source.uri, target, outFile, audioBitrateKbps, onProgress)
