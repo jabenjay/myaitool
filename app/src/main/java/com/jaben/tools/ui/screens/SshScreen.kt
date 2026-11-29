@@ -690,39 +690,49 @@ fun SshScreen(
                                     Column(modifier = Modifier.padding(16.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Surface(
-                                                shape = RoundedCornerShape(14.dp),
+                                                shape = RoundedCornerShape(13.dp),
                                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                                modifier = Modifier.size(44.dp)
+                                                modifier = Modifier.size(40.dp)
                                             ) {
                                                 Icon(
                                                     Icons.Rounded.Terminal,
                                                     contentDescription = null,
                                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    modifier = Modifier.padding(10.dp)
+                                                    modifier = Modifier.padding(9.dp)
                                                 )
                                             }
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
                                                 Text(
                                                     text = server.name.ifBlank { server.host },
                                                     style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
                                                     text = "${server.username}@${server.host}:${server.port}",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            IconButton(onClick = { openServerEditor(server) }) {
-                                                Icon(Icons.Rounded.Edit, contentDescription = "编辑", modifier = Modifier.size(19.dp))
+                                            IconButton(
+                                                onClick = { openServerEditor(server) },
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = "编辑", modifier = Modifier.size(18.dp))
                                             }
-                                            IconButton(onClick = { servers = repo.deleteServer(server.id) }) {
+                                            IconButton(
+                                                onClick = { servers = repo.deleteServer(server.id) },
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
                                                 Icon(
                                                     Icons.Rounded.DeleteOutline,
                                                     contentDescription = "删除",
                                                     tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(19.dp)
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
