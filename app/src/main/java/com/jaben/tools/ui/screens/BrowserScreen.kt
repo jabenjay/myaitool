@@ -96,6 +96,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -215,6 +220,28 @@ private const val DEFAULT_HOME_URL = "https://cn.pornhub.com/"
 private const val BLANK_TAB_URL = "about:blank"
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+private data class DetectedPageVideo(
+    val url: String,
+    val title: String = "",
+    val durationSec: Double = 0.0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val posterUrl: String = "",
+    val posMs: Long = 0L,
+    val inViewport: Boolean = false,
+    val centerXRatio: Float = 0.5f,
+    val centerYRatio: Float = 0.36f
+)
+
+private fun formatVideoDuration(sec: Double): String {
+    if (sec.isNaN() || sec <= 0.0) return "未知时长"
+    val total = sec.toLong()
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BrowserScreen(
@@ -346,6 +373,33 @@ fun BrowserScreen(
     var detectedVideoInViewport by remember { mutableStateOf(false) }
     var detectedVideoCenterXRatio by remember { mutableStateOf(0.5f) }
     var detectedVideoCenterYRatio by remember { mutableStateOf(0.36f) }
+    var detectedVideos by remember { mutableStateOf<List<DetectedPageVideo>>(emptyList()) }
+    var showVideoPickerDialog by remember { mutableStateOf(false) }
+    var webContainerWidthPx by remember { mutableFloatStateOf(0f) }
+    var webContainerHeightPx by remember { mutableFloatStateOf(0f) }
+    var floatingBtnOffsetX by remember { mutableFloatStateOf(0f) }
+    var floatingBtnOffsetY by remember { mutableFloatStateOf(0f) }
+    fun upsertDetectedVideo(item: DetectedPageVideo) {
+        val current = detectedVideos.toMutableList()
+        val idx = current.indexOfFirst { it.url == item.url }
+        if (idx >= 0) {
+            val prev = current[idx]
+            current[idx] = prev.copy(
+                title = item.title.ifBlank { prev.title },
+                durationSec = if (item.durationSec > 0.0) item.durationSec else prev.durationSec,
+                width = if (item.width > 0) item.width else prev.width,
+                height = if (item.height > 0) item.height else prev.height,
+                posterUrl = item.posterUrl.ifBlank { prev.posterUrl },
+                posMs = if (item.posMs > 0L) item.posMs else prev.posMs,
+                inViewport = item.inViewport || prev.inViewport,
+                centerXRatio = item.centerXRatio,
+                centerYRatio = item.centerYRatio
+            )
+        } else {
+            current.add(item)
+        }
+        detectedVideos = current
+    }
     var webViewBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     var longPressTarget by remember { mutableStateOf<BrowserLongPressTarget?>(null) }
     var pendingDownloadReq by remember { mutableStateOf<PendingDownloadRequest?>(null) }
@@ -798,6 +852,10 @@ fun BrowserScreen(
                 .weight(1f)
                 .zIndex(0f)
                 .clipToBounds()
+                .onSizeChanged { size ->
+                    webContainerWidthPx = size.width.toFloat()
+                    webContainerHeightPx = size.height.toFloat()
+                }
         ) {
             fun createTabWebView(ctx: android.content.Context, tabId: String, initialTabUrl: String): WebView {
                 return WebView(ctx).apply {
@@ -843,13 +901,68 @@ fun BrowserScreen(
                             }
 
                             @JavascriptInterface
+                            fun onVideosFound(jsonStr: String?) {
+                                if (jsonStr.isNullOrBlank()) return
+                                val parsed = runCatching {
+                                    val arr = org.json.JSONArray(jsonStr)
+                                    val list = mutableListOf<DetectedPageVideo>()
+                                    for (i in 0 until arr.length()) {
+                                        val o = arr.optJSONObject(i) ?: continue
+                                        val u = o.optString("url", "").trim()
+                                        if (!u.startsWith("http://") && !u.startsWith("https://")) continue
+                                        list.add(
+                                            DetectedPageVideo(
+                                                url = u,
+                                                title = o.optString("title", "").trim(),
+                                                durationSec = o.optDouble("duration", 0.0),
+                                                width = o.optInt("width", 0),
+                                                height = o.optInt("height", 0),
+                                                posterUrl = o.optString("poster", "").trim(),
+                                                posMs = (o.optDouble("posSec", 0.0) * 1000.0).toLong().coerceAtLeast(0L),
+                                                inViewport = o.optBoolean("inVp", false),
+                                                centerXRatio = o.optDouble("cx", 0.5).toFloat().coerceIn(0f, 1f),
+                                                centerYRatio = o.optDouble("cy", 0.36).toFloat().coerceIn(0f, 1f)
+                                            )
+                                        )
+                                    }
+                                    list
+                                }.getOrNull() ?: return
+                                if (parsed.isEmpty()) return
+                                post {
+                                    parsed.forEach { upsertDetectedVideo(it) }
+                                    val first = parsed.first()
+                                    if (detectedVideoUrl == null) {
+                                        detectedVideoUrl = first.url
+                                        detectedVideoPosMs = first.posMs
+                                        if (first.title.isNotBlank()) detectedVideoTitle = first.title
+                                        if (first.posterUrl.isNotBlank()) detectedVideoPosterUrl = first.posterUrl
+                                        detectedVideoInViewport = first.inViewport
+                                        detectedVideoCenterXRatio = first.centerXRatio
+                                        detectedVideoCenterYRatio = first.centerYRatio
+                                    }
+                                }
+                            }
+
+                            @JavascriptInterface
                             fun onVideoFound(src: String?, posSec: Double, title: String?, poster: String?, rectJson: String? = null) {
                                 val clean = src?.trim().orEmpty()
                                 if (clean.startsWith("http://") || clean.startsWith("https://")) {
                                     val (inVp, cx, cy) = parseRect(rectJson)
+                                    val posMs = (posSec * 1000.0).toLong().coerceAtLeast(0L)
                                     post {
+                                        upsertDetectedVideo(
+                                            DetectedPageVideo(
+                                                url = clean,
+                                                title = title?.trim().orEmpty(),
+                                                posterUrl = poster?.trim().orEmpty(),
+                                                posMs = posMs,
+                                                inViewport = inVp,
+                                                centerXRatio = cx,
+                                                centerYRatio = cy
+                                            )
+                                        )
                                         detectedVideoUrl = clean
-                                        detectedVideoPosMs = (posSec * 1000.0).toLong().coerceAtLeast(0L)
+                                        detectedVideoPosMs = posMs
                                         if (!title.isNullOrBlank()) detectedVideoTitle = title.trim()
                                         if (!poster.isNullOrBlank()) detectedVideoPosterUrl = poster.trim()
                                         detectedVideoInViewport = inVp
@@ -870,6 +983,17 @@ fun BrowserScreen(
                                         else -> ""
                                     }
                                     if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
+                                        upsertDetectedVideo(
+                                            DetectedPageVideo(
+                                                url = resolved,
+                                                title = title?.trim().orEmpty(),
+                                                posterUrl = poster?.trim().orEmpty(),
+                                                posMs = (posSec * 1000.0).toLong().coerceAtLeast(0L),
+                                                inViewport = inVp,
+                                                centerXRatio = cx,
+                                                centerYRatio = cy
+                                            )
+                                        )
                                         detectedVideoUrl = resolved
                                         val posMs = (posSec * 1000.0).toLong().coerceAtLeast(0L)
                                         detectedVideoPosMs = posMs
@@ -1010,6 +1134,7 @@ fun BrowserScreen(
                                     val pathLower = reqUrl.substringBefore('?').lowercase()
                                     if (pathLower.endsWith(".m3u8") || pathLower.endsWith(".mp4") || pathLower.endsWith(".webm")) {
                                         view?.post {
+                                            upsertDetectedVideo(DetectedPageVideo(url = reqUrl))
                                             if (detectedVideoUrl == null) {
                                                 detectedVideoUrl = reqUrl
                                                 detectedVideoPosMs = 0L
@@ -1026,6 +1151,8 @@ fun BrowserScreen(
                                 if (cleanUrl.isNotEmpty() && cleanUrl != lastVideoPageUrl) {
                                     lastVideoPageUrl = cleanUrl
                                     detectedVideoUrl = null
+                                    detectedVideos = emptyList()
+                                    showVideoPickerDialog = false
                                     detectedVideoPosMs = 0L
                                     detectedVideoTitle = ""
                                     detectedVideoPosterUrl = ""
@@ -1059,6 +1186,8 @@ fun BrowserScreen(
                                 isLoading = true
                                 if (!url.isNullOrEmpty()) lastVideoPageUrl = url
                                 detectedVideoUrl = null
+                                detectedVideos = emptyList()
+                                showVideoPickerDialog = false
                                 detectedVideoPosMs = 0L
                                 detectedVideoTitle = ""
                                 detectedVideoPosterUrl = ""
@@ -1426,42 +1555,88 @@ fun BrowserScreen(
                 )
             }
 
-            // Floating built-in video player trigger when a playable video is detected on page
+            // Floating built-in video player trigger (draggable, supports multi-video picker)
             androidx.compose.animation.AnimatedVisibility(
-                visible = detectedVideoUrl != null && !showBookmarks,
+                visible = (detectedVideoUrl != null || detectedVideos.isNotEmpty()) && !showBookmarks,
                 enter = fadeIn(tween(180)),
                 exit = fadeOut(tween(150)),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 14.dp, bottom = 14.dp)
-                    .zIndex(1f)
+                    .offset { IntOffset(floatingBtnOffsetX.roundToInt(), floatingBtnOffsetY.roundToInt()) }
+                    .zIndex(2f)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            val vUrl = detectedVideoUrl ?: return@clickable
-                            runCatching {
-                                webViewRef?.evaluateJavascript(
-                                    "window.__joolsLockPause=true;document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});",
-                                    null
+                val density = LocalDensity.current
+                val btnEdgePx = with(density) { 46.dp.toPx() }
+                val marginPx = with(density) { 20.dp.toPx() }
+                Box(contentAlignment = Alignment.TopEnd) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .pointerInput(webContainerWidthPx, webContainerHeightPx) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val minX = -(webContainerWidthPx - btnEdgePx - marginPx).coerceAtLeast(0f)
+                                    val minY = -(webContainerHeightPx - btnEdgePx - marginPx).coerceAtLeast(0f)
+                                    floatingBtnOffsetX = (floatingBtnOffsetX + dragAmount.x).coerceIn(minX, 0f)
+                                    floatingBtnOffsetY = (floatingBtnOffsetY + dragAmount.y).coerceIn(minY, 0f)
+                                }
+                            }
+                            .clickable {
+                                if (detectedVideos.size > 1) {
+                                    showVideoPickerDialog = true
+                                } else {
+                                    val target = detectedVideos.firstOrNull()
+                                    val vUrl = target?.url ?: detectedVideoUrl ?: return@clickable
+                                    if (target != null) {
+                                        detectedVideoUrl = target.url
+                                        if (target.title.isNotBlank()) detectedVideoTitle = target.title
+                                        if (target.posterUrl.isNotBlank()) detectedVideoPosterUrl = target.posterUrl
+                                        detectedVideoPosMs = target.posMs
+                                        detectedVideoInViewport = target.inViewport
+                                        detectedVideoCenterXRatio = target.centerXRatio
+                                        detectedVideoCenterYRatio = target.centerYRatio
+                                    }
+                                    runCatching {
+                                        webViewRef?.evaluateJavascript(
+                                            "window.__joolsLockPause=true;document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});",
+                                            null
+                                        )
+                                    }
+                                    activeBuiltInVideoPageUrl = urlInput
+                                    activeBuiltInVideoUrl = vUrl
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayCircle,
+                                contentDescription = "内置播放器",
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    if (detectedVideos.size > 1) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "${detectedVideos.size.coerceAtMost(99)}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
                                 )
                             }
-                            activeBuiltInVideoPageUrl = urlInput
-                            activeBuiltInVideoUrl = vUrl
                         }
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayCircle,
-                            contentDescription = "内置播放器",
-                            modifier = Modifier.size(24.dp)
-                        )
                     }
                 }
             }
@@ -1576,22 +1751,47 @@ fun BrowserScreen(
                 exit = fadeOut(tween(160)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
                     .zIndex(5f)
             ) {
                 val bannerItem = undoBlockedBanner
                 if (bannerItem != null) {
+                    var bannerDragX by remember(bannerItem) { mutableFloatStateOf(0f) }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.inverseSurface,
                         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                         tonalElevation = 6.dp,
-                        shadowElevation = 6.dp
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .offset { IntOffset(bannerDragX.roundToInt(), 0) }
+                            .graphicsLayer {
+                                alpha = (1f - abs(bannerDragX) / 360f).coerceIn(0.25f, 1f)
+                            }
+                            .pointerInput(bannerItem) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        if (abs(bannerDragX) > 110f) {
+                                            undoBlockedBanner = null
+                                        } else {
+                                            bannerDragX = 0f
+                                        }
+                                    },
+                                    onDragCancel = { bannerDragX = 0f }
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    bannerDragX += dragAmount
+                                }
+                            }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Block,
@@ -1603,6 +1803,7 @@ fun BrowserScreen(
                                 fontSize = 13.sp,
                                 maxLines = 1
                             )
+                            Spacer(modifier = Modifier.weight(1f))
                             TextButton(
                                 onClick = {
                                     val (bHost, bSel) = bannerItem
@@ -3089,6 +3290,96 @@ fun BrowserScreen(
         )
     }
 
+    if (showVideoPickerDialog && detectedVideos.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showVideoPickerDialog = false },
+            title = {
+                Text("选择要播放的视频（${detectedVideos.size}）", fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    detectedVideos.forEachIndexed { idx, item ->
+                        val resLabel = if (item.height > 0) "${item.height}p" else ""
+                        val durLabel = formatVideoDuration(item.durationSec)
+                        val fmtLabel = if (item.url.substringBefore('?').lowercase().endsWith(".m3u8")) "HLS" else "视频"
+                        val subInfo = listOfNotNull(
+                            durLabel,
+                            resLabel.takeIf { it.isNotBlank() },
+                            fmtLabel
+                        ).joinToString(" · ")
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    showVideoPickerDialog = false
+                                    detectedVideoUrl = item.url
+                                    if (item.title.isNotBlank()) detectedVideoTitle = item.title
+                                    if (item.posterUrl.isNotBlank()) detectedVideoPosterUrl = item.posterUrl
+                                    detectedVideoPosMs = item.posMs
+                                    detectedVideoInViewport = item.inViewport
+                                    detectedVideoCenterXRatio = item.centerXRatio
+                                    detectedVideoCenterYRatio = item.centerYRatio
+                                    runCatching {
+                                        webViewRef?.evaluateJavascript(
+                                            "window.__joolsLockPause=true;document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});",
+                                            null
+                                        )
+                                    }
+                                    activeBuiltInVideoPageUrl = urlInput
+                                    activeBuiltInVideoUrl = item.url
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title.ifBlank { "视频 ${idx + 1}" },
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = subInfo,
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVideoPickerDialog = false }) {
+                    Text("取消", maxLines = 1)
+                }
+            }
+        )
+    }
+
     activeBuiltInVideoUrl?.let { vUrl ->
         BuiltInVideoPlayerOverlay(
             videoUrl = vUrl,
@@ -3750,15 +4041,36 @@ private const val VIDEO_DETECTOR_JS = """
       document.querySelectorAll('video').forEach(function(v) { try { v.pause(); } catch(e) {} });
     } catch(e) {}
   }
+  function collectVideoItem(v, idx) {
+    var src = getVideoSrc(v);
+    if (!src || (src.indexOf('http://') !== 0 && src.indexOf('https://') !== 0)) return null;
+    var rect = {};
+    try { rect = JSON.parse(getVideoRectInfo(v) || '{}'); } catch (e) {}
+    var dur = (typeof v.duration === 'number' && isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+    var title = getVideoTitle(v) || ('视频 ' + (idx + 1));
+    return {
+      url: src,
+      posSec: v.currentTime || 0,
+      title: title,
+      poster: getVideoPoster(v) || '',
+      duration: dur,
+      width: v.videoWidth || 0,
+      height: v.videoHeight || 0,
+      inVp: !!rect.inVp,
+      cx: typeof rect.cx === 'number' ? rect.cx : 0.5,
+      cy: typeof rect.cy === 'number' ? rect.cy : 0.36
+    };
+  }
   function scanVideos() {
     try {
+      var list = [];
+      var seen = {};
       var vids = document.querySelectorAll('video');
       for (var i = 0; i < vids.length; i++) {
-        var v = vids[i];
-        var src = getVideoSrc(v);
-        if (src && (src.indexOf('http://') === 0 || src.indexOf('https://') === 0)) {
-          window.JoolsVideoBridge && window.JoolsVideoBridge.onVideoFound(src, v.currentTime || 0, getVideoTitle(v), getVideoPoster(v), getVideoRectInfo(v));
-          return;
+        var item = collectVideoItem(vids[i], list.length);
+        if (item && !seen[item.url]) {
+          seen[item.url] = true;
+          list.push(item);
         }
       }
       var iframes = document.querySelectorAll('iframe');
@@ -3767,15 +4079,22 @@ private const val VIDEO_DETECTOR_JS = """
           var ivs = iframes[j].contentDocument && iframes[j].contentDocument.querySelectorAll('video');
           if (ivs) {
             for (var k = 0; k < ivs.length; k++) {
-              var iv = ivs[k];
-              var isrc = getVideoSrc(iv);
-              if (isrc && (isrc.indexOf('http://') === 0 || isrc.indexOf('https://') === 0)) {
-                window.JoolsVideoBridge && window.JoolsVideoBridge.onVideoFound(isrc, iv.currentTime || 0, getVideoTitle(iv), getVideoPoster(iv), getVideoRectInfo(iv));
-                return;
+              var iitem = collectVideoItem(ivs[k], list.length);
+              if (iitem && !seen[iitem.url]) {
+                seen[iitem.url] = true;
+                list.push(iitem);
               }
             }
           }
         } catch (e) {}
+      }
+      if (list.length > 0) {
+        if (window.JoolsVideoBridge && window.JoolsVideoBridge.onVideosFound) {
+          window.JoolsVideoBridge.onVideosFound(JSON.stringify(list));
+        } else if (window.JoolsVideoBridge) {
+          var f = list[0];
+          window.JoolsVideoBridge.onVideoFound(f.url, f.posSec, f.title, f.poster, JSON.stringify({inVp: f.inVp, cx: f.cx, cy: f.cy}));
+        }
       }
     } catch (e) {}
   }

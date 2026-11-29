@@ -658,7 +658,7 @@ final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
     let tabId: String
     let onStateChange: (String, String?, String?, Bool, Bool, Bool) -> Void
     let onProgressChange: (String, Double) -> Void
-    let onVideoDetected: (String, String, VideoAnchorRect?) -> Void
+    let onVideoDetected: (String, String, VideoAnchorRect?, Double, Int, Int) -> Void
     let onDownloadRequested: (String, String?, String) -> Void
     let onLongPressElement: (BrowserLongPressTarget) -> Void
     var progressObservation: NSKeyValueObservation?
@@ -667,7 +667,7 @@ final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
         tabId: String,
         onStateChange: @escaping (String, String?, String?, Bool, Bool, Bool) -> Void,
         onProgressChange: @escaping (String, Double) -> Void,
-        onVideoDetected: @escaping (String, String, VideoAnchorRect?) -> Void,
+        onVideoDetected: @escaping (String, String, VideoAnchorRect?, Double, Int, Int) -> Void,
         onDownloadRequested: @escaping (String, String?, String) -> Void,
         onLongPressElement: @escaping (BrowserLongPressTarget) -> Void
     ) {
@@ -999,12 +999,15 @@ final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
            let src = dict["src"] as? String,
            src.hasPrefix("http") {
             let title = (dict["title"] as? String) ?? ""
+            let dur = (dict["duration"] as? Double) ?? 0
+            let w = (dict["width"] as? Int) ?? 0
+            let h = (dict["height"] as? Int) ?? 0
             let inVp = (dict["inVp"] as? Bool) ?? false
             let cx = CGFloat((dict["cx"] as? Double) ?? 0.5)
             let cy = CGFloat((dict["cy"] as? Double) ?? 0.36)
             let anchor = VideoAnchorRect(inViewport: inVp, centerXRatio: cx, centerYRatio: cy)
             DispatchQueue.main.async {
-                self.onVideoDetected(src, title, anchor)
+                self.onVideoDetected(src, title, anchor, dur, w, h)
             }
         }
     }
@@ -1043,6 +1046,25 @@ private struct PendingBrowserDownload: Identifiable {
     let fileName: String
     let mimeType: String
     var refererUrl: String? = nil
+}
+
+private struct DetectedPageVideo: Identifiable, Equatable {
+    var id: String { url }
+    let url: String
+    var title: String
+    var durationSec: Double
+    var width: Int
+    var height: Int
+    var anchor: VideoAnchorRect?
+}
+
+private func formatIosVideoDuration(_ sec: Double) -> String {
+    guard sec.isFinite && sec > 0 else { return "未知时长" }
+    let total = Int(sec)
+    let h = total / 3600
+    let m = (total % 3600) / 60
+    let s = total % 60
+    return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
 }
 
 struct BrowserView: View {
@@ -1100,6 +1122,11 @@ struct BrowserView: View {
     @State private var detectedVideoUrl: String?
     @State private var detectedVideoTitle: String = ""
     @State private var detectedVideoAnchor: VideoAnchorRect? = nil
+    @State private var detectedVideos: [DetectedPageVideo] = []
+    @State private var showVideoPickerSheet = false
+    @State private var floatingBtnOffset: CGSize = .zero
+    @State private var floatingBtnDragStart: CGSize = .zero
+    @State private var undoBannerDragX: CGFloat = 0
     @State private var webViewFrame: CGRect = .zero
     @State private var longPressTarget: BrowserLongPressTarget? = nil
     @State private var toastMsg: String?
@@ -1170,14 +1197,84 @@ struct BrowserView: View {
                             .foregroundColor(.yellow)
                             .lineLimit(1)
                         }
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                         .background(Color.black.opacity(0.84))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                         .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, 10)
                         .padding(.bottom, 12)
+                        .offset(x: undoBannerDragX)
+                        .opacity(max(0.25, 1.0 - abs(undoBannerDragX) / 220.0))
+                        .gesture(
+                            DragGesture()
+                                .onChanged { value in
+                                    undoBannerDragX = value.translation.width
+                                }
+                                .onEnded { value in
+                                    if abs(value.translation.width) > 80 {
+                                        undoDismissTask?.cancel()
+                                        undoBlockedBanner = nil
+                                    }
+                                    undoBannerDragX = 0
+                                }
+                        )
                         .transition(.opacity)
+                    }
+
+                    if (detectedVideoUrl != nil || !detectedVideos.isEmpty) && !isBlank {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                ZStack(alignment: .topTrailing) {
+                                    Button {
+                                        if detectedVideos.count > 1 {
+                                            showVideoPickerSheet = true
+                                        } else if let target = detectedVideos.first {
+                                            activeVideoTitle = target.title.isEmpty ? detectedVideoTitle : target.title
+                                            detectedVideoAnchor = target.anchor
+                                            activeVideoUrl = target.url
+                                        } else if let dUrl = detectedVideoUrl {
+                                            activeVideoTitle = detectedVideoTitle
+                                            activeVideoUrl = dUrl
+                                        }
+                                    } label: {
+                                        Image(systemName: "play.circle.fill")
+                                            .font(.system(size: 24))
+                                            .foregroundColor(.white)
+                                            .frame(width: 46, height: 46)
+                                            .background(Color.accentColor)
+                                            .clipShape(Circle())
+                                            .shadow(color: .black.opacity(0.28), radius: 6, y: 3)
+                                    }
+                                    if detectedVideos.count > 1 {
+                                        Text("\(min(99, detectedVideos.count))")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .frame(width: 18, height: 18)
+                                            .background(Color.red)
+                                            .clipShape(Circle())
+                                            .offset(x: 3, y: -3)
+                                    }
+                                }
+                                .offset(floatingBtnOffset)
+                                .gesture(
+                                    DragGesture()
+                                        .onChanged { value in
+                                            floatingBtnOffset = CGSize(
+                                                width: min(0, floatingBtnDragStart.width + value.translation.width),
+                                                height: min(0, floatingBtnDragStart.height + value.translation.height)
+                                            )
+                                        }
+                                        .onEnded { _ in
+                                            floatingBtnDragStart = floatingBtnOffset
+                                        }
+                                )
+                                .padding(.trailing, 14)
+                                .padding(.bottom, 14)
+                            }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1200,6 +1297,48 @@ struct BrowserView: View {
                         pendingDownloadPrompt = PendingBrowserDownload(urlStr: dl, fileName: guessed, mimeType: "video/mp4", refererUrl: currentUrl)
                     }
                 )
+            }
+            .sheet(isPresented: $showVideoPickerSheet) {
+                NavigationView {
+                    List(Array(detectedVideos.enumerated()), id: \.element.id) { idx, item in
+                        Button {
+                            showVideoPickerSheet = false
+                            detectedVideoUrl = item.url
+                            detectedVideoTitle = item.title
+                            detectedVideoAnchor = item.anchor
+                            activeVideoTitle = item.title.isEmpty ? "视频 \(idx + 1)" : item.title
+                            activeVideoUrl = item.url
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.system(size: 22))
+                                    .foregroundColor(.accentColor)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.title.isEmpty ? "视频 \(idx + 1)" : item.title)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    let res = item.height > 0 ? "\(item.height)p" : ""
+                                    let dur = formatIosVideoDuration(item.durationSec)
+                                    let fmt = item.url.lowercased().contains(".m3u8") ? "HLS" : "视频"
+                                    Text([dur, res, fmt].filter { !$0.isEmpty }.joined(separator: " · "))
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    .navigationTitle("选择视频（\(detectedVideos.count)）")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { showVideoPickerSheet = false }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
             }
         }
         .coordinateSpace(name: "browserRoot")
@@ -2264,11 +2403,32 @@ struct BrowserView: View {
               var s = this.currentSrc || this.src;
               if(s && s.indexOf('http')===0){
                 var rc = getRect(this);
-                window.webkit.messageHandlers.joolsVideo.postMessage({src:s, title:document.title||'', inVp:rc.inVp, cx:rc.cx, cy:rc.cy});
+                window.webkit.messageHandlers.joolsVideo.postMessage({
+                  src:s, title:document.title||'', duration:(isFinite(this.duration)&&this.duration>0)?this.duration:0,
+                  width:this.videoWidth||0, height:this.videoHeight||0, inVp:rc.inVp, cx:rc.cx, cy:rc.cy
+                });
               }
             }catch(e){}
             return origPlay.apply(this, arguments);
           };
+          function scanIosVideos(){
+            try{
+              var vids = document.querySelectorAll('video');
+              for(var i=0;i<vids.length;i++){
+                var v = vids[i];
+                var s = v.currentSrc || v.src || '';
+                if(s && s.indexOf('http')===0){
+                  var rc = getRect(v);
+                  window.webkit.messageHandlers.joolsVideo.postMessage({
+                    src:s, title:document.title||'', duration:(isFinite(v.duration)&&v.duration>0)?v.duration:0,
+                    width:v.videoWidth||0, height:v.videoHeight||0, inVp:rc.inVp, cx:rc.cx, cy:rc.cy
+                  });
+                }
+              }
+            }catch(e){}
+          }
+          setTimeout(scanIosVideos, 1200);
+          setTimeout(scanIosVideos, 3200);
         })();
         """#
         let script = WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
@@ -2313,13 +2473,20 @@ struct BrowserView: View {
                     estimatedProgress = progress
                 }
             },
-            onVideoDetected: { src, title, anchor in
-                detectedVideoUrl = src
-                detectedVideoTitle = title
-                detectedVideoAnchor = anchor
-                if activeVideoUrl == nil {
-                    activeVideoTitle = title
-                    activeVideoUrl = src
+            onVideoDetected: { src, title, anchor, dur, w, h in
+                if let idx = detectedVideos.firstIndex(where: { $0.url == src }) {
+                    if !title.isEmpty { detectedVideos[idx].title = title }
+                    if dur > 0 { detectedVideos[idx].durationSec = dur }
+                    if w > 0 { detectedVideos[idx].width = w }
+                    if h > 0 { detectedVideos[idx].height = h }
+                    detectedVideos[idx].anchor = anchor
+                } else {
+                    detectedVideos.append(DetectedPageVideo(url: src, title: title, durationSec: dur, width: w, height: h, anchor: anchor))
+                }
+                if detectedVideoUrl == nil {
+                    detectedVideoUrl = src
+                    detectedVideoTitle = title
+                    detectedVideoAnchor = anchor
                 }
             },
             onDownloadRequested: { urlStr, suggested, mime in
@@ -2368,6 +2535,7 @@ struct BrowserView: View {
         }
         urlInput = target
         detectedVideoUrl = nil
+        detectedVideos = []
         if let idx = tabs.firstIndex(where: { $0.id == activeTabId }) {
             tabs[idx].url = target
         }
@@ -2600,6 +2768,7 @@ struct BrowserView: View {
         canGoForward = false
         isLoading = false
         detectedVideoUrl = nil
+        detectedVideos = []
         showTabsSheet = false
     }
 
