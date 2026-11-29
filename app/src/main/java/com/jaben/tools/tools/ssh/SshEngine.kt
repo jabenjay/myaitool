@@ -177,8 +177,8 @@ object SshEngine {
     suspend fun fetchServerStatus(session: Session): SshServerStatus = withContext(Dispatchers.IO) {
         val cmd = """
             OS_NAME=$(grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"');
-            [ -z "$OS_NAME" ] && OS_NAME=$(uname -s 2>/dev/null || echo Linux);
-            echo "OS=$OS_NAME";
+            [ -z "${'$'}OS_NAME" ] && OS_NAME=$(uname -s 2>/dev/null || echo Linux);
+            echo "OS=${'$'}OS_NAME";
             echo "HOST=$(hostname 2>/dev/null || echo --)";
             echo "KERN=$(uname -r 2>/dev/null || echo --)";
             echo "ARCH=$(uname -m 2>/dev/null || echo --)";

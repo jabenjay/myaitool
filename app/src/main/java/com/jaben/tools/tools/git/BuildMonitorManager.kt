@@ -1,4 +1,4 @@
-package com.jaben.tools.tools.pushgit
+package com.jaben.tools.tools.git
 
 import android.Manifest
 import android.app.NotificationChannel
