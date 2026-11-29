@@ -25,6 +25,15 @@ struct SshRemoteFileItem: Identifiable, Equatable {
     let modifiedAt: Date?
 }
 
+struct SshDiskInfo: Identifiable, Equatable {
+    var id: String { mountPoint }
+    var mountPoint: String
+    var used: String
+    var total: String
+    var percent: Double
+    var filesystem: String = ""
+}
+
 struct SshServerStatusInfo {
     var osInfo: String = "未知系统"
     var hostname: String = "--"
@@ -40,6 +49,7 @@ struct SshServerStatusInfo {
     var swapPercent: Double = 0
     var diskInfo: String = "--"
     var diskPercent: Double = 0
+    var disks: [SshDiskInfo] = []
     var ipAddress: String = "--"
     var netInterface: String = "--"
     var netRxBytes: Int64 = 0
@@ -108,6 +118,7 @@ struct SshView: View {
     @State private var sudoPasswordInput = ""
     @State private var sudoErrorMsg = ""
     @State private var showServerDetailSheet = false
+    @State private var deletingServerTarget: SshServerProfile? = nil
 
     // SFTP
     @State private var currentPath = "/"
@@ -168,6 +179,32 @@ struct SshView: View {
             }
         }
         .onDisappear { disconnect() }
+        .task(id: "\(page)-\(showServerDetailSheet)-\(client != nil)") {
+            guard client != nil, (page == .terminal || showServerDetailSheet) else { return }
+            while !Task.isCancelled && client != nil {
+                await refreshStatusOnce()
+                let intervalNs: UInt64 = showServerDetailSheet ? 1_500_000_000 : 2_500_000_000
+                try? await Task.sleep(nanoseconds: intervalNs)
+            }
+        }
+        .alert(
+            "确认删除主机",
+            isPresented: Binding(
+                get: { deletingServerTarget != nil },
+                set: { if !$0 { deletingServerTarget = nil } }
+            ),
+            presenting: deletingServerTarget
+        ) { target in
+            Button("删除", role: .destructive) {
+                repo.deleteServer(id: target.id)
+                deletingServerTarget = nil
+            }
+            Button("取消", role: .cancel) {
+                deletingServerTarget = nil
+            }
+        } message: { target in
+            Text("确定要删除「\(target.name.isEmpty ? target.host : target.name)」(\(target.username)@\(target.host):\(target.port)) 吗？")
+        }
         .sheet(item: $editingKeyItem) { keyItem in
             SshKeyDetailSheet(keyItem: keyItem) { updated in
                 repo.upsertKey(updated)
@@ -278,7 +315,6 @@ struct SshView: View {
                 terminalBlocks.removeAll()
                 terminalLog = ""
             } label: { Image(systemName: "trash") }
-            Button { refreshStatus() } label: { Image(systemName: "arrow.clockwise") }
             Button { disconnect() } label: { Image(systemName: "xmark.circle").foregroundColor(.red) }
         case .sftpFiles:
             Button { refreshFiles(path: currentPath) } label: { Image(systemName: "arrow.clockwise") }
@@ -340,23 +376,24 @@ struct SshView: View {
                                     .background(Color.accentColor.gradient)
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(server.name).font(.system(size: 15.5, weight: .bold)).foregroundColor(.primary)
+                                    Text(server.name).font(.system(size: 15.5, weight: .bold)).foregroundColor(.primary).lineLimit(1)
                                     Text("\(server.username)@\(server.host):\(server.port)")
-                                        .font(.system(size: 12))
+                                        .font(.system(size: 11.5))
                                         .foregroundColor(.secondary)
+                                        .lineLimit(1)
                                     Text(server.authType.label)
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundColor(.accentColor)
                                 }
-                                Spacer()
+                                Spacer(minLength: 4)
                                 Button { openServerEditor(server) } label: {
-                                    Image(systemName: "pencil").padding(6)
+                                    Image(systemName: "pencil").font(.system(size: 15)).padding(4)
                                 }
                                 .buttonStyle(.plain)
                                 Button(role: .destructive) {
-                                    repo.deleteServer(id: server.id)
+                                    deletingServerTarget = server
                                 } label: {
-                                    Image(systemName: "trash").foregroundColor(.red).padding(6)
+                                    Image(systemName: "trash").font(.system(size: 15)).foregroundColor(.red).padding(4)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -597,30 +634,30 @@ struct SshView: View {
                         Text("\(statusInfo.osInfo) (\(statusInfo.arch))")
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
-                        Spacer()
-                        Text("运行: \(statusInfo.uptime) ›")
-                            .font(.system(size: 12))
+                        Spacer(minLength: 8)
+                        Text("运行 \(compactUptime(statusInfo.uptime)) ›")
+                            .font(.system(size: 11))
                             .foregroundColor(.accentColor)
                             .lineLimit(1)
                     }
                     HStack {
-                        Text("CPU: \(Int(statusInfo.cpuPercent))% (\(statusInfo.cpuCores)核) · 负载 \(statusInfo.loadAvg)")
+                        Text("CPU \(Int(statusInfo.cpuPercent))% (\(statusInfo.cpuCores)核)")
                             .font(.system(size: 11))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
-                        Spacer()
-                        Text("IP: \(statusInfo.ipAddress)")
+                        Spacer(minLength: 8)
+                        Text("负载 \(statusInfo.loadAvg)")
                             .font(.system(size: 11))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
                     HStack {
-                        Text("内存: \(statusInfo.memoryInfo)")
+                        Text("内存 \(statusInfo.memoryInfo)")
                             .font(.system(size: 11))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
-                        Spacer()
-                        Text("磁盘: \(statusInfo.diskInfo)")
+                        Spacer(minLength: 8)
+                        Text("磁盘 \(statusInfo.diskInfo)")
                             .font(.system(size: 11))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
@@ -831,7 +868,18 @@ struct SshView: View {
                         if statusInfo.swapPercent > 0 || statusInfo.swapInfo != "未启用" {
                             iosProgressBar(title: "Swap 交换", value: statusInfo.swapInfo, percent: statusInfo.swapPercent, color: .purple)
                         }
-                        iosProgressBar(title: "根分区 /", value: statusInfo.diskInfo, percent: statusInfo.diskPercent, color: .orange)
+                        if !statusInfo.disks.isEmpty {
+                            ForEach(statusInfo.disks) { d in
+                                iosProgressBar(
+                                    title: "磁盘 \(d.mountPoint)",
+                                    value: "\(d.used)/\(d.total) (\(Int(d.percent))%)",
+                                    percent: d.percent,
+                                    color: .orange
+                                )
+                            }
+                        } else {
+                            iosProgressBar(title: "根分区 /", value: statusInfo.diskInfo, percent: statusInfo.diskPercent, color: .orange)
+                        }
                         let totalNet = max(Double(statusInfo.netRxBytes + statusInfo.netTxBytes), 1)
                         let rxPct = Double(statusInfo.netRxBytes) / totalNet * 100.0
                         iosProgressBar(
@@ -1074,11 +1122,29 @@ struct SshView: View {
         return "\(bytes) B"
     }
 
+    private func compactUptime(_ raw: String) -> String {
+        raw.replacingOccurrences(of: " weeks", with: "周")
+            .replacingOccurrences(of: " week", with: "周")
+            .replacingOccurrences(of: " days", with: "天")
+            .replacingOccurrences(of: " day", with: "天")
+            .replacingOccurrences(of: " hours", with: "时")
+            .replacingOccurrences(of: " hour", with: "时")
+            .replacingOccurrences(of: " minutes", with: "分")
+            .replacingOccurrences(of: " minute", with: "分")
+            .replacingOccurrences(of: ", ", with: "")
+            .replacingOccurrences(of: ",", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func refreshStatus() {
+        Task { await refreshStatusOnce() }
+    }
+
+    private func refreshStatusOnce() async {
         guard let c = client else { return }
-        Task {
+        do {
             let cmd = #"""
-            OS_NAME=$(grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"'); [ -z "$OS_NAME" ] && OS_NAME=$(uname -s 2>/dev/null || echo Linux); echo "OS=$OS_NAME"; echo "HOST=$(hostname 2>/dev/null || echo --)"; echo "KERN=$(uname -r 2>/dev/null || echo --)"; echo "ARCH=$(uname -m 2>/dev/null || echo --)"; echo "UP=$(uptime -p 2>/dev/null | sed 's/^up //' || uptime | sed 's/.*up \([^,]*\),.*/\1/')"; echo "CORES=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1)"; echo "CPU=$(awk '/^cpu /{u=$2+$4; t=$2+$3+$4+$5+$6+$7+$8; if(t>0) printf "%.1f", u*100/t; else print "0"}' /proc/stat 2>/dev/null || echo 0)"; echo "LOAD=$(awk '{print $1", "$2", "$3}' /proc/loadavg 2>/dev/null || echo --)"; echo "MEM=$(free -m 2>/dev/null | awk 'NR==2{printf "%s/%s MB (%.0f%%)", $3,$2,$3*100/$2}')"; echo "MEMPCT=$(free -m 2>/dev/null | awk 'NR==2{if($2>0) printf "%.1f", $3*100/$2; else print "0"}')"; echo "SWAP=$(free -m 2>/dev/null | awk 'NR==3{if($2>0) printf "%s/%s MB (%.0f%%)", $3,$2,$3*100/$2; else print "未启用"}')"; echo "SWAPPCT=$(free -m 2>/dev/null | awk 'NR==3{if($2>0) printf "%.1f", $3*100/$2; else print "0"}')"; echo "DISK=$(df -h / 2>/dev/null | awk 'NR==2{printf "%s/%s (%s)", $3,$2,$5}')"; echo "DISKPCT=$(df -P / 2>/dev/null | awk 'NR==2{gsub("%","",$5); print $5}')"; echo "IP=$(hostname -I 2>/dev/null | awk '{print $1}')"; echo "NET=$(awk 'NR>2 && $1 !~ /^lo:/ {gsub(":","",$1); printf "%s|%s|%s\n",$1,$2,$10; exit}' /proc/net/dev 2>/dev/null)"; echo "TCP=$(ss -tun 2>/dev/null | tail -n +2 | wc -l || echo 0)"; echo "PROCS=$(ps -e --no-headers 2>/dev/null | wc -l || ps aux 2>/dev/null | wc -l || echo 0)"
+            OS_NAME=$(grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"'); [ -z "$OS_NAME" ] && OS_NAME=$(uname -s 2>/dev/null || echo Linux); echo "OS=$OS_NAME"; echo "HOST=$(hostname 2>/dev/null || echo --)"; echo "KERN=$(uname -r 2>/dev/null || echo --)"; echo "ARCH=$(uname -m 2>/dev/null || echo --)"; echo "UP=$(uptime -p 2>/dev/null | sed 's/^up //' || uptime | sed 's/.*up \([^,]*\),.*/\1/')"; echo "CORES=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1)"; S1=$(awk '/^cpu /{print $2+$4, $2+$3+$4+$5+$6+$7+$8; exit}' /proc/stat 2>/dev/null); sleep 0.2; S2=$(awk '/^cpu /{print $2+$4, $2+$3+$4+$5+$6+$7+$8; exit}' /proc/stat 2>/dev/null); echo "CPU=$(awk -v s1="$S1" -v s2="$S2" 'BEGIN{split(s1,a," "); split(s2,b," "); dt=b[2]-a[2]; du=b[1]-a[1]; if(dt>0) printf "%.1f", du*100/dt; else print "0"}' 2>/dev/null || echo 0)"; echo "LOAD=$(awk '{print $1", "$2", "$3}' /proc/loadavg 2>/dev/null || echo --)"; echo "MEM=$(free -m 2>/dev/null | awk 'NR==2{printf "%s/%s MB (%.0f%%)", $3,$2,$3*100/$2}')"; echo "MEMPCT=$(free -m 2>/dev/null | awk 'NR==2{if($2>0) printf "%.1f", $3*100/$2; else print "0"}')"; echo "SWAP=$(free -m 2>/dev/null | awk 'NR==3{if($2>0) printf "%s/%s MB (%.0f%%)", $3,$2,$3*100/$2; else print "未启用"}')"; echo "SWAPPCT=$(free -m 2>/dev/null | awk 'NR==3{if($2>0) printf "%.1f", $3*100/$2; else print "0"}')"; echo "DISK=$(df -h / 2>/dev/null | awk 'NR==2{printf "%s/%s (%s)", $3,$2,$5}')"; echo "DISKPCT=$(df -P / 2>/dev/null | awk 'NR==2{gsub("%","",$5); print $5}')"; echo "DISKS=$(df -PT -h 2>/dev/null | awk 'NR>1 && $2 !~ /^(tmpfs|devtmpfs|squashfs|overlay|efivarfs|iso9660|udev|devpts|sysfs|proc|cgroup.*|fuse\.lxcfs|ramfs)$/ && $7 !~ /^(\/boot\/efi|\/run|\/sys|\/dev|\/proc|\/snap)/ {gsub("%","",$6); printf "%s|%s|%s|%s|%s;", $7,$4,$3,$6,$1}')"; echo "IP=$(hostname -I 2>/dev/null | awk '{print $1}')"; echo "NET=$(awk 'NR>2 && $1 !~ /^lo:/ {gsub(":","",$1); printf "%s|%s|%s\n",$1,$2,$10; exit}' /proc/net/dev 2>/dev/null)"; echo "TCP=$(ss -tun 2>/dev/null | tail -n +2 | wc -l || echo 0)"; echo "PROCS=$(ps -e --no-headers 2>/dev/null | wc -l || ps aux 2>/dev/null | wc -l || echo 0)"
             """#
             if let buf = try? await c.executeCommand(cmd) {
                 let out = String(buffer: buf)
@@ -1098,6 +1164,34 @@ struct SshView: View {
                     else if line.hasPrefix("SWAPPCT=") { info.swapPercent = min(max(Double(String(line.dropFirst(8)).trimmingCharacters(in: .whitespaces)) ?? 0, 0), 100) }
                     else if line.hasPrefix("DISK=") { info.diskInfo = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces) }
                     else if line.hasPrefix("DISKPCT=") { info.diskPercent = min(max(Double(String(line.dropFirst(8)).trimmingCharacters(in: .whitespaces)) ?? 0, 0), 100) }
+                    else if line.hasPrefix("DISKS=") {
+                        let raw = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                        var seenFs: [String: SshDiskInfo] = [:]
+                        var order: [String] = []
+                        for entry in raw.components(separatedBy: ";") where !entry.isEmpty {
+                            let parts = entry.components(separatedBy: "|")
+                            if parts.count >= 4 {
+                                let mp = parts[0].trimmingCharacters(in: .whitespaces)
+                                let used = parts[1].trimmingCharacters(in: .whitespaces)
+                                let total = parts[2].trimmingCharacters(in: .whitespaces)
+                                let pct = min(max(Double(parts[3].trimmingCharacters(in: .whitespaces)) ?? 0, 0), 100)
+                                let fs = parts.count > 4 ? parts[4].trimmingCharacters(in: .whitespaces) : ""
+                                if !mp.isEmpty && !total.isEmpty {
+                                    let key = fs.isEmpty ? mp : fs
+                                    let item = SshDiskInfo(mountPoint: mp, used: used, total: total, percent: pct, filesystem: fs)
+                                    if let existing = seenFs[key] {
+                                        if mp == "/" || (existing.mountPoint != "/" && mp.count < existing.mountPoint.count) {
+                                            seenFs[key] = item
+                                        }
+                                    } else {
+                                        order.append(key)
+                                        seenFs[key] = item
+                                    }
+                                }
+                            }
+                        }
+                        info.disks = order.compactMap { seenFs[$0] }
+                    }
                     else if line.hasPrefix("IP=") { info.ipAddress = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces) }
                     else if line.hasPrefix("NET=") {
                         let parts = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces).components(separatedBy: "|")

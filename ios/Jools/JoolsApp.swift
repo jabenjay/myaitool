@@ -7,6 +7,65 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
+
+struct IncomingFileItem: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+    let fileName: String
+    let fileSize: Int64
+}
+
+@MainActor
+final class IncomingFileRouter: ObservableObject {
+    static let shared = IncomingFileRouter()
+    @Published var pendingFile: IncomingFileItem?
+    private var routedFiles: [JoolsToolId: URL] = [:]
+
+    private init() {}
+
+    nonisolated func handleIncomingURL(_ url: URL) {
+        guard url.isFileURL else { return }
+        let fm = FileManager.default
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        let inboxDir = fm.temporaryDirectory
+            .appendingPathComponent("JoolsInbox", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? fm.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+        let dest = inboxDir.appendingPathComponent(url.lastPathComponent)
+        try? fm.removeItem(at: dest)
+        do {
+            try fm.copyItem(at: url, to: dest)
+        } catch {
+            if let data = try? Data(contentsOf: url) {
+                try? data.write(to: dest, options: .atomic)
+            } else {
+                return
+            }
+        }
+        let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.int64Value ?? 0
+        Task { @MainActor in
+            self.pendingFile = IncomingFileItem(url: dest, fileName: url.lastPathComponent, fileSize: size)
+        }
+    }
+
+    func selectModule(_ tool: JoolsToolId) {
+        guard let item = pendingFile else { return }
+        routedFiles[tool] = item.url
+        pendingFile = nil
+        NotificationCenter.default.post(name: .joolsOpenTool, object: tool)
+    }
+
+    func dismissPending() {
+        pendingFile = nil
+    }
+
+    func consumeFile(for tool: JoolsToolId) -> URL? {
+        routedFiles.removeValue(forKey: tool)
+    }
+}
+
 final class QuickActionManager {
     static let shared = QuickActionManager()
     private var pendingTool: JoolsToolId?
@@ -86,6 +145,9 @@ final class JoolsSceneDelegate: NSObject, UIWindowSceneDelegate {
         if let shortcutItem = connectionOptions.shortcutItem {
             QuickActionManager.shared.handleShortcutItem(shortcutItem)
         }
+        if let url = connectionOptions.urlContexts.first?.url {
+            IncomingFileRouter.shared.handleIncomingURL(url)
+        }
     }
 
     func windowScene(
@@ -94,6 +156,12 @@ final class JoolsSceneDelegate: NSObject, UIWindowSceneDelegate {
         completionHandler: @escaping (Bool) -> Void
     ) {
         completionHandler(QuickActionManager.shared.handleShortcutItem(shortcutItem))
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        if let url = URLContexts.first?.url {
+            IncomingFileRouter.shared.handleIncomingURL(url)
+        }
     }
 }
 
@@ -118,6 +186,15 @@ final class JoolsAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
         config.delegateClass = JoolsSceneDelegate.self
         return config
+    }
+
+    func application(
+        _ app: UIApplication,
+        open url: URL,
+        options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+    ) -> Bool {
+        IncomingFileRouter.shared.handleIncomingURL(url)
+        return true
     }
 
     func application(

@@ -201,6 +201,13 @@ struct FileCompressorView: View {
                 }
             }
         }
+        .onAppear {
+            if let url = IncomingFileRouter.shared.consumeFile(for: .fileCompressor),
+               let d = try? Data(contentsOf: url) {
+                pickedFiles = [(url.lastPathComponent, d)]
+                zipOutputUrl = nil
+            }
+        }
         .fileImporter(isPresented: $showFilesImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { res in
             if case .success(let urls) = res {
                 var list: [(String, Data)] = []

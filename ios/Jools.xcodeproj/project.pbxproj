@@ -13,8 +13,6 @@
 		56F58C9D70824AB8B5775B4D /* SshView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDAC0B5BE3B04239B98ED5D7 /* Tools/SshView.swift */; };
 		998197B811994D599530A981 /* SshRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3179DB5F81BA40FAAF7FAB27 /* Data/SshRepository.swift */; };
 		BA8D610C02344638BE96EC7C /* BrowserDownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A7EEE57C065484BA412309C /* Data/BrowserDownloadManager.swift */; };
-		D18C0371FBCE4E9FADCA1EF0 /* IpaManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96FDDE4127EC47CDAD0C3BD7 /* Tools/IpaManagerView.swift */; };
-		D2DC04A25BF949BBB00956AD /* IpaManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30303F1F523740BFA94E2D21 /* Data/IpaManager.swift */; };
 		5BDA3C96835B430FA748B72D /* BookmarkManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0428A502B9A4EC8A9FDC9C4 /* Data/BookmarkManager.swift */; };
 		AF04E867A1E5F67C10695C85 /* AppLogManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFDA17D4D415BB8E7AB4EDC5 /* Data/AppLogManager.swift */; };
 		9AA95989B6CE3513BF64B4F0 /* AppPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CC0A24906418BD0E1B86BE1 /* Data/AppPreferences.swift */; };
@@ -49,8 +47,6 @@
 		BDAC0B5BE3B04239B98ED5D7 /* Tools/SshView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SshView.swift"; path = "Tools/SshView.swift"; sourceTree = "<group>"; };
 		3179DB5F81BA40FAAF7FAB27 /* Data/SshRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SshRepository.swift"; path = "Data/SshRepository.swift"; sourceTree = "<group>"; };
 		6A7EEE57C065484BA412309C /* Data/BrowserDownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserDownloadManager.swift"; path = "Data/BrowserDownloadManager.swift"; sourceTree = "<group>"; };
-		96FDDE4127EC47CDAD0C3BD7 /* Tools/IpaManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IpaManagerView.swift"; path = "Tools/IpaManagerView.swift"; sourceTree = "<group>"; };
-		30303F1F523740BFA94E2D21 /* Data/IpaManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IpaManager.swift"; path = "Data/IpaManager.swift"; sourceTree = "<group>"; };
 		D0428A502B9A4EC8A9FDC9C4 /* Data/BookmarkManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookmarkManager.swift; path = Data/BookmarkManager.swift; sourceTree = "<group>"; };
 		CFDA17D4D415BB8E7AB4EDC5 /* Data/AppLogManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppLogManager.swift"; path = "Data/AppLogManager.swift"; sourceTree = "<group>"; };
 		0CC0A24906418BD0E1B86BE1 /* Data/AppPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppPreferences.swift"; path = "Data/AppPreferences.swift"; sourceTree = "<group>"; };
@@ -240,8 +236,6 @@
 				56F58C9D70824AB8B5775B4D /* SshView.swift in Sources */,
 				998197B811994D599530A981 /* SshRepository.swift in Sources */,
 				BA8D610C02344638BE96EC7C /* BrowserDownloadManager.swift in Sources */,
-				D18C0371FBCE4E9FADCA1EF0 /* IpaManagerView.swift in Sources */,
-				D2DC04A25BF949BBB00956AD /* IpaManager.swift in Sources */,
 				C7107DFAF3715C9C525EE475 /* GitHubMirrorHelper.swift in Sources */,
 				B54DEDC95E627C9806F7C892 /* ProxyManager.swift in Sources */,
 				17429032412609BFD5C06F22 /* RemoteNoticeManager.swift in Sources */,

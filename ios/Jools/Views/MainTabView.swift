@@ -12,6 +12,7 @@ enum JoolsRoute: Hashable {
 struct MainTabView: View {
     @ObservedObject var prefs: AppPreferences
     @StateObject private var proxyManager = ProxyManager.shared
+    @ObservedObject private var incomingRouter = IncomingFileRouter.shared
 
     @State private var selectedTab: Int = 0
     @State private var path: [JoolsRoute] = []
@@ -59,7 +60,6 @@ struct MainTabView: View {
                         case .qrScanner: QrScannerView { url in path.append(.browserWithUrl(url)) }
                         case .browser: BrowserView(prefs: prefs, initialUrl: "")
                         case .pushGit: PushGitView(prefs: prefs)
-                        case .ipaManager: IpaManagerView(prefs: prefs)
                         case .ssh: SshView(prefs: prefs)
                         }
                     case .browserWithUrl(let u):
@@ -94,12 +94,21 @@ struct MainTabView: View {
                     _ = QuickActionManager.shared.consumePendingTool()
                 }
             }
+            .onOpenURL { url in
+                IncomingFileRouter.shared.handleIncomingURL(url)
+            }
             .onAppear {
                 QuickActionManager.shared.syncShortcutItems(toolOrder: prefs.toolOrder)
                 if let tool = QuickActionManager.shared.consumePendingTool() {
                     selectedTab = 0
                     path = [.tool(tool)]
                 }
+            }
+
+            if let incoming = incomingRouter.pendingFile {
+                incomingFileModal(item: incoming)
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                    .zIndex(95)
             }
 
             if let item = pendingNotices.first {
@@ -130,4 +139,88 @@ struct MainTabView: View {
             }
         }
     }
+
+    @ViewBuilder
+    private func incomingFileModal(item: IncomingFileItem) -> some View {
+        ZStack {
+            Color.black.opacity(0.4)
+                .ignoresSafeArea()
+                .onTapGesture { incomingRouter.dismissPending() }
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Image(systemName: "square.and.arrow.down.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 38, height: 38)
+                        .background(Color.accentColor.gradient)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("选择导入模块")
+                            .font(.system(size: 16.5, weight: .bold))
+                        Text("\(item.fileName) · \(ByteCountFormatter.string(fromByteCount: item.fileSize, countStyle: .file))")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button {
+                        incomingRouter.dismissPending()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                VStack(spacing: 8) {
+                    incomingModuleButton(tool: .pushGit, subtitle: "作为源代码/ZIP 导入到推送列表")
+                    incomingModuleButton(tool: .fileCompressor, subtitle: "导入到文件压缩进行打包处理")
+                    incomingModuleButton(tool: .base64, subtitle: "读取文件内容进行 Base64 编码")
+                    incomingModuleButton(tool: .formatFactory, subtitle: "导入图片或音视频进行格式转换")
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: 330)
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: .black.opacity(0.22), radius: 20, y: 8)
+            .padding(.horizontal, 24)
+        }
+    }
+
+    private func incomingModuleButton(tool: JoolsToolId, subtitle: String) -> some View {
+        Button {
+            incomingRouter.selectModule(tool)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: tool.systemIcon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 34, height: 34)
+                    .background(LinearGradient(colors: tool.gradientColors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tool.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.primary)
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color(uiColor: .tertiarySystemFill))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
 }

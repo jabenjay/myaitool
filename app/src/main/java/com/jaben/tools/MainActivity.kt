@@ -86,6 +86,7 @@ import android.os.Build
 import android.util.Rational
 import com.jaben.tools.service.VideoPipState
 import com.jaben.tools.data.AppShortcutHelper
+import com.jaben.tools.data.IncomingShareManager
 import com.jaben.tools.data.AppUpdateChecker
 import com.jaben.tools.data.PendingNoticeItem
 import com.jaben.tools.data.RemoteNoticeManager
@@ -132,6 +133,7 @@ class MainActivity : ComponentActivity() {
         AppShortcutHelper.extractRoute(intent)?.let { route ->
             pendingShortcutState.value = route
         }
+        IncomingShareManager.handleIntent(applicationContext, intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -145,6 +147,7 @@ class MainActivity : ComponentActivity() {
         val bookmarkManager = BookmarkManager(applicationContext)
         val downloadManager = BrowserDownloadManager(applicationContext, proxyManager)
         pendingShortcutState.value = AppShortcutHelper.extractRoute(intent)
+        IncomingShareManager.handleIntent(applicationContext, intent)
 
         setContent {
             var pendingShortcut by pendingShortcutState
@@ -250,6 +253,7 @@ fun PocketToolboxApp(
     var isHomeDragging by remember { mutableStateOf(false) }
     var startupUpdateInfo by remember { mutableStateOf<UpdateCheckResult.UpdateAvailable?>(null) }
     var pendingNotices by remember { mutableStateOf<List<PendingNoticeItem>>(emptyList()) }
+    val pendingShare by IncomingShareManager.pendingShare
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -626,6 +630,48 @@ fun PocketToolboxApp(
             ) { innerPadding ->
                 contentHost(Modifier.padding(bottom = innerPadding.calculateBottomPadding()))
             }
+        }
+
+        pendingShare?.let { shareItem ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { IncomingShareManager.dismiss() },
+                title = { androidx.compose.material3.Text("选择导入模块") },
+                text = {
+                    androidx.compose.foundation.layout.Column(
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.material3.Text(
+                            "${shareItem.primaryName} (${android.text.format.Formatter.formatShortFileSize(context, shareItem.totalSize)})",
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        listOf(
+                            "tool/pushgit" to "PushGit · 导入源代码 / ZIP 推送",
+                            "tool/compressor" to "文件压缩 · 压缩或打包文件",
+                            "tool/base64" to "Base64 编码 · 读取文件编解码",
+                            "tool/format_factory" to "格式工厂 · 图片或音视频转换"
+                        ).forEach { (route, label) ->
+                            androidx.compose.material3.FilledTonalButton(
+                                onClick = {
+                                    IncomingShareManager.routeTo(route)
+                                    navController.navigate(route) {
+                                        popUpTo("main") { inclusive = false }
+                                        launchSingleTop = true
+                                    }
+                                },
+                                modifier = androidx.compose.ui.Modifier.fillMaxWidth()
+                            ) {
+                                androidx.compose.material3.Text(label, maxLines = 1)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = { IncomingShareManager.dismiss() }) {
+                        androidx.compose.material3.Text("取消")
+                    }
+                }
+            )
         }
 
         val activeNotice = pendingNotices.firstOrNull()

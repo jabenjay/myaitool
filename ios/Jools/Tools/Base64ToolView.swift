@@ -78,6 +78,13 @@ struct Base64ToolView: View {
             .padding(16)
         }
         .navigationTitle("Base64 编解码")
+        .onAppear {
+            if let url = IncomingFileRouter.shared.consumeFile(for: .base64),
+               let data = try? Data(contentsOf: url) {
+                outputText = data.base64EncodedString()
+                inputText = "[已读取文件: \(url.lastPathComponent), \(data.count) 字节]"
+            }
+        }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data]) { result in
             if case .success(let url) = result {
                 let accessed = url.startAccessingSecurityScopedResource()

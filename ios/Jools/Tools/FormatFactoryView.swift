@@ -136,6 +136,19 @@ struct FormatFactoryView: View {
                 }
             }
         }
+        .onAppear {
+            if let url = IncomingFileRouter.shared.consumeFile(for: .formatFactory) {
+                if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
+                    selectedImage = img
+                    exportedFileURL = nil
+                    statusMsg = "已载入图片 (\(Int(img.size.width))×\(Int(img.size.height)))"
+                } else {
+                    mediaInputURL = url
+                    exportedFileURL = nil
+                    statusMsg = "已就绪: \(url.lastPathComponent)"
+                }
+            }
+        }
         .fileImporter(isPresented: $showMediaImporter, allowedContentTypes: [.movie, .audio, .mpeg4Movie]) { res in
             if case .success(let url) = res {
                 let accessed = url.startAccessingSecurityScopedResource()

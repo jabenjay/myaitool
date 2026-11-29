@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 import CryptoKit
 
@@ -488,5 +489,91 @@ final class PushGitEngine: ObservableObject {
             throw NSError(domain: "PushGit", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "GitHub API \(http.statusCode): \(msg ?? "")"])
         }
         return data
+    }
+}
+
+extension PushGitEngine {
+    func readZipEntries(from zipURL: URL) throws -> [PushFileEntry] {
+        let data = try Data(contentsOf: zipURL)
+        let bytes = [UInt8](data)
+        guard bytes.count >= 22 else { return [] }
+
+        var eocdOffset = -1
+        let minOffset = max(0, bytes.count - 65557)
+        for i in stride(from: bytes.count - 22, through: minOffset, by: -1) {
+            if bytes[i] == 0x50 && bytes[i+1] == 0x4B && bytes[i+2] == 0x05 && bytes[i+3] == 0x06 {
+                eocdOffset = i
+                break
+            }
+        }
+        guard eocdOffset >= 0 else { return [] }
+
+        func u16(_ o: Int) -> UInt16 { UInt16(bytes[o]) | (UInt16(bytes[o+1]) << 8) }
+        func u32(_ o: Int) -> UInt32 {
+            UInt32(bytes[o]) | (UInt32(bytes[o+1]) << 8) | (UInt32(bytes[o+2]) << 16) | (UInt32(bytes[o+3]) << 24)
+        }
+
+        let cdOffset = Int(u32(eocdOffset + 16))
+        let totalEntries = Int(u16(eocdOffset + 10))
+        var cursor = cdOffset
+        var rawEntries: [(path: String, data: Data)] = []
+
+        for _ in 0..<totalEntries {
+            guard cursor + 46 <= bytes.count,
+                  bytes[cursor] == 0x50, bytes[cursor+1] == 0x4B, bytes[cursor+2] == 0x01, bytes[cursor+3] == 0x02 else { break }
+            let method = u16(cursor + 10)
+            let compSize = Int(u32(cursor + 20))
+            let uncompSize = Int(u32(cursor + 24))
+            let nameLen = Int(u16(cursor + 28))
+            let extraLen = Int(u16(cursor + 30))
+            let commentLen = Int(u16(cursor + 32))
+            let localOff = Int(u32(cursor + 42))
+
+            let nameStart = cursor + 46
+            guard nameStart + nameLen <= bytes.count else { break }
+            let name = String(data: Data(bytes[nameStart..<(nameStart + nameLen)]), encoding: .utf8) ?? ""
+            cursor = nameStart + nameLen + extraLen + commentLen
+
+            if name.isEmpty || name.hasSuffix("/") { continue }
+            if name.contains("__MACOSX/") || name.hasPrefix(".git/") || name.contains("/.git/") ||
+               name.hasPrefix(".gradle/") || name.contains("/.gradle/") || name.hasPrefix("build/") ||
+               name.hasSuffix(".DS_Store") { continue }
+
+            guard localOff + 30 <= bytes.count,
+                  bytes[localOff] == 0x50, bytes[localOff+1] == 0x4B, bytes[localOff+2] == 0x03, bytes[localOff+3] == 0x04 else { continue }
+            let lNameLen = Int(u16(localOff + 26))
+            let lExtraLen = Int(u16(localOff + 28))
+            let dataStart = localOff + 30 + lNameLen + lExtraLen
+            guard dataStart + compSize <= bytes.count else { continue }
+            let compSlice = Data(bytes[dataStart..<(dataStart + compSize)])
+
+            var outData: Data? = nil
+            if method == 0 {
+                outData = compSlice
+            } else if method == 8 {
+                let dstCap = max(uncompSize, compSize * 4, 65536)
+                var dst = [UInt8](repeating: 0, count: dstCap)
+                let decoded = compSlice.withUnsafeBytes { srcPtr -> Int in
+                    guard let base = srcPtr.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                    return compression_decode_buffer(&dst, dstCap, base, compSlice.count, nil, COMPRESSION_ZLIB)
+                }
+                if decoded > 0 { outData = Data(dst[0..<decoded]) }
+            }
+            if let d = outData {
+                rawEntries.append((name, d))
+            }
+        }
+
+        let firstComponents = Set(rawEntries.compactMap { $0.path.split(separator: "/").first.map(String.init) })
+        let allHaveSlash = rawEntries.allSatisfy { $0.path.contains("/") }
+        let prefixToStrip: String? = (firstComponents.count == 1 && allHaveSlash) ? (firstComponents.first! + "/") : nil
+
+        return rawEntries.map { entry in
+            var rel = entry.path
+            if let p = prefixToStrip, rel.hasPrefix(p) {
+                rel = String(rel.dropFirst(p.count))
+            }
+            return PushFileEntry(relativePath: rel, data: entry.data)
+        }
     }
 }

@@ -1,5 +1,7 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.data.IncomingShareManager
+
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -144,6 +146,23 @@ fun FileCompressorScreen(
                 useHevc = useHevc,
                 imageScalePercent = imageScalePercent
             )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val sharedUri = IncomingShareManager.consumeUris("tool/compressor")?.firstOrNull()
+        if (sharedUri != null) {
+            FileCompressorEngine.clearCache(context)
+            val meta = FileCompressorEngine.inspectFile(context, sharedUri)
+            sourceMeta = meta
+            if (meta.fileType == CompressFileType.VIDEO) {
+                val (autoH, autoFps) = FileCompressorEngine.suggestVideoParams(meta, targetSizePercent)
+                videoMaxHeight = autoH
+                videoTargetFps = autoFps
+            }
+            outputResult = null
+            savedUri = null
+            errorMsg = null
         }
     }
 

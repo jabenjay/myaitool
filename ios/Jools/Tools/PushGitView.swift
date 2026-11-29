@@ -155,7 +155,7 @@ struct PushGitView: View {
     @State private var selectedDeletePaths = Set<String>()
     @State private var syncDeletions = false
     @State private var forceFullPush = false
-    @State private var showFileImporter = false
+    @State private var activePickMode: PushGitPickMode? = nil
 
     @State private var isInspecting = false
     @State private var isPushing = false
@@ -286,14 +286,40 @@ struct PushGitView: View {
                     // Card 3: Pick files & Diff
                     VStack(alignment: .leading, spacing: 10) {
                         Text("选择上传内容").font(.system(size: 14, weight: .bold))
-                        Button {
-                            showFileImporter = true
-                        } label: {
-                            Label("选择文件 / 文件夹", systemImage: "folder.badge.plus")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                        HStack(spacing: 8) {
+                            Button {
+                                activePickMode = .zip
+                            } label: {
+                                Label("ZIP", systemImage: "doc.zipper")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button {
+                                activePickMode = .folder
+                            } label: {
+                                Label("文件夹", systemImage: "folder.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                activePickMode = .files
+                            } label: {
+                                Label("文件", systemImage: "doc.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.borderedProminent)
 
                         if let diff = diffSummary {
                             Text("比对结果：新增 \(diff.addedFiles.count) · 修改 \(diff.modifiedFiles.count) · 远程独有 \(diff.deletedPaths.count) · 未变 \(diff.unchangedCount)")
@@ -448,19 +474,18 @@ struct PushGitView: View {
             if !pat.isEmpty {
                 Task { await refreshMeta(token: pat) }
             }
-        }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item, .folder], allowsMultipleSelection: true) { res in
-            if case .success(let urls) = res {
-                var list: [PushFileEntry] = []
-                for u in urls {
-                    let acc = u.startAccessingSecurityScopedResource()
-                    collectLocalUrl(u, base: "", into: &list)
-                    if acc { u.stopAccessingSecurityScopedResource() }
-                }
-                selectedFiles = list
-                diffSummary = nil
-                pushStatus = "已读取 \(list.count) 个文件"
+            if let incomingUrl = IncomingFileRouter.shared.consumeFile(for: .pushGit) {
+                importPickedURLs([incomingUrl], mode: incomingUrl.pathExtension.lowercased() == "zip" ? .zip : .files)
             }
+        }
+        .sheet(item: $activePickMode) { mode in
+            PushGitDocumentPicker(mode: mode) { urls in
+                activePickMode = nil
+                if !urls.isEmpty {
+                    importPickedURLs(urls, mode: mode)
+                }
+            }
+            .ignoresSafeArea()
         }
         .sheet(isPresented: $showTokenManager) { tokenManagerSheet }
         .sheet(isPresented: $showRunWorkflowSheet) { runWorkflowSheet }
@@ -521,12 +546,38 @@ struct PushGitView: View {
         .buttonStyle(.plain)
     }
 
-    private func collectLocalUrl(_ url: URL, base: String, into out: inout [PushFileEntry]) {
+    private func importPickedURLs(_ urls: [URL], mode: PushGitPickMode) {
+        var list: [PushFileEntry] = []
+        for u in urls {
+            let acc = u.startAccessingSecurityScopedResource()
+            defer { if acc { u.stopAccessingSecurityScopedResource() } }
+            if mode == .zip || (mode == .files && u.pathExtension.lowercased() == "zip") {
+                if let entries = try? engine.readZipEntries(from: u), !entries.isEmpty {
+                    list.append(contentsOf: entries)
+                } else {
+                    collectLocalUrl(u, base: "", into: &list, skipRootName: false)
+                }
+            } else if mode == .folder {
+                collectLocalUrl(u, base: "", into: &list, skipRootName: true)
+            } else {
+                collectLocalUrl(u, base: "", into: &list, skipRootName: false)
+            }
+        }
+        if list.isEmpty {
+            toastMsg = "未能读取到有效文件，请确认所选内容有读取权限或非空目录"
+        } else {
+            selectedFiles = list
+            diffSummary = nil
+            pushStatus = "已就绪 \(list.count) 个文件，请先比对差异"
+        }
+    }
+
+    private func collectLocalUrl(_ url: URL, base: String, into out: inout [PushFileEntry], skipRootName: Bool = false) {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
         let name = url.lastPathComponent
         if name == ".git" || name == ".gradle" || name == "build" || name == ".DS_Store" { return }
-        let rel = base.isEmpty ? name : "\(base)/\(name)"
+        let rel = (isDir.boolValue && skipRootName && base.isEmpty) ? "" : (base.isEmpty ? name : "\(base)/\(name)")
         if isDir.boolValue {
             if let children = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) {
                 for c in children { collectLocalUrl(c, base: rel, into: &out) }
@@ -1209,5 +1260,52 @@ struct BuildHistorySheet: View {
         out.dateFormat = "yyyy-MM-dd HH:mm:ss"
         out.timeZone = TimeZone.current
         return out.string(from: d)
+    }
+}
+
+private enum PushGitPickMode: String, Identifiable {
+    case zip, folder, files
+    var id: String { rawValue }
+}
+
+private struct PushGitDocumentPicker: UIViewControllerRepresentable {
+    let mode: PushGitPickMode
+    let onPick: ([URL]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let types: [UTType]
+        let asCopy: Bool
+        switch mode {
+        case .zip:
+            types = [.zip, .archive]
+            asCopy = true
+        case .folder:
+            types = [.folder]
+            asCopy = false
+        case .files:
+            types = [.item]
+            asCopy = true
+        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: asCopy)
+        picker.allowsMultipleSelection = (mode == .files)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick([])
+        }
     }
 }

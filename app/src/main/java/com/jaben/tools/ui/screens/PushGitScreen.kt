@@ -104,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.jaben.tools.data.IncomingShareManager
 import com.jaben.tools.tools.git.BuildMonitorManager
 import com.jaben.tools.tools.git.GitDiffSummary
 import com.jaben.tools.tools.git.PushFileEntry
@@ -203,6 +204,19 @@ fun PushGitScreen(
     ) { }
 
     LaunchedEffect(Unit) {
+        val sharedUris = IncomingShareManager.consumeUris("tool/pushgit")
+        if (!sharedUris.isNullOrEmpty()) {
+            val first = sharedUris.first()
+            val isSingleZip = sharedUris.size == 1 && first.toString().lowercase().endsWith(".zip")
+            val res = if (isSingleZip) engine.readZipUri(first) else engine.readFileUris(sharedUris, "")
+            res.onSuccess { list ->
+                readyFiles = list
+                diffSummary = null
+                pushStatusText = "已从外部导入 ${list.size} 个文件，请先比对差异"
+            }.onFailure { err ->
+                Toast.makeText(context, "导入失败: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             if (!granted) {

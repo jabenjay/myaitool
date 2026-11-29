@@ -1,5 +1,7 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.data.IncomingShareManager
+
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -165,6 +167,26 @@ fun FormatFactoryScreen(
                 FormatFactoryEngine.estimateImageOutputBytes(w, h, selectedFormat, imageQuality)
             } else 0L
         } else 0L
+    }
+
+    LaunchedEffect(Unit) {
+        val sharedUri = IncomingShareManager.consumeUris("tool/format_factory")?.firstOrNull()
+        if (sharedUri != null) {
+            FormatFactoryEngine.clearCache(context)
+            val info = FormatFactoryEngine.inspectSource(context, sharedUri, category)
+            sourceInfo = info
+            if (category == MediaCategory.IMAGE && info.width > 0 && info.height > 0) {
+                widthInput = info.width.toString()
+                heightInput = info.height.toString()
+                lockAspectRatio = true
+            } else {
+                widthInput = ""
+                heightInput = ""
+            }
+            resultInfo = null
+            savedUri = null
+            errorMsg = null
+        }
     }
 
     val filePicker = rememberLauncherForActivityResult(

@@ -1446,18 +1446,15 @@ struct BrowserView: View {
                                     HStack(spacing: 6) {
                                         if item.status == .downloading {
                                             Text(item.totalBytes > 0
-                                                 ? "\(IpaManager.formatBytes(item.downloadedBytes)) / \(IpaManager.formatBytes(item.totalBytes))"
-                                                 : IpaManager.formatBytes(item.downloadedBytes))
+                                                 ? "\(ByteCountFormatter.string(fromByteCount: item.downloadedBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file))"
+                                                 : ByteCountFormatter.string(fromByteCount: item.downloadedBytes, countStyle: .file))
                                         } else if item.status == .completed {
-                                            Text(IpaManager.formatBytes(item.downloadedBytes))
+                                            Text(ByteCountFormatter.string(fromByteCount: item.downloadedBytes, countStyle: .file))
                                         } else {
                                             Text(item.errorMessage ?? "下载失败")
                                                 .foregroundColor(.red)
                                         }
-                                        if item.importedToUnsignedIpa {
-                                            Text("· 已加入未签名 IPA")
-                                                .foregroundColor(Color(red: 0.12, green: 0.65, blue: 0.36))
-                                        }
+
                                     }
                                     .font(.system(size: 11.5))
                                     .foregroundColor(.secondary)
@@ -1475,17 +1472,7 @@ struct BrowserView: View {
                                 ProgressView(value: item.progress)
                             } else if item.status == .completed {
                                 HStack(spacing: 10) {
-                                    if item.fileName.lowercased().hasSuffix(".ipa") && !item.importedToUnsignedIpa {
-                                        Button("加入未签名 IPA") {
-                                            if downloadManager.importToIpaManager(item) {
-                                                toastMsg = "已导入到「IPA管理 → 未签名」"
-                                            } else {
-                                                toastMsg = "导入失败"
-                                            }
-                                        }
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .buttonStyle(.bordered)
-                                    }
+
                                     if let localURL = downloadManager.localFileURL(for: item) {
                                         Button {
                                             presentSystemShareSheet(for: localURL)

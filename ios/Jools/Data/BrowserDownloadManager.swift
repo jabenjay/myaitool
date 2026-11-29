@@ -183,12 +183,7 @@ final class BrowserDownloadManager: ObservableObject {
                         ])
                     }
 
-                    var importedIpa = false
-                    if resolvedName.lowercased().hasSuffix(".ipa") {
-                        if (try? IpaManager.shared.importIpa(from: destURL, asSigned: false)) != nil {
-                            importedIpa = true
-                        }
-                    }
+                    let importedIpa = false
 
                     if let idx = items.firstIndex(where: { $0.id == id }) {
                         items[idx].fileName = resolvedName
@@ -229,17 +224,7 @@ final class BrowserDownloadManager: ObservableObject {
         items[idx].progress = total > 0 ? min(1.0, Double(downloaded) / Double(total)) : 0
     }
 
-    func importToIpaManager(_ item: BrowserDownloadItem) -> Bool {
-        guard let url = localFileURL(for: item) else { return false }
-        if (try? IpaManager.shared.importIpa(from: url, asSigned: false)) != nil {
-            if let idx = items.firstIndex(where: { $0.id == item.id }) {
-                items[idx].importedToUnsignedIpa = true
-                saveMeta()
-            }
-            return true
-        }
-        return false
-    }
+
 
     func deleteItem(_ item: BrowserDownloadItem) {
         activeTasks[item.id]?.cancel()

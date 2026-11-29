@@ -1,5 +1,8 @@
 package com.jaben.tools.ui.screens
 
+import android.util.Base64
+import com.jaben.tools.data.IncomingShareManager
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -112,6 +115,19 @@ fun Base64Screen(
     var bottomText by rememberSaveable { mutableStateOf("") }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var lastActionInfo by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        val sharedUri = IncomingShareManager.consumeUris("tool/base64")?.firstOrNull()
+        if (sharedUri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(sharedUri)?.use { it.readBytes() }
+            }.getOrNull()?.let { bytes ->
+                topText = "[已导入文件: ${sharedUri.lastPathComponent ?: "file"}, ${bytes.size} 字节]"
+                bottomText = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                lastActionInfo = "已编码外部文件"
+            }
+        }
+    }
 
     var variant by rememberSaveable { mutableStateOf(Base64Variant.STANDARD) }
     var wrapWidth by rememberSaveable { mutableStateOf(LineWrapWidth.COL_64) }
