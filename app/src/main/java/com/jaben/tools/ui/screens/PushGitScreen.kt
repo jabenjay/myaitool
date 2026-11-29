@@ -1577,40 +1577,28 @@ fun PushGitScreen(
                                             )
                                             Text(
                                                 text = timeSubtitle,
-                                                fontSize = 10.5.sp,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = stateColor.copy(alpha = 0.16f)
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                if (isActiveRun) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier
-                                                            .padding(start = 7.dp)
-                                                            .size(11.dp),
-                                                        strokeWidth = 1.8.dp,
-                                                        color = stateColor
-                                                    )
-                                                }
-                                                Text(
-                                                    text = stateLabel,
-                                                    color = stateColor,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(
-                                                        start = if (isActiveRun) 0.dp else 7.dp,
-                                                        end = 7.dp,
-                                                        top = 3.dp,
-                                                        bottom = 3.dp
-                                                    )
+                                            Text(
+                                                text = stateLabel,
+                                                color = stateColor,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(
+                                                    horizontal = 7.dp,
+                                                    vertical = 3.dp
                                                 )
-                                            }
+                                            )
                                         }
                                     }
                                     if (isActiveRun) {

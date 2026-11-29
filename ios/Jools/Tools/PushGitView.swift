@@ -1085,24 +1085,20 @@ struct BuildHistorySheet: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("#\(run.runNumber) · \(run.name)").font(.system(size: 13.5, weight: .semibold))
                                         Text(timeLine)
-                                            .font(.system(size: 11))
+                                            .font(.system(size: 10.5))
                                             .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
                                     }
-                                    Spacer()
-                                    HStack(spacing: 4) {
-                                        if isActiveRun {
-                                            ProgressView()
-                                                .controlSize(.mini)
-                                                .tint(statusColor)
-                                        }
-                                        Text(statusText)
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundColor(statusColor)
-                                    }
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(statusColor.opacity(0.14))
-                                    .cornerRadius(6)
+                                    Spacer(minLength: 6)
+                                    Text(statusText)
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(statusColor)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(statusColor.opacity(0.14))
+                                        .cornerRadius(6)
                                 }
                                 if isActiveRun {
                                     ProgressView()
