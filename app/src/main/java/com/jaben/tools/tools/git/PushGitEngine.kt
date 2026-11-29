@@ -659,7 +659,7 @@ class PushGitEngine(private val context: Context) {
     ): Result<List<WorkflowRunInfo>> = withContext(Dispatchers.IO) {
         runCatching {
             val repo = parseOwnerRepo(ownerRepoInput)
-            val resp = apiRequest("GET", "https://api.github.com/repos/$repo/actions/runs?per_page=$perPage&page=$page", pat, null)
+            val resp = apiRequest("GET", "https://api.github.com/repos/$repo/actions/runs?per_page=$perPage&page=$page&_t=${System.currentTimeMillis()}", pat, null)
             val arr = JSONObject(resp).optJSONArray("workflow_runs") ?: JSONArray()
             buildList {
                 for (i in 0 until arr.length()) {
@@ -908,7 +908,8 @@ class PushGitEngine(private val context: Context) {
             connectTimeout = 15000
             readTimeout = 20000
             if (method == "GET") {
-                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+                setRequestProperty("Pragma", "no-cache")
             }
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("Authorization", "Bearer ${pat.trim()}")

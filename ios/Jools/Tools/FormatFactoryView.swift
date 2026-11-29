@@ -638,13 +638,13 @@ struct FormatFactoryView: View {
                 do {
                     switch target {
                     case .mkv:
-                        try IosVideoContainerMuxer.remuxMp4ToMkv(mp4URL: tempMp4, outURL: outUrl)
+                        try await IosVideoContainerMuxer.remuxMp4ToMkv(mp4URL: tempMp4, outURL: outUrl)
                     case .flv:
-                        try IosVideoContainerMuxer.remuxMp4ToFlv(mp4URL: tempMp4, outURL: outUrl)
+                        try await IosVideoContainerMuxer.remuxMp4ToFlv(mp4URL: tempMp4, outURL: outUrl)
                     case .ts:
-                        try IosVideoContainerMuxer.remuxMp4ToTs(mp4URL: tempMp4, outURL: outUrl)
+                        try await IosVideoContainerMuxer.remuxMp4ToTs(mp4URL: tempMp4, outURL: outUrl)
                     case .avi:
-                        try IosVideoContainerMuxer.remuxMp4ToAvi(mp4URL: tempMp4, outURL: outUrl)
+                        try await IosVideoContainerMuxer.remuxMp4ToAvi(mp4URL: tempMp4, outURL: outUrl)
                     default:
                         break
                     }

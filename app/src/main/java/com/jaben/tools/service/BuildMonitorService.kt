@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jaben.tools.MainActivity
 import com.jaben.tools.R
+import com.jaben.tools.data.AppLogManager
 import com.jaben.tools.data.AppShortcutHelper
 import com.jaben.tools.tools.git.BuildMonitorManager
 
@@ -26,13 +27,15 @@ class BuildMonitorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            isRunning = false
             releaseWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
+        isRunning = true
         val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: "正在持续监听工作流构建状态..."
-        val notif = buildNotification(subtitle)
+        val notif = buildNotification(this, subtitle)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIF_ID,
@@ -44,12 +47,14 @@ class BuildMonitorService : Service() {
         }
         acquireWakeLock()
         if (intent == null) {
-            BuildMonitorManager.resumeIfSavedConfig(applicationContext)
+            AppLogManager.i("BuildMonitorService", "系统重启监听服务，恢复构建轮询")
+            BuildMonitorManager.resumeFromServiceRestart(applicationContext)
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isRunning = false
         releaseWakeLock()
         super.onDestroy()
     }
@@ -76,43 +81,6 @@ class BuildMonitorService : Service() {
         }
     }
 
-    private fun buildNotification(subtitle: String): Notification {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(
-                CHANNEL_ID,
-                "构建后台监听",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "工作流构建期间保持后台状态监听"
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(ch)
-        }
-        val intent = Intent(this, MainActivity::class.java).apply {
-            action = Intent.ACTION_VIEW
-            data = Uri.parse("jools://shortcut/tool/pushgit")
-            putExtra(AppShortcutHelper.EXTRA_SHORTCUT_ROUTE, "tool/pushgit")
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            this,
-            NOTIF_ID,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_jools)
-            .setColor(ContextCompat.getColor(this, R.color.ic_bg_base))
-            .setContentTitle("PushGit 构建监听中")
-            .setContentText(subtitle)
-            .setContentIntent(pi)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
-    }
-
     companion object {
         private const val CHANNEL_ID = "jools_build_monitor_fg"
         private const val NOTIF_ID = 90421
@@ -120,16 +88,72 @@ class BuildMonitorService : Service() {
         private const val EXTRA_SUBTITLE = "extra_subtitle"
         private const val WAKE_LOCK_TAG = "Jools:BuildMonitorWakeLock"
 
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        private fun buildNotification(context: Context, subtitle: String): Notification {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    CHANNEL_ID,
+                    "构建后台监听",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "工作流构建期间保持后台状态监听"
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val intent = Intent(context, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                data = Uri.parse("jools://shortcut/tool/pushgit")
+                putExtra(AppShortcutHelper.EXTRA_SHORTCUT_ROUTE, "tool/pushgit")
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                NOTIF_ID,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_jools)
+                .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
+                .setContentTitle("PushGit 构建监听中")
+                .setContentText(subtitle)
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build()
+        }
+
         fun start(context: Context, subtitle: String = "正在持续监听工作流构建状态...") {
+            if (isRunning) {
+                updateSubtitle(context, subtitle)
+                return
+            }
             val intent = Intent(context, BuildMonitorService::class.java).apply {
                 putExtra(EXTRA_SUBTITLE, subtitle)
             }
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
+            }.onFailure {
+                AppLogManager.w("BuildMonitorService", "启动前台服务失败: ${it.message}")
+            }
+        }
+
+        fun updateSubtitle(context: Context, subtitle: String) {
+            if (!isRunning) return
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIF_ID, buildNotification(context, subtitle))
             }
         }
 
         fun stop(context: Context) {
+            isRunning = false
             val intent = Intent(context, BuildMonitorService::class.java).apply {
                 action = ACTION_STOP
             }

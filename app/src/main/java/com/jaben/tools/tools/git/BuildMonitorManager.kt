@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jaben.tools.MainActivity
 import com.jaben.tools.R
+import com.jaben.tools.data.AppLogManager
 import com.jaben.tools.data.AppShortcutHelper
 import com.jaben.tools.service.BuildMonitorService
 import kotlinx.coroutines.CancellationException
@@ -24,18 +25,83 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 object BuildMonitorManager {
+    private const val PREFS_NAME = "jools_build_monitor_prefs"
+    private const val KEY_RUN_STATES = "run_states_json"
+    private const val KEY_MONITOR_UNTIL = "monitor_until_ms"
+    private const val KEY_MONITOR_REPO = "monitor_repo"
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lastKnownRunStates = ConcurrentHashMap<Long, String>()
+    private val gracePollsRemaining = AtomicInteger(0)
+
     @Volatile
-    private var hasSeeded = false
+    private var hasLoadedPersisted = false
     @Volatile
     private var pollJob: Job? = null
+    @Volatile
+    private var currentPat: String = ""
+    @Volatile
+    private var currentRepo: String = ""
+
+    private fun ensureLoaded(appCtx: Context) {
+        if (hasLoadedPersisted) return
+        synchronized(this) {
+            if (hasLoadedPersisted) return
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_RUN_STATES, "").orEmpty()
+            if (raw.isNotBlank()) {
+                runCatching {
+                    val obj = JSONObject(raw)
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val id = k.toLongOrNull() ?: continue
+                        lastKnownRunStates[id] = obj.optString(k)
+                    }
+                }
+            }
+            hasLoadedPersisted = true
+        }
+    }
+
+    private fun persistStates(appCtx: Context) {
+        runCatching {
+            val sorted = lastKnownRunStates.entries
+                .sortedByDescending { it.key }
+                .take(40)
+            val obj = JSONObject()
+            sorted.forEach { (k, v) -> obj.put(k.toString(), v) }
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_RUN_STATES, obj.toString())
+                .apply()
+        }
+    }
+
+    private fun setMonitoringWindow(appCtx: Context, repo: String, durationMs: Long) {
+        runCatching {
+            val until = if (durationMs > 0L) System.currentTimeMillis() + durationMs else 0L
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_MONITOR_UNTIL, until)
+                .putString(KEY_MONITOR_REPO, repo)
+                .apply()
+        }
+    }
+
+    private fun nowTimeStr(): String =
+        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
     private fun normalizeStateKey(status: String, conclusion: String): String = when (status) {
-        "queued", "waiting", "pending" -> "queued"
+        "queued", "waiting", "pending", "requested" -> "queued"
         "in_progress" -> "in_progress"
         "completed" -> "completed:$conclusion"
         else -> "$status:$conclusion"
@@ -48,6 +114,7 @@ object BuildMonitorManager {
             stateKey == "completed:success" -> "工作流构建成功"
             stateKey == "completed:failure" -> "工作流构建失败"
             stateKey == "completed:cancelled" -> "工作流已取消"
+            stateKey == "completed:timed_out" -> "工作流构建超时"
             stateKey.startsWith("completed:") -> "工作流已完成"
             else -> "状态更新"
         }
@@ -61,29 +128,39 @@ object BuildMonitorManager {
         runs: List<WorkflowRunInfo>
     ) {
         val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        var changed = false
         if (runs.isNotEmpty()) {
-            if (!hasSeeded) {
-                runs.forEach { r ->
-                    lastKnownRunStates[r.id] = normalizeStateKey(r.status, r.conclusion)
-                }
-                hasSeeded = true
-            } else {
-                runs.forEach { r ->
-                    val newKey = normalizeStateKey(r.status, r.conclusion)
-                    val oldKey = lastKnownRunStates[r.id]
-                    if (oldKey != newKey) {
-                        if (oldKey != null || r.status != "completed") {
-                            sendNotification(
-                                context = appCtx,
-                                runId = r.id,
-                                stateKey = newKey,
-                                title = "#${r.runNumber} · ${r.name}",
-                                body = formatStatusBody(newKey, r.branch)
-                            )
-                        }
-                        lastKnownRunStates[r.id] = newKey
+            val hadAnyHistory = lastKnownRunStates.isNotEmpty()
+            runs.forEach { r ->
+                val newKey = normalizeStateKey(r.status, r.conclusion)
+                val oldKey = lastKnownRunStates[r.id]
+                if (oldKey != newKey) {
+                    val shouldNotify = if (oldKey != null) {
+                        true
+                    } else if (!hadAnyHistory) {
+                        // First time ever seeing any runs: only notify if actively running/queued
+                        r.status != "completed"
+                    } else {
+                        // New run appeared after prior history: notify even if it already completed quickly
+                        r.status != "completed" || r.conclusion == "failure" || r.conclusion == "cancelled" || r.conclusion == "timed_out"
                     }
+                    if (shouldNotify) {
+                        AppLogManager.i("BuildMonitor", "#${r.runNumber} ${r.name}: $oldKey -> $newKey")
+                        sendNotification(
+                            context = appCtx,
+                            runId = r.id,
+                            stateKey = newKey,
+                            title = "#${r.runNumber} · ${r.name}",
+                            body = formatStatusBody(newKey, r.branch)
+                        )
+                    }
+                    lastKnownRunStates[r.id] = newKey
+                    changed = true
                 }
+            }
+            if (changed) {
+                persistStates(appCtx)
             }
         }
         val hasActive = runs.any { it.status != "completed" }
@@ -94,6 +171,7 @@ object BuildMonitorManager {
 
     fun resumeIfSavedConfig(context: Context) {
         val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
         val engine = PushGitEngine(appCtx)
         val pat = engine.loadSavedToken()
         val repo = engine.loadSavedRepo()
@@ -106,13 +184,34 @@ object BuildMonitorManager {
         }
     }
 
+    fun resumeFromServiceRestart(context: Context) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val engine = PushGitEngine(appCtx)
+        val pat = engine.loadSavedToken()
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedRepo = prefs.getString(KEY_MONITOR_REPO, "").orEmpty().ifBlank { engine.loadSavedRepo() }
+        val monitorUntil = prefs.getLong(KEY_MONITOR_UNTIL, 0L)
+        if (pat.isBlank() || savedRepo.isBlank()) {
+            BuildMonitorService.stop(appCtx)
+            return
+        }
+        val remainingMs = monitorUntil - System.currentTimeMillis()
+        val grace = if (remainingMs > 0L) ((remainingMs / 4500L).toInt()).coerceIn(1, 24) else 2
+        ensurePolling(appCtx, pat, savedRepo, gracePolls = grace)
+    }
+
     fun startMonitoringAfterDispatch(
         context: Context,
         pat: String,
         repo: String
     ) {
         if (pat.isBlank() || repo.isBlank()) return
-        ensurePolling(context.applicationContext, pat, repo, gracePolls = 24)
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        setMonitoringWindow(appCtx, repo, 3 * 60 * 1000L)
+        AppLogManager.i("BuildMonitor", "触发工作流后启动后台实时监听: $repo")
+        ensurePolling(appCtx, pat, repo, gracePolls = 24)
     }
 
     @Synchronized
@@ -122,48 +221,79 @@ object BuildMonitorManager {
         repo: String,
         gracePolls: Int
     ) {
-        if (pollJob?.isActive == true) return
-        BuildMonitorService.start(appCtx, "正在持续监听 $repo 构建状态...")
+        currentPat = pat
+        currentRepo = repo
+        if (gracePolls > 0) {
+            val prev = gracePollsRemaining.get()
+            if (gracePolls > prev) {
+                gracePollsRemaining.set(gracePolls)
+            }
+        }
+        if (pollJob?.isActive == true) {
+            BuildMonitorService.start(appCtx, "正在实时监听 $repo (${nowTimeStr()})")
+            return
+        }
+        BuildMonitorService.start(appCtx, "正在实时监听 $repo (${nowTimeStr()})")
         pollJob = scope.launch {
             try {
                 val engine = PushGitEngine(appCtx)
-                var remainingGrace = gracePolls
                 var consecutiveErrors = 0
                 while (true) {
                     delay(4500)
+                    val activePat = currentPat.ifBlank { engine.loadSavedToken() }
+                    val activeRepo = currentRepo.ifBlank { engine.loadSavedRepo() }
+                    if (activePat.isBlank() || activeRepo.isBlank()) break
+
                     val runs = try {
                         withTimeoutOrNull(25_000L) {
-                            engine.listWorkflowRuns(pat, repo).getOrNull()
+                            engine.listWorkflowRuns(activePat, activeRepo).getOrNull()
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        AppLogManager.w("BuildMonitor", "探测构建状态异常: ${t.message}")
                         null
                     }
                     if (runs != null) {
                         consecutiveErrors = 0
-                        onRunsObserved(appCtx, pat, repo, runs)
+                        onRunsObserved(appCtx, activePat, activeRepo, runs)
                         val activeRun = runs.firstOrNull { it.status != "completed" }
                         if (activeRun != null) {
-                            remainingGrace = 0
+                            gracePollsRemaining.set(0)
+                            setMonitoringWindow(appCtx, activeRepo, 5 * 60 * 1000L)
                             val stLabel = if (activeRun.status == "in_progress") "构建中" else "排队中"
-                            BuildMonitorService.start(appCtx, "#${activeRun.runNumber} · ${activeRun.name} ($stLabel)")
-                        } else if (remainingGrace > 0) {
-                            remainingGrace--
+                            BuildMonitorService.updateSubtitle(
+                                appCtx,
+                                "#${activeRun.runNumber} · ${activeRun.name} ($stLabel · ${nowTimeStr()})"
+                            )
+                        } else if (gracePollsRemaining.get() > 0) {
+                            val left = gracePollsRemaining.decrementAndGet()
+                            BuildMonitorService.updateSubtitle(
+                                appCtx,
+                                "等待工作流启动 ($left · ${nowTimeStr()})"
+                            )
                         } else {
+                            AppLogManager.i("BuildMonitor", "无活跃构建任务，停止后台监听")
                             break
                         }
                     } else {
                         consecutiveErrors++
-                        if (remainingGrace > 0) {
-                            remainingGrace--
-                        } else if (consecutiveErrors >= 5) {
+                        AppLogManager.w("BuildMonitor", "轮询 GitHub Actions 失败 ($consecutiveErrors/12)")
+                        BuildMonitorService.updateSubtitle(
+                            appCtx,
+                            "网络探测重试中 ($consecutiveErrors/12 · ${nowTimeStr()})"
+                        )
+                        if (gracePollsRemaining.get() > 0) {
+                            gracePollsRemaining.decrementAndGet()
+                        } else if (consecutiveErrors >= 12) {
+                            AppLogManager.w("BuildMonitor", "连续探测失败达到上限，停止后台监听")
                             break
                         }
                     }
                 }
             } finally {
                 pollJob = null
+                setMonitoringWindow(appCtx, "", 0L)
                 BuildMonitorService.stop(appCtx)
             }
         }
@@ -179,6 +309,7 @@ object BuildMonitorManager {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            AppLogManager.w("BuildMonitor", "缺少通知权限，无法发送: $title - $body")
             return
         }
         val channelId = "jools_build_status_v2"
