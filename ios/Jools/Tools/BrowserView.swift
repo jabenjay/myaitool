@@ -529,10 +529,10 @@ enum JoolsAdBlockSelectorStore {
               s.id = id;
               (document.head || document.documentElement).appendChild(s);
             }
-            s.textContent = """# + jsonStr + #""";
+            s.textContent = __JSON_STR__;
           } catch(e) {}
         })();
-        """#
+        """#.replacingOccurrences(of: "__JSON_STR__", with: jsonStr)
     }
 }
 
@@ -573,8 +573,8 @@ final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
         let js = #"""
         (function() {
           try {
-            var x = """# + "\(xr)" + #""" * (window.innerWidth || 1);
-            var y = """# + "\(yr)" + #""" * (window.innerHeight || 1);
+            var x = __XR__ * (window.innerWidth || 1);
+            var y = __YR__ * (window.innerHeight || 1);
             var el = document.elementFromPoint(x, y);
             if (!el) return '';
             var linkUrl = '';
@@ -685,6 +685,8 @@ final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
           }
         })();
         """#
+            .replacingOccurrences(of: "__XR__", with: "\(xr)")
+            .replacingOccurrences(of: "__YR__", with: "\(yr)")
         wv.evaluateJavaScript(js) { [weak self] res, _ in
             guard let self,
                   let jsonStr = res as? String,

@@ -185,174 +185,9 @@ struct PushGitView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 12) {
-                    // Card 1: Account + Repo + Edit
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("用户与目标仓库").font(.system(size: 14, weight: .bold))
-
-                        Menu {
-                            ForEach(savedTokens) { acc in
-                                Button("@\(acc.username) (\(String(acc.token.prefix(8)))...)") {
-                                    pat = acc.token
-                                    connectedUser = acc.username
-                                    diffSummary = nil
-                                    Task { await refreshMeta(token: acc.token) }
-                                }
-                            }
-                            Divider()
-                            Button("管理 Token...") { showTokenManager = true }
-                        } label: {
-                            HStack {
-                                Text(savedTokens.isEmpty ? "点击右上角钥匙图标保存 Token" : "已存账号: \(connectedUser.map { "@\($0)" } ?? "选择用户") (\(savedTokens.count))")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.down").font(.system(size: 11))
-                            }
-                            .padding(12)
-                            .background(Color.primary.opacity(0.06))
-                            .cornerRadius(12)
-                        }
-
-                        HStack(spacing: 8) {
-                            Menu {
-                                ForEach(repos, id: \.self) { r in
-                                    Button(r) {
-                                        targetRepo = r
-                                        diffSummary = nil
-                                        Task {
-                                            if let bList = try? await engine.listBranches(pat, repo: r), !bList.isEmpty {
-                                                branches = bList
-                                                if !bList.contains(branch) {
-                                                    branch = bList.contains("main") ? "main" : bList[0]
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } label: {
-                                HStack {
-                                    Text(targetRepo.isEmpty ? "选择目标仓库" : targetRepo)
-                                        .font(.system(size: 14))
-                                        .foregroundColor(.accentColor)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text(repos.isEmpty ? "待拉取" : "▾ (\(repos.count))")
-                                        .font(.system(size: 12))
-                                        .foregroundColor(.secondary)
-                                }
-                                .padding(12)
-                                .background(Color.primary.opacity(0.06))
-                                .cornerRadius(12)
-                            }
-
-                            Button {
-                                showRepoEditor = true
-                            } label: {
-                                Label("编辑", systemImage: "pencil")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 11)
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(pat.isEmpty || targetRepo.isEmpty)
-                        }
-                    }
-                    .padding(14)
-                    .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
-
-                    // Card 2: Branch & Commit
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("分支与提交信息").font(.system(size: 14, weight: .bold))
-                        Menu {
-                            ForEach(branches, id: \.self) { b in
-                                Button(b) { branch = b; diffSummary = nil }
-                            }
-                        } label: {
-                            HStack {
-                                Text("分支: \(branch)").font(.system(size: 14)).foregroundColor(.primary)
-                                Spacer()
-                                Text("▾ (\(branches.count))").font(.system(size: 12)).foregroundColor(.secondary)
-                            }
-                            .padding(12)
-                            .background(Color.primary.opacity(0.06))
-                            .cornerRadius(12)
-                        }
-                        TextField("Commit Message", text: $commitMessage)
-                            .textFieldStyle(.roundedBorder)
-                    }
-                    .padding(14)
-                    .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
-
-                    // Card 3: Pick files & Diff
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("选择上传内容").font(.system(size: 14, weight: .bold))
-                        HStack(spacing: 8) {
-                            Button {
-                                activePickMode = .zip
-                            } label: {
-                                Label("ZIP", systemImage: "doc.zipper")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                            }
-                            .buttonStyle(.borderedProminent)
-
-                            Button {
-                                activePickMode = .folder
-                            } label: {
-                                Label("文件夹", systemImage: "folder.fill")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                            }
-                            .buttonStyle(.bordered)
-
-                            Button {
-                                activePickMode = .files
-                            } label: {
-                                Label("文件", systemImage: "doc.fill")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-
-                        if let diff = diffSummary {
-                            Text("比对结果：新增 \(diff.addedFiles.count) · 修改 \(diff.modifiedFiles.count) · 远程独有 \(diff.deletedPaths.count) · 未变 \(diff.unchangedCount)")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(.accentColor)
-
-                            Toggle("全量覆盖推送", isOn: $forceFullPush).font(.system(size: 12))
-                            if !diff.deletedPaths.isEmpty {
-                                Toggle("同步删除远程独有文件 (\(diff.deletedPaths.count))", isOn: $syncDeletions)
-                                    .font(.system(size: 12))
-                            }
-
-                            VStack(spacing: 4) {
-                                ForEach(diff.addedFiles) { f in
-                                    diffCheckRow(label: "新增", color: .green, path: f.relativePath, checked: selectedUploadPaths.contains(f.relativePath)) { chk in
-                                        if chk { selectedUploadPaths.insert(f.relativePath) } else { selectedUploadPaths.remove(f.relativePath) }
-                                    }
-                                }
-                                ForEach(diff.modifiedFiles) { f in
-                                    diffCheckRow(label: "修改", color: .orange, path: f.relativePath, checked: selectedUploadPaths.contains(f.relativePath)) { chk in
-                                        if chk { selectedUploadPaths.insert(f.relativePath) } else { selectedUploadPaths.remove(f.relativePath) }
-                                    }
-                                }
-                            }
-                        } else if !selectedFiles.isEmpty {
-                            Text("已就绪 \(selectedFiles.count) 个文件，请先比对差异")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(.accentColor)
-                        }
-                    }
-                    .padding(14)
-                    .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
-
+                    accountCard
+                    branchCommitCard
+                    filePickerCard
                     if isPushing && pushTotal > 0 {
                         ProgressView(value: Double(pushDone), total: Double(pushTotal))
                     }
@@ -362,90 +197,7 @@ struct PushGitView: View {
                 }
                 .padding(16)
             }
-
-            // Bottom Action Area
-            VStack(spacing: 8) {
-                let readyCount: Int = {
-                    guard let d = diffSummary else { return 0 }
-                    let u = forceFullPush ? selectedFiles.count : d.uploadFiles.filter { selectedUploadPaths.contains($0.relativePath) }.count
-                    let del = syncDeletions ? d.deletedPaths.filter { selectedDeletePaths.contains($0) }.count : 0
-                    return u + del
-                }()
-
-                Button {
-                    engine.saveConfig(pat: pat, repo: targetRepo, branch: branch, message: commitMessage)
-                    if diffSummary == nil {
-                        Task { await runInspect() }
-                    } else {
-                        Task { await runPush() }
-                    }
-                } label: {
-                    Text(isInspecting ? "正在比对..." : (isPushing ? "正在推送..." : (diffSummary == nil ? "比对仓库差异" : "Push 变动文件 (\(readyCount))")))
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(isInspecting || isPushing || pat.isEmpty || selectedFiles.isEmpty || (diffSummary != nil && readyCount == 0))
-
-                HStack(spacing: 8) {
-                    Button {
-                        Task { await openWorkflowDialog() }
-                    } label: {
-                        Label("Run Workflow", systemImage: "play.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(hasPendingBuildAfterPush ? Color(red: 0.106, green: 0.557, blue: 0.243) : .secondary)
-                    .disabled(pat.isEmpty || targetRepo.isEmpty || isDispatching)
-
-                    Button {
-                        Task {
-                            if let runs = try? await engine.listWorkflowRuns(pat, repo: targetRepo, page: 1, perPage: 15) {
-                                workflowRuns = runs
-                            }
-                            showHistorySheet = true
-                        }
-                    } label: {
-                        Text("构建历史")
-                            .font(.system(size: 13, weight: .medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(pat.isEmpty || targetRepo.isEmpty)
-                }
-
-                // Active & recently completed runs observed on this screen
-                let displayRuns = workflowRuns.filter { run in
-                    run.status != "completed" || (observedActiveRunIds.contains(run.id) && !dismissedRunIds.contains(run.id))
-                }
-                ForEach(displayRuns) { run in
-                    let isRunning = run.status != "completed"
-                    HStack {
-                        Text("#\(run.runNumber) · \(run.name) · \(Self.runStatusLabel(run))")
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                        Spacer()
-                        if isRunning {
-                            Button("取消") { pendingCancelRun = run }
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.red)
-                        } else {
-                            Button("完成") { dismissedRunIds.insert(run.id) }
-                                .font(.system(size: 11.5, weight: .semibold))
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color.accentColor.opacity(0.12))
-                    .cornerRadius(10)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            bottomActionArea
         }
         .navigationTitle("PushGit")
         .toolbar {
@@ -464,41 +216,9 @@ struct PushGitView: View {
                 }
             }
         }
-        .onAppear {
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
-            pat = engine.loadSavedToken()
-            targetRepo = engine.loadSavedRepo()
-            branch = engine.loadSavedBranch()
-            commitMessage = engine.loadSavedMessage()
-            savedTokens = engine.getSavedTokens()
-            if !pat.isEmpty {
-                Task { await refreshMeta(token: pat) }
-            }
-            if UserDefaults.standard.bool(forKey: "pushgit_open_history_pending") {
-                UserDefaults.standard.set(false, forKey: "pushgit_open_history_pending")
-                showHistory = true
-                if !pat.isEmpty {
-                    Task {
-                        if let runs = try? await engine.listWorkflowRuns(pat, repo: targetRepo, page: 1, perPage: 15) {
-                            workflowRuns = runs
-                        }
-                    }
-                }
-            }
-            if let incomingUrl = IncomingFileRouter.shared.consumeFile(for: .pushGit) {
-                importPickedURLs([incomingUrl], mode: incomingUrl.pathExtension.lowercased() == "zip" ? .zip : .files)
-            }
-        }
+        .onAppear(perform: handleOnAppear)
         .onReceive(NotificationCenter.default.publisher(for: .joolsOpenPushGitHistory)) { _ in
-            UserDefaults.standard.set(false, forKey: "pushgit_open_history_pending")
-            showHistory = true
-            if !pat.isEmpty {
-                Task {
-                    if let runs = try? await engine.listWorkflowRuns(pat, repo: targetRepo, page: 1, perPage: 15) {
-                        workflowRuns = runs
-                    }
-                }
-            }
+            openHistoryFromNotification()
         }
         .sheet(item: $activePickMode) { mode in
             PushGitDocumentPicker(mode: mode) { urls in
@@ -539,6 +259,295 @@ struct PushGitView: View {
         }
     }
 
+    private func handleOnAppear() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        pat = engine.loadSavedToken()
+        targetRepo = engine.loadSavedRepo()
+        branch = engine.loadSavedBranch()
+        commitMessage = engine.loadSavedMessage()
+        savedTokens = engine.getSavedTokens()
+        if !pat.isEmpty {
+            Task { await refreshMeta(token: pat) }
+        }
+        if UserDefaults.standard.bool(forKey: "pushgit_open_history_pending") {
+            openHistoryFromNotification()
+        }
+        if let incomingUrl = IncomingFileRouter.shared.consumeFile(for: .pushGit) {
+            importPickedURLs([incomingUrl], mode: incomingUrl.pathExtension.lowercased() == "zip" ? .zip : .files)
+        }
+    }
+
+    private func openHistoryFromNotification() {
+        UserDefaults.standard.set(false, forKey: "pushgit_open_history_pending")
+        showHistorySheet = true
+        if !pat.isEmpty {
+            Task {
+                if let runs = try? await engine.listWorkflowRuns(pat, repo: targetRepo, page: 1, perPage: 15) {
+                    workflowRuns = runs
+                }
+            }
+        }
+    }
+
+    private var accountCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("用户与目标仓库").font(.system(size: 14, weight: .bold))
+
+            Menu {
+                ForEach(savedTokens) { acc in
+                    Button("@\(acc.username) (\(String(acc.token.prefix(8)))...)") {
+                        pat = acc.token
+                        connectedUser = acc.username
+                        diffSummary = nil
+                        Task { await refreshMeta(token: acc.token) }
+                    }
+                }
+                Divider()
+                Button("管理 Token...") { showTokenManager = true }
+            } label: {
+                HStack {
+                    Text(savedTokens.isEmpty ? "点击右上角钥匙图标保存 Token" : "已存账号: \(connectedUser.map { "@\($0)" } ?? "选择用户") (\(savedTokens.count))")
+                        .font(.system(size: 13))
+                        .foregroundColor(.primary)
+                    Spacer()
+                    Image(systemName: "chevron.down").font(.system(size: 11))
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.06))
+                .cornerRadius(12)
+            }
+
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(repos, id: \.self) { r in
+                        Button(r) {
+                            targetRepo = r
+                            diffSummary = nil
+                            Task {
+                                if let bList = try? await engine.listBranches(pat, repo: r), !bList.isEmpty {
+                                    branches = bList
+                                    if !bList.contains(branch) {
+                                        branch = bList.contains("main") ? "main" : bList[0]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text(targetRepo.isEmpty ? "选择目标仓库" : targetRepo)
+                            .font(.system(size: 14))
+                            .foregroundColor(.accentColor)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(repos.isEmpty ? "待拉取" : "▾ (\(repos.count))")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(12)
+                    .background(Color.primary.opacity(0.06))
+                    .cornerRadius(12)
+                }
+
+                Button {
+                    showRepoEditor = true
+                } label: {
+                    Label("编辑", systemImage: "pencil")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                }
+                .buttonStyle(.bordered)
+                .disabled(pat.isEmpty || targetRepo.isEmpty)
+            }
+        }
+        .padding(14)
+        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+    }
+
+    private var branchCommitCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("分支与提交信息").font(.system(size: 14, weight: .bold))
+            Menu {
+                ForEach(branches, id: \.self) { b in
+                    Button(b) { branch = b; diffSummary = nil }
+                }
+            } label: {
+                HStack {
+                    Text("分支: \(branch)").font(.system(size: 14)).foregroundColor(.primary)
+                    Spacer()
+                    Text("▾ (\(branches.count))").font(.system(size: 12)).foregroundColor(.secondary)
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.06))
+                .cornerRadius(12)
+            }
+            TextField("Commit Message", text: $commitMessage)
+                .textFieldStyle(.roundedBorder)
+        }
+        .padding(14)
+        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+    }
+
+    private var filePickerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("选择上传内容").font(.system(size: 14, weight: .bold))
+            HStack(spacing: 8) {
+                Button {
+                    activePickMode = .zip
+                } label: {
+                    Label("ZIP", systemImage: "doc.zipper")
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button {
+                    activePickMode = .folder
+                } label: {
+                    Label("文件夹", systemImage: "folder.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    activePickMode = .files
+                } label: {
+                    Label("文件", systemImage: "doc.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if let diff = diffSummary {
+                Text("比对结果：新增 \(diff.addedFiles.count) · 修改 \(diff.modifiedFiles.count) · 远程独有 \(diff.deletedPaths.count) · 未变 \(diff.unchangedCount)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.accentColor)
+
+                Toggle("全量覆盖推送", isOn: $forceFullPush).font(.system(size: 12))
+                if !diff.deletedPaths.isEmpty {
+                    Toggle("同步删除远程独有文件 (\(diff.deletedPaths.count))", isOn: $syncDeletions)
+                        .font(.system(size: 12))
+                }
+
+                VStack(spacing: 4) {
+                    ForEach(diff.addedFiles) { f in
+                        diffCheckRow(label: "新增", color: .green, path: f.relativePath, checked: selectedUploadPaths.contains(f.relativePath)) { chk in
+                            if chk { selectedUploadPaths.insert(f.relativePath) } else { selectedUploadPaths.remove(f.relativePath) }
+                        }
+                    }
+                    ForEach(diff.modifiedFiles) { f in
+                        diffCheckRow(label: "修改", color: .orange, path: f.relativePath, checked: selectedUploadPaths.contains(f.relativePath)) { chk in
+                            if chk { selectedUploadPaths.insert(f.relativePath) } else { selectedUploadPaths.remove(f.relativePath) }
+                        }
+                    }
+                }
+            } else if !selectedFiles.isEmpty {
+                Text("已就绪 \(selectedFiles.count) 个文件，请先比对差异")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.accentColor)
+            }
+        }
+        .padding(14)
+        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+    }
+
+    private var readyPushCount: Int {
+        guard let d = diffSummary else { return 0 }
+        let u = forceFullPush ? selectedFiles.count : d.uploadFiles.filter { selectedUploadPaths.contains($0.relativePath) }.count
+        let del = syncDeletions ? d.deletedPaths.filter { selectedDeletePaths.contains($0) }.count : 0
+        return u + del
+    }
+
+    private var displayActiveRuns: [WorkflowRunInfo] {
+        workflowRuns.filter { run in
+            run.status != "completed" || (observedActiveRunIds.contains(run.id) && !dismissedRunIds.contains(run.id))
+        }
+    }
+
+    private var bottomActionArea: some View {
+        VStack(spacing: 8) {
+            let readyCount = readyPushCount
+
+            Button {
+                engine.saveConfig(pat: pat, repo: targetRepo, branch: branch, message: commitMessage)
+                if diffSummary == nil {
+                    Task { await runInspect() }
+                } else {
+                    Task { await runPush() }
+                }
+            } label: {
+                Text(isInspecting ? "正在比对..." : (isPushing ? "正在推送..." : (diffSummary == nil ? "比对仓库差异" : "Push 变动文件 (\(readyCount))")))
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(isInspecting || isPushing || pat.isEmpty || selectedFiles.isEmpty || (diffSummary != nil && readyCount == 0))
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { await openWorkflowDialog() }
+                } label: {
+                    Label("Run Workflow", systemImage: "play.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(hasPendingBuildAfterPush ? Color(red: 0.106, green: 0.557, blue: 0.243) : .secondary)
+                .disabled(pat.isEmpty || targetRepo.isEmpty || isDispatching)
+
+                Button {
+                    Task {
+                        if let runs = try? await engine.listWorkflowRuns(pat, repo: targetRepo, page: 1, perPage: 15) {
+                            workflowRuns = runs
+                        }
+                        showHistorySheet = true
+                    }
+                } label: {
+                    Text("构建历史")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                }
+                .buttonStyle(.bordered)
+                .disabled(pat.isEmpty || targetRepo.isEmpty)
+            }
+
+            ForEach(displayActiveRuns) { run in
+                let isRunning = run.status != "completed"
+                HStack {
+                    Text("#\(run.runNumber) · \(run.name) · \(Self.runStatusLabel(run))")
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                    Spacer()
+                    if isRunning {
+                        Button("取消") { pendingCancelRun = run }
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(.red)
+                    } else {
+                        Button("完成") { dismissedRunIds.insert(run.id) }
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.accentColor.opacity(0.12))
+                .cornerRadius(10)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+    }
     @ViewBuilder
     private func diffCheckRow(label: String, color: Color, path: String, checked: Bool, onToggle: @escaping (Bool) -> Void) -> some View {
         Button { onToggle(!checked) } label: {
