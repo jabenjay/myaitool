@@ -4,7 +4,7 @@ import WebKit
 
 private let blankTabURL = "about:blank"
 
-private let cleanModeGuardJS = """
+private let cleanModeGuardJS = #"""
         (function() {
             if (window.__joolsCleanGuardInstalled) return;
             window.__joolsCleanGuardInstalled = true;
@@ -34,9 +34,9 @@ private let cleanModeGuardJS = """
             } catch (e) {}
         })();
     
-"""
+"""#
 
-private let cleanModeLayoutJS = """
+private let cleanModeLayoutJS = #"""
         (function() {
             try {
                 if (sessionStorage.getItem('__jools_bypass_clean_url') === location.href) {
@@ -461,7 +461,7 @@ private let cleanModeLayoutJS = """
             }
         })();
     
-"""
+"""#
 
 struct BrowserTabModel: Identifiable, Equatable {
     let id: String
