@@ -193,7 +193,7 @@ object SshEngine {
             echo "ARCH=$(uname -m 2>/dev/null || echo --)";
             echo "UP=$(uptime -p 2>/dev/null | sed 's/^up //' || uptime | sed 's/.*up \([^,]*\),.*/\1/')";
             echo "CORES=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1)";
-            S1=$(awk '/^cpu /{print $2+$4, $2+$3+$4+$5+$6+$7+$8; exit}' /proc/stat 2>/dev/null); sleep 0.2; S2=$(awk '/^cpu /{print $2+$4, $2+$3+$4+$5+$6+$7+$8; exit}' /proc/stat 2>/dev/null); echo "CPU=$(awk -v s1="$S1" -v s2="$S2" 'BEGIN{split(s1,a," "); split(s2,b," "); dt=b[2]-a[2]; du=b[1]-a[1]; if(dt>0) printf "%.1f", du*100/dt; else print "0"}' 2>/dev/null || echo 0)";
+            S1=$(awk '/^cpu /{print $2+$4, $2+$3+$4+$5+$6+$7+$8; exit}' /proc/stat 2>/dev/null); sleep 0.2; S2=$(awk '/^cpu /{print $2+$4, $2+$3+$4+$5+$6+$7+$8; exit}' /proc/stat 2>/dev/null); echo "CPU=$(awk -v s1="${'$'}S1" -v s2="${'$'}S2" 'BEGIN{split(s1,a," "); split(s2,b," "); dt=b[2]-a[2]; du=b[1]-a[1]; if(dt>0) printf "%.1f", du*100/dt; else print "0"}' 2>/dev/null || echo 0)";
             echo "LOAD=$(awk '{print $1", "$2", "$3}' /proc/loadavg 2>/dev/null || echo --)";
             echo "MEM=$(free -m 2>/dev/null | awk 'NR==2{printf "%s/%s MB (%.0f%%)", $3,$2,$3*100/$2}')";
             echo "MEMPCT=$(free -m 2>/dev/null | awk 'NR==2{if($2>0) printf "%.1f", $3*100/$2; else print "0"}')";

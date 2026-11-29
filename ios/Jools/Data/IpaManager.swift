@@ -1260,7 +1260,7 @@ final class LocalIpaInstallServer {
                 ]],
                 "metadata": [
                     "bundle-identifier": item.bundleId,
-                    "bundle-version": item.version,
+                    "bundle-version": "\(item.version).\(Int(Date().timeIntervalSince1970))",
                     "kind": "software",
                     "title": item.appName
                 ]
@@ -1297,15 +1297,16 @@ final class LocalIpaInstallServer {
                 return
             }
             let firstLine = req.components(separatedBy: "\r\n").first ?? ""
+            let isHead = firstLine.hasPrefix("HEAD ")
             if firstLine.contains("/manifest.plist"), let manifest = self.currentManifestData {
                 let header = "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: \(manifest.count)\r\nConnection: close\r\n\r\n"
                 var resp = Data(header.utf8)
-                resp.append(manifest)
+                if !isHead { resp.append(manifest) }
                 conn.send(content: resp, completion: .contentProcessed { _ in conn.cancel() })
             } else if firstLine.contains("/app.ipa"), let ipaURL = self.currentIpaURL, let ipaData = try? Data(contentsOf: ipaURL) {
-                let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(ipaData.count)\r\nConnection: close\r\n\r\n"
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Length: \(ipaData.count)\r\nConnection: close\r\n\r\n"
                 var resp = Data(header.utf8)
-                resp.append(ipaData)
+                if !isHead { resp.append(ipaData) }
                 conn.send(content: resp, completion: .contentProcessed { _ in conn.cancel() })
             } else {
                 let notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"

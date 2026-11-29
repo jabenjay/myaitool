@@ -80,15 +80,18 @@ struct IpaManagerView: View {
                         shareFileURL = url
                     }
                 }
-                Button("尝试本地 itms-services") {
+                Button("巨魔商店直装 (仅 TrollStore 设备)") {
+                    let ipaURL = manager.fileURL(for: item)
                     installGuideItem = nil
-                    triggerFallbackItmsInstall(for: item)
+                    if let trollURL = try? LocalIpaInstallServer.shared.startAndBuildTrollStoreURL(ipaURL: ipaURL) {
+                        UIApplication.shared.open(trollURL)
+                    }
                 }
                 Button("取消", role: .cancel) {
                     installGuideItem = nil
                 }
             } message: { _ in
-                Text("iOS 系统原生 itms-services 协议强制要求受信任的公网 HTTPS 证书，本地 127.0.0.1 HTTP 服务会被系统拦截并提示「无法连接 127.0.0.1」。请直接通过「分享 / 用其他应用安装」发送到巨魔、轻松签、AltStore 或隔空投送安装。")
+                Text("普通 iOS 设备原生 itms-services 安装强制要求受信任的公网 HTTPS 证书，本地 127.0.0.1 HTTP 服务会被系统拦截并提示「无法连接 127.0.0.1」。请点击「分享 / 用其他应用安装」发送到轻松签、AltStore、SideStore 或文件；仅巨魔设备可手动选择巨魔直装。")
             }
             .sheet(isPresented: shareSheetBinding) {
                 if let url = shareFileURL {
@@ -256,21 +259,7 @@ struct IpaManagerView: View {
     }
 
     private func triggerSystemInstall(for item: IpaPackageItem) {
-        let ipaURL = manager.fileURL(for: item)
-        if let trollCheck = URL(string: "apple-magnifier://"), UIApplication.shared.canOpenURL(trollCheck) {
-            do {
-                let trollURL = try LocalIpaInstallServer.shared.startAndBuildTrollStoreURL(ipaURL: ipaURL)
-                UIApplication.shared.open(trollURL) { ok in
-                    if !ok {
-                        installGuideItem = item
-                    }
-                }
-                return
-            } catch {
-                toastMsg = "启动巨魔安装失败：\(error.localizedDescription)"
-                return
-            }
-        }
+        // 不再自动检测 apple-magnifier://，避免在普通 iOS 设备上误跳转系统自带「放大器」App
         installGuideItem = item
     }
 
