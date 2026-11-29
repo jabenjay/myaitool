@@ -1,5 +1,6 @@
 # iOS 更新日志
 
+- 修复 `SshView.swift` 视图表达式过深导致的编译器类型推断超时问题，并一并清理 `SettingsView.swift` Swift 6 并发警告及 `BrowserView` / `FileCompressorView` / `FormatFactoryView` / `QrScannerView` 的 iOS 17 `onChange` 弃用警告；同时在「格式工厂」音视频转码中新增视频转 GIF 动图（含相册视频直选、输出尺寸/画面比例/画质/帧率/截取时长/起始时间/倍速等成品规格选项）及 MP4 分辨率选择
 - 修复 iOS 格式工厂（`FormatFactoryView.swift`）接收外部图片时变量名错误（`selectedImage` -> `sourceImage`）导致的编译失败，并拆分视图表达式避免编译器类型推断超时
 - 修复 iOS PushGit 选择源代码无反应的问题（拆分为「ZIP / 文件夹 / 文件」三键原生选择器，支持 ZIP 自动解压与文件夹相对路径读取）；新增系统「共享 / 用其他应用打开」接收外部文件并弹窗选择导入到 PushGit、文件压缩、Base64 编码或格式工厂模块
 - 移除 IPA 管理小工具，并同步 Android 端 SSH 最新优化：主机列表连接地址单行显示与删除二次确认；终端页移除手动刷新按钮，改为按需后台实时轮询（预览 2.5s / 详情 1.5s）与瞬时 CPU 采样；精简状态卡片排版并在详情弹窗支持展示全部已挂载磁盘/存储池

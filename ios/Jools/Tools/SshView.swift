@@ -137,6 +137,20 @@ struct SshView: View {
     @State private var toastMsg: String?
 
     var body: some View {
+        let base = mainContentView
+            .onDisappear { disconnect() }
+            .task(id: "\(page)-\(showServerDetailSheet)-\(client != nil)") {
+                guard client != nil, (page == .terminal || showServerDetailSheet) else { return }
+                while !Task.isCancelled && client != nil {
+                    await refreshStatusOnce()
+                    let intervalNs: UInt64 = showServerDetailSheet ? 1_500_000_000 : 2_500_000_000
+                    try? await Task.sleep(nanoseconds: intervalNs)
+                }
+            }
+        return attachFileSheetsAndAlerts(attachServerDialogs(base))
+    }
+
+    private var mainContentView: some View {
         VStack(spacing: 0) {
             if isConnecting {
                 VStack(spacing: 12) {
@@ -178,110 +192,124 @@ struct SshView: View {
                 toolbarActions
             }
         }
-        .onDisappear { disconnect() }
-        .task(id: "\(page)-\(showServerDetailSheet)-\(client != nil)") {
-            guard client != nil, (page == .terminal || showServerDetailSheet) else { return }
-            while !Task.isCancelled && client != nil {
-                await refreshStatusOnce()
-                let intervalNs: UInt64 = showServerDetailSheet ? 1_500_000_000 : 2_500_000_000
-                try? await Task.sleep(nanoseconds: intervalNs)
+    }
+
+    @ViewBuilder
+    private func attachServerDialogs<V: View>(_ content: V) -> some View {
+        let isDeletingBinding = Binding<Bool>(
+            get: { deletingServerTarget != nil },
+            set: { if !$0 { deletingServerTarget = nil } }
+        )
+        content
+            .alert("确认删除主机", isPresented: isDeletingBinding, presenting: deletingServerTarget) { target in
+                Button("删除", role: .destructive) {
+                    repo.deleteServer(id: target.id)
+                    deletingServerTarget = nil
+                }
+                Button("取消", role: .cancel) {
+                    deletingServerTarget = nil
+                }
+            } message: { target in
+                Text("确定要删除「\(target.name.isEmpty ? target.host : target.name)」(\(target.username)@\(target.host):\(target.port)) 吗？")
             }
-        }
-        .alert(
-            "确认删除主机",
-            isPresented: Binding(
-                get: { deletingServerTarget != nil },
-                set: { if !$0 { deletingServerTarget = nil } }
-            ),
-            presenting: deletingServerTarget
-        ) { target in
-            Button("删除", role: .destructive) {
-                repo.deleteServer(id: target.id)
-                deletingServerTarget = nil
-            }
-            Button("取消", role: .cancel) {
-                deletingServerTarget = nil
-            }
-        } message: { target in
-            Text("确定要删除「\(target.name.isEmpty ? target.host : target.name)」(\(target.username)@\(target.host):\(target.port)) 吗？")
-        }
-        .sheet(item: $editingKeyItem) { keyItem in
-            SshKeyDetailSheet(keyItem: keyItem) { updated in
-                repo.upsertKey(updated)
-                toastMsg = "密钥已更新保存"
-            }
-        }
-        .fileImporter(
-            isPresented: $showKeyFileImporter,
-            allowedContentTypes: [.data, .plainText],
-            allowsMultipleSelection: false
-        ) { res in
-            if case .success(let urls) = res, let u = urls.first {
-                let acc = u.startAccessingSecurityScopedResource()
-                defer { if acc { u.stopAccessingSecurityScopedResource() } }
-                if let str = try? String(contentsOf: u, encoding: .utf8), !str.isEmpty {
-                    keyPemInput = str
-                    if keyNameInput.isEmpty {
-                        keyNameInput = u.deletingPathExtension().lastPathComponent
-                    }
+            .sheet(item: $editingKeyItem) { keyItem in
+                SshKeyDetailSheet(keyItem: keyItem) { updated in
+                    repo.upsertKey(updated)
+                    toastMsg = "密钥已更新保存"
                 }
             }
-        }
-        .fileImporter(
-            isPresented: $showUploadImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: false
-        ) { res in
-            if case .success(let urls) = res, let u = urls.first {
-                uploadLocalFile(u)
+            .fileImporter(
+                isPresented: $showKeyFileImporter,
+                allowedContentTypes: [.data, .plainText],
+                allowsMultipleSelection: false
+            ) { res in
+                handleKeyFileImport(res)
             }
-        }
-        .alert("新建文件夹", isPresented: $showMkdirAlert) {
-            TextField("文件夹名称", text: $mkdirInput)
-            Button("创建") { createRemoteDir() }
-            Button("取消", role: .cancel) {}
-        }
-        .alert("重命名", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
-            TextField("新名称", text: $renameInput)
-            Button("确定") { performRename() }
-            Button("取消", role: .cancel) {}
-        }
-        .confirmationDialog(selectedFile?.name ?? "文件操作", isPresented: $showFileActions, titleVisibility: .visible) {
-            if let f = selectedFile {
-                Button("下载并导出") { downloadRemoteFile(f) }
-                Button("查看 / 编辑文本") { openTextPreview(f) }
-                Button("重命名") {
-                    renameTarget = f
-                    renameInput = f.name
+            .fileImporter(
+                isPresented: $showUploadImporter,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: false
+            ) { res in
+                if case .success(let urls) = res, let u = urls.first {
+                    uploadLocalFile(u)
                 }
-                Button("删除", role: .destructive) { deleteRemoteItem(f) }
             }
-            Button("取消", role: .cancel) {}
-        }
-        .sheet(item: $previewFile) { f in
-            NavigationStack {
-                TextEditor(text: $previewContent)
-                    .font(.system(size: 13, design: .monospaced))
-                    .padding(10)
-                    .navigationTitle(f.name)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("取消") { previewFile = nil }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("保存") { saveTextPreview(f) }
-                        }
+    }
+
+    @ViewBuilder
+    private func attachFileSheetsAndAlerts<V: View>(_ content: V) -> some View {
+        let renameBinding = Binding<Bool>(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } }
+        )
+        let shareBinding = Binding<Bool>(
+            get: { shareFileURL != nil },
+            set: { if !$0 { shareFileURL = nil } }
+        )
+        let toastBinding = Binding<Bool>(
+            get: { toastMsg != nil },
+            set: { if !$0 { toastMsg = nil } }
+        )
+        content
+            .alert("新建文件夹", isPresented: $showMkdirAlert) {
+                TextField("文件夹名称", text: $mkdirInput)
+                Button("创建") { createRemoteDir() }
+                Button("取消", role: .cancel) {}
+            }
+            .alert("重命名", isPresented: renameBinding) {
+                TextField("新名称", text: $renameInput)
+                Button("确定") { performRename() }
+                Button("取消", role: .cancel) {}
+            }
+            .confirmationDialog(selectedFile?.name ?? "文件操作", isPresented: $showFileActions, titleVisibility: .visible) {
+                if let f = selectedFile {
+                    Button("下载并导出") { downloadRemoteFile(f) }
+                    Button("查看 / 编辑文本") { openTextPreview(f) }
+                    Button("重命名") {
+                        renameTarget = f
+                        renameInput = f.name
                     }
+                    Button("删除", role: .destructive) { deleteRemoteItem(f) }
+                }
+                Button("取消", role: .cancel) {}
             }
-        }
-        .sheet(isPresented: Binding(get: { shareFileURL != nil }, set: { if !$0 { shareFileURL = nil } })) {
-            if let u = shareFileURL {
-                SshShareSheet(items: [u])
+            .sheet(item: $previewFile) { f in
+                NavigationStack {
+                    TextEditor(text: $previewContent)
+                        .font(.system(size: 13, design: .monospaced))
+                        .padding(10)
+                        .navigationTitle(f.name)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("取消") { previewFile = nil }
+                            }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("保存") { saveTextPreview(f) }
+                            }
+                        }
+                }
             }
-        }
-        .alert(toastMsg ?? "", isPresented: Binding(get: { toastMsg != nil }, set: { if !$0 { toastMsg = nil } })) {
-            Button("确定", role: .cancel) {}
+            .sheet(isPresented: shareBinding) {
+                if let u = shareFileURL {
+                    SshShareSheet(items: [u])
+                }
+            }
+            .alert(toastMsg ?? "", isPresented: toastBinding) {
+                Button("确定", role: .cancel) {}
+            }
+    }
+
+    private func handleKeyFileImport(_ res: Result<[URL], Error>) {
+        if case .success(let urls) = res, let u = urls.first {
+            let acc = u.startAccessingSecurityScopedResource()
+            defer { if acc { u.stopAccessingSecurityScopedResource() } }
+            if let str = try? String(contentsOf: u, encoding: .utf8), !str.isEmpty {
+                keyPemInput = str
+                if keyNameInput.isEmpty {
+                    keyNameInput = u.deletingPathExtension().lastPathComponent
+                }
+            }
         }
     }
 

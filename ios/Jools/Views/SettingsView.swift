@@ -89,8 +89,9 @@ struct SettingsView: View {
                                 .foregroundColor(.red)
                                 .buttonStyle(.plain)
                             }
+                            let hasBgImage = prefs.backgroundImagePath != nil
                             PhotosPicker(selection: $bgPickerItem, matching: .images) {
-                                Text(prefs.backgroundImagePath != nil ? "更换" : "选择图片")
+                                Text(hasBgImage ? "更换" : "选择图片")
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .lineLimit(1)
                                     .padding(.horizontal, 12)

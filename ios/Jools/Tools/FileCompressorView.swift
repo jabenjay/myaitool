@@ -193,7 +193,7 @@ struct FileCompressorView: View {
             .padding(16)
         }
         .navigationTitle("文件压缩")
-        .onChange(of: selectedPhoto) { item in
+        .onChange(of: selectedPhoto) { _, item in
             Task {
                 if let d = try? await item?.loadTransferable(type: Data.self) {
                     origImageData = d

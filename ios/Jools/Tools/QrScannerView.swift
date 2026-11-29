@@ -240,7 +240,7 @@ struct QrScannerView: View {
                 isScanningActive = true
             }
         }
-        .onChange(of: selectedPhoto) { item in
+        .onChange(of: selectedPhoto) { _, item in
             Task {
                 if let data = try? await item?.loadTransferable(type: Data.self),
                    let uiImg = UIImage(data: data),

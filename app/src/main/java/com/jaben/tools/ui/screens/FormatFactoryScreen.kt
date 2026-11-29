@@ -13,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -140,6 +141,15 @@ fun FormatFactoryScreen(
     var videoMaxHeight by rememberSaveable { mutableIntStateOf(0) }
     var audioBitrateKbps by rememberSaveable { mutableIntStateOf(192) }
 
+    // GIF output specification options
+    var gifMaxDimension by rememberSaveable { mutableIntStateOf(480) }
+    var gifAspectRatio by rememberSaveable { mutableStateOf("original") }
+    var gifFps by rememberSaveable { mutableIntStateOf(12) }
+    var gifQuality by rememberSaveable { mutableStateOf("high") }
+    var gifDurationSec by rememberSaveable { mutableIntStateOf(10) }
+    var gifStartSec by rememberSaveable { mutableFloatStateOf(0f) }
+    var gifSpeed by rememberSaveable { mutableFloatStateOf(1.0f) }
+
     val thumbBitmap = remember(sourceInfo?.uri, category) {
         if (category == MediaCategory.IMAGE && sourceInfo != null) {
             runCatching {
@@ -183,6 +193,7 @@ fun FormatFactoryScreen(
                 widthInput = ""
                 heightInput = ""
             }
+            gifStartSec = 0f
             resultInfo = null
             savedUri = null
             errorMsg = null
@@ -204,6 +215,7 @@ fun FormatFactoryScreen(
                 widthInput = ""
                 heightInput = ""
             }
+            gifStartSec = 0f
             resultInfo = null
             savedUri = null
             errorMsg = null
@@ -472,11 +484,12 @@ fun FormatFactoryScreen(
             val showQuality = selectedFormat in setOf(TargetFormat.IMG_JPG, TargetFormat.IMG_WEBP_LOSSY)
             val showImgDimensions = category == MediaCategory.IMAGE
             val showVideoRes = selectedFormat in setOf(TargetFormat.VID_MP4_H264, TargetFormat.VID_MP4_HEVC, TargetFormat.VID_MOV)
+            val showGifSpecs = selectedFormat == TargetFormat.VID_GIF
             val showAudioBitrate = selectedFormat in setOf(
                 TargetFormat.AUD_M4A, TargetFormat.AUD_AAC, TargetFormat.AUD_OGG, TargetFormat.VID_TO_M4A
             )
 
-            if (showQuality || showImgDimensions || showVideoRes || showAudioBitrate) {
+            if (showQuality || showImgDimensions || showVideoRes || showGifSpecs || showAudioBitrate) {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = visuals.cardContainerColor,
@@ -644,6 +657,151 @@ fun FormatFactoryScreen(
                             }
                         }
 
+                        if (showGifSpecs) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("GIF 成品规格", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "自适应调色板 + 抖动优化",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            Text("输出尺寸 (长边)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    320 to "320px",
+                                    480 to "480px",
+                                    640 to "640px",
+                                    720 to "720px",
+                                    0 to "原尺寸"
+                                ).forEach { (dim, label) ->
+                                    FilterChip(
+                                        selected = gifMaxDimension == dim,
+                                        enabled = !isConverting,
+                                        onClick = { gifMaxDimension = dim },
+                                        label = { Text(label, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+
+                            Text("画面比例", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    "original" to "原比例",
+                                    "1:1" to "1:1",
+                                    "16:9" to "16:9",
+                                    "9:16" to "9:16",
+                                    "4:3" to "4:3",
+                                    "3:4" to "3:4"
+                                ).forEach { (ratio, label) ->
+                                    FilterChip(
+                                        selected = gifAspectRatio == ratio,
+                                        enabled = !isConverting,
+                                        onClick = { gifAspectRatio = ratio },
+                                        label = { Text(label, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+
+                            Text("画面质量", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    "high" to "高清 256色",
+                                    "medium" to "均衡 128色",
+                                    "low" to "省流 64色"
+                                ).forEach { (q, label) ->
+                                    FilterChip(
+                                        selected = gifQuality == q,
+                                        enabled = !isConverting,
+                                        onClick = { gifQuality = q },
+                                        label = { Text(label, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+
+                            Text("帧率 (FPS)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(8, 12, 15, 20).forEach { f ->
+                                    FilterChip(
+                                        selected = gifFps == f,
+                                        enabled = !isConverting,
+                                        onClick = { gifFps = f },
+                                        label = { Text("${f} 帧", maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+
+                            Text("截取时长", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(5, 10, 15, 30).forEach { sec ->
+                                    FilterChip(
+                                        selected = gifDurationSec == sec,
+                                        enabled = !isConverting,
+                                        onClick = { gifDurationSec = sec },
+                                        label = { Text("${sec} 秒", maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+
+                            val totalVideoSec = ((sourceInfo?.durationMs ?: 0L) / 1000f).coerceAtLeast(0f)
+                            if (totalVideoSec > 1f) {
+                                val maxStart = (totalVideoSec - 0.5f).coerceAtLeast(0.5f)
+                                val clampedStart = gifStartSec.coerceIn(0f, maxStart)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("起始时间", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = String.format("%.1f 秒 / %.1f 秒", clampedStart, totalVideoSec),
+                                        fontSize = 12.5.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = clampedStart,
+                                    onValueChange = { gifStartSec = it },
+                                    valueRange = 0f..maxStart,
+                                    enabled = !isConverting
+                                )
+                            }
+
+                            Text("播放倍速", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(0.5f to "0.5x", 1.0f to "1.0x", 1.5f to "1.5x", 2.0f to "2.0x").forEach { (spd, label) ->
+                                    FilterChip(
+                                        selected = gifSpeed == spd,
+                                        enabled = !isConverting,
+                                        onClick = { gifSpeed = spd },
+                                        label = { Text(label, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+                        }
+
                         if (showAudioBitrate) {
                             Text("音频码率", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -652,7 +810,7 @@ fun FormatFactoryScreen(
                                         selected = audioBitrateKbps == kbps,
                                         enabled = !isConverting,
                                         onClick = { audioBitrateKbps = kbps },
-                                        label = { Text("${kbps}k") }
+                                        label = { Text("${kbps}k", maxLines = 1, softWrap = false) }
                                     )
                                 }
                             }
@@ -721,6 +879,13 @@ fun FormatFactoryScreen(
                                     targetHeight = heightInput.toIntOrNull() ?: 0,
                                     videoMaxHeight = videoMaxHeight,
                                     audioBitrateKbps = audioBitrateKbps,
+                                    gifMaxDimension = gifMaxDimension,
+                                    gifAspectRatio = gifAspectRatio,
+                                    gifFps = gifFps,
+                                    gifQuality = gifQuality,
+                                    gifStartSec = gifStartSec,
+                                    gifDurationSec = gifDurationSec,
+                                    gifSpeed = gifSpeed,
                                     onProgress = { progress = it }
                                 )
                                 resultInfo = res

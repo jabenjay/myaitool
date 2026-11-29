@@ -96,7 +96,8 @@ data class SourceMediaInfo(
     val sizeBytes: Long,
     val detailText: String,
     val width: Int = 0,
-    val height: Int = 0
+    val height: Int = 0,
+    val durationMs: Long = 0L
 )
 
 data class ConversionResult(
@@ -127,6 +128,7 @@ object FormatFactoryEngine {
         }
         var imgW = 0
         var imgH = 0
+        var durMsOut = 0L
         val detail = when (category) {
             MediaCategory.IMAGE -> {
                 runCatching {
@@ -147,13 +149,18 @@ object FormatFactoryEngine {
                     val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                     val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
                     mmr.release()
+                    durMsOut = durMs
+                    if (category == MediaCategory.VIDEO && w > 0 && h > 0) {
+                        imgW = w
+                        imgH = h
+                    }
                     val sec = durMs / 1000
                     val durStr = if (sec >= 60) "${sec / 60}分${sec % 60}秒" else "${sec}秒"
                     if (category == MediaCategory.VIDEO && w > 0 && h > 0) "${w}×${h} · $durStr" else "时长 $durStr"
                 }.getOrDefault(if (category == MediaCategory.VIDEO) "视频文件" else "音频文件")
             }
         }
-        return SourceMediaInfo(uri = uri, displayName = name, sizeBytes = size, detailText = detail, width = imgW, height = imgH)
+        return SourceMediaInfo(uri = uri, displayName = name, sizeBytes = size, detailText = detail, width = imgW, height = imgH, durationMs = durMsOut)
     }
 
     fun estimateImageOutputBytes(
@@ -201,6 +208,13 @@ object FormatFactoryEngine {
         targetHeight: Int = 0,
         videoMaxHeight: Int = 0, // 0 = original
         audioBitrateKbps: Int = 192,
+        gifMaxDimension: Int = 480,
+        gifAspectRatio: String = "original",
+        gifFps: Int = 12,
+        gifQuality: String = "high",
+        gifStartSec: Float = 0f,
+        gifDurationSec: Int = 10,
+        gifSpeed: Float = 1.0f,
         onProgress: (Float) -> Unit
     ): ConversionResult {
         val outDir = File(context.cacheDir, "format_factory_out").apply { mkdirs() }
@@ -218,7 +232,19 @@ object FormatFactoryEngine {
                 context, source.uri, target, outFile, imageQuality, imageScalePercent, targetWidth, targetHeight, onProgress
             )
             MediaCategory.VIDEO -> when (target) {
-                TargetFormat.VID_GIF -> convertVideoToGif(context, source.uri, outFile, onProgress)
+                TargetFormat.VID_GIF -> convertVideoToGif(
+                    context = context,
+                    uri = source.uri,
+                    outFile = outFile,
+                    maxDimension = gifMaxDimension,
+                    aspectRatio = gifAspectRatio,
+                    fps = gifFps,
+                    quality = gifQuality,
+                    startSec = gifStartSec,
+                    durationSec = gifDurationSec,
+                    speed = gifSpeed,
+                    onProgress = onProgress
+                )
                 TargetFormat.VID_TO_M4A -> convertAudio(context, source.uri, TargetFormat.AUD_M4A, outFile, audioBitrateKbps, onProgress)
                 TargetFormat.VID_TO_WAV -> convertAudio(context, source.uri, TargetFormat.AUD_WAV, outFile, audioBitrateKbps, onProgress)
                 else -> convertVideoWithMedia3(context, source.uri, target, outFile, videoMaxHeight, onProgress)
@@ -519,26 +545,35 @@ object FormatFactoryEngine {
 
     // ==================== GIF89a LZW ENCODER ====================
 
-    private fun writeGif89a(frames: List<Bitmap>, delayCs: Int, out: OutputStream) {
+    private fun writeGif89a(
+        frames: List<Bitmap>,
+        delayCs: Int,
+        out: OutputStream,
+        maxColors: Int = 256,
+        enableDither: Boolean = true,
+        onEncodeProgress: ((Float) -> Unit)? = null
+    ) {
         val first = frames.first()
         val w = first.width
         val h = first.height
+        val colorLimit = maxColors.coerceIn(16, 256)
 
-        // Build 256-color global palette: 216 web-safe RGB (6x6x6) + 40 grayscale
-        val palette = ByteArray(256 * 3)
-        var pIdx = 0
-        for (r in 0 until 6) {
-            for (g in 0 until 6) {
-                for (b in 0 until 6) {
-                    palette[pIdx++] = (r * 51).toByte()
-                    palette[pIdx++] = (g * 51).toByte()
-                    palette[pIdx++] = (b * 51).toByte()
-                }
-            }
-        }
-        for (i in 0 until 40) {
-            val v = (i * 255 / 39).toByte()
-            palette[pIdx++] = v; palette[pIdx++] = v; palette[pIdx++] = v
+        // Build adaptive global palette via Median-Cut across sampled pixels from all frames
+        val paletteColors = buildMedianCutPalette(frames, colorLimit)
+        val actualColorCount = paletteColors.size.coerceIn(1, 256)
+        val palR = IntArray(256)
+        val palG = IntArray(256)
+        val palB = IntArray(256)
+        val paletteBytes = ByteArray(256 * 3)
+        for (i in 0 until 256) {
+            val c = if (i < actualColorCount) paletteColors[i] else 0
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            palR[i] = r; palG[i] = g; palB[i] = b
+            paletteBytes[i * 3] = r.toByte()
+            paletteBytes[i * 3 + 1] = g.toByte()
+            paletteBytes[i * 3 + 2] = b.toByte()
         }
 
         // Header + Logical Screen Descriptor
@@ -551,10 +586,10 @@ object FormatFactoryEngine {
             put(0)             // Aspect ratio
         }
         out.write(lsd.array())
-        out.write(palette)
+        out.write(paletteBytes)
 
         if (frames.size > 1) {
-            // Netscape 2.0 looping block
+            // Netscape 2.0 looping block (infinite loop)
             out.write(byteArrayOf(
                 0x21, 0xFF.toByte(), 0x0B,
                 'N'.code.toByte(), 'E'.code.toByte(), 'T'.code.toByte(), 'S'.code.toByte(),
@@ -566,24 +601,59 @@ object FormatFactoryEngine {
 
         val pixels = IntArray(w * h)
         val indexed = ByteArray(w * h)
+        val lut = IntArray(32768) { -1 } // 5-5-5 RGB -> nearest palette index cache
 
-        for (bmp in frames) {
+        var curErrR = if (enableDither) IntArray(w + 2) else IntArray(0)
+        var curErrG = if (enableDither) IntArray(w + 2) else IntArray(0)
+        var curErrB = if (enableDither) IntArray(w + 2) else IntArray(0)
+        var nxtErrR = if (enableDither) IntArray(w + 2) else IntArray(0)
+        var nxtErrG = if (enableDither) IntArray(w + 2) else IntArray(0)
+        var nxtErrB = if (enableDither) IntArray(w + 2) else IntArray(0)
+
+        for ((frameIdx, bmp) in frames.withIndex()) {
             val frameBmp = if (bmp.width != w || bmp.height != h) {
                 Bitmap.createScaledBitmap(bmp, w, h, true)
             } else bmp
 
             frameBmp.getPixels(pixels, 0, w, 0, 0, w, h)
-            for (i in pixels.indices) {
-                val c = pixels[i]
-                val r = (c shr 16) and 0xFF
-                val g = (c shr 8) and 0xFF
-                val b = c and 0xFF
-                val ri = (r * 5 + 127) / 255
-                val gi = (g * 5 + 127) / 255
-                val bi = (b * 5 + 127) / 255
-                indexed[i] = (ri * 36 + gi * 6 + bi).toByte()
-            }
             if (frameBmp != bmp) frameBmp.recycle()
+
+            if (!enableDither) {
+                for (i in pixels.indices) {
+                    val c = pixels[i]
+                    val r = (c shr 16) and 0xFF
+                    val g = (c shr 8) and 0xFF
+                    val b = c and 0xFF
+                    indexed[i] = findNearestColor(r, g, b, palR, palG, palB, actualColorCount, lut).toByte()
+                }
+            } else {
+                curErrR.fill(0); curErrG.fill(0); curErrB.fill(0)
+                for (y in 0 until h) {
+                    nxtErrR.fill(0); nxtErrG.fill(0); nxtErrB.fill(0)
+                    val rowOff = y * w
+                    for (x in 0 until w) {
+                        val c = pixels[rowOff + x]
+                        val r = (((c shr 16) and 0xFF) + (curErrR[x + 1] shr 4)).coerceIn(0, 255)
+                        val g = (((c shr 8) and 0xFF) + (curErrG[x + 1] shr 4)).coerceIn(0, 255)
+                        val b = ((c and 0xFF) + (curErrB[x + 1] shr 4)).coerceIn(0, 255)
+                        val idx = findNearestColor(r, g, b, palR, palG, palB, actualColorCount, lut)
+                        indexed[rowOff + x] = idx.toByte()
+
+                        val er = (r - palR[idx]).coerceIn(-64, 64)
+                        val eg = (g - palG[idx]).coerceIn(-64, 64)
+                        val eb = (b - palB[idx]).coerceIn(-64, 64)
+
+                        // Floyd-Steinberg diffusion (scaled by 16)
+                        curErrR[x + 2] += er * 7; curErrG[x + 2] += eg * 7; curErrB[x + 2] += eb * 7
+                        nxtErrR[x] += er * 3;     nxtErrG[x] += eg * 3;     nxtErrB[x] += eb * 3
+                        nxtErrR[x + 1] += er * 5; nxtErrG[x + 1] += eg * 5; nxtErrB[x + 1] += eb * 5
+                        nxtErrR[x + 2] += er;     nxtErrG[x + 2] += eg;     nxtErrB[x + 2] += eb
+                    }
+                    val tmpR = curErrR; curErrR = nxtErrR; nxtErrR = tmpR
+                    val tmpG = curErrG; curErrG = nxtErrG; nxtErrG = tmpG
+                    val tmpB = curErrB; curErrB = nxtErrB; nxtErrB = tmpB
+                }
+            }
 
             if (frames.size > 1) {
                 val gce = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -603,8 +673,145 @@ object FormatFactoryEngine {
             }
             out.write(imgDesc.array())
             writeGifLzw(indexed, out)
+            onEncodeProgress?.invoke((frameIdx + 1).toFloat() / frames.size)
         }
         out.write(0x3B) // GIF Trailer
+    }
+
+    private fun findNearestColor(
+        r: Int, g: Int, b: Int,
+        palR: IntArray, palG: IntArray, palB: IntArray,
+        colorCount: Int,
+        lut: IntArray
+    ): Int {
+        val key = ((r shr 3) shl 10) or ((g shr 3) shl 5) or (b shr 3)
+        val cached = lut[key]
+        if (cached >= 0) return cached
+        var bestIdx = 0
+        var bestDist = Int.MAX_VALUE
+        for (i in 0 until colorCount) {
+            val dr = r - palR[i]
+            val dg = g - palG[i]
+            val db = b - palB[i]
+            val dist = dr * dr + dg * dg + db * db
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = i
+                if (dist == 0) break
+            }
+        }
+        lut[key] = bestIdx
+        return bestIdx
+    }
+
+    private fun buildMedianCutPalette(frames: List<Bitmap>, maxColors: Int): IntArray {
+        val first = frames.first()
+        val w = first.width
+        val h = first.height
+        val totalPixels = frames.size.toLong() * w * h
+        val targetSamples = 24_000
+        val step = max(1, (totalPixels / targetSamples).toInt())
+
+        val sampleList = ArrayList<Int>(min(targetSamples + 512, totalPixels.toInt().coerceAtLeast(1)))
+        val rowBuf = IntArray(w * h)
+        var globalIdx = 0
+        for (bmp in frames) {
+            val bw = min(w, bmp.width)
+            val bh = min(h, bmp.height)
+            bmp.getPixels(rowBuf, 0, bw, 0, 0, bw, bh)
+            val count = bw * bh
+            var i = 0
+            while (i < count) {
+                if (globalIdx % step == 0) {
+                    sampleList.add(rowBuf[i] and 0x00FFFFFF)
+                }
+                globalIdx++
+                i++
+            }
+        }
+        if (sampleList.isEmpty()) return IntArray(1) { 0 }
+
+        val samples = sampleList.toIntArray()
+        data class ColorBox(val start: Int, val end: Int) {
+            var minR = 255; var maxR = 0
+            var minG = 255; var maxG = 0
+            var minB = 255; var maxB = 0
+            init {
+                for (i in start until end) {
+                    val c = samples[i]
+                    val r = (c shr 16) and 0xFF
+                    val g = (c shr 8) and 0xFF
+                    val b = c and 0xFF
+                    if (r < minR) minR = r; if (r > maxR) maxR = r
+                    if (g < minG) minG = g; if (g > maxG) maxG = g
+                    if (b < minB) minB = b; if (b > maxB) maxB = b
+                }
+            }
+            fun longestAxis(): Int {
+                val rr = maxR - minR
+                val gg = maxG - minG
+                val bb = maxB - minB
+                return when {
+                    rr >= gg && rr >= bb -> 0
+                    gg >= rr && gg >= bb -> 1
+                    else -> 2
+                }
+            }
+            fun maxRange(): Int = max(maxR - minR, max(maxG - minG, maxB - minB))
+        }
+
+        val boxes = ArrayList<ColorBox>(maxColors)
+        boxes.add(ColorBox(0, samples.size))
+
+        while (boxes.size < maxColors) {
+            var splitIdx = -1
+            var bestScore = 0
+            for (i in boxes.indices) {
+                val box = boxes[i]
+                if (box.end - box.start > 1) {
+                    val range = box.maxRange()
+                    if (range > bestScore) {
+                        bestScore = range
+                        splitIdx = i
+                    }
+                }
+            }
+            if (splitIdx < 0 || bestScore == 0) break
+
+            val box = boxes.removeAt(splitIdx)
+            val axis = box.longestAxis()
+            val slice = samples.copyOfRange(box.start, box.end)
+            slice.sortWith { a, b ->
+                val va = when (axis) {
+                    0 -> (a shr 16) and 0xFF
+                    1 -> (a shr 8) and 0xFF
+                    else -> a and 0xFF
+                }
+                val vb = when (axis) {
+                    0 -> (b shr 16) and 0xFF
+                    1 -> (b shr 8) and 0xFF
+                    else -> b and 0xFF
+                }
+                va.compareTo(vb)
+            }
+            System.arraycopy(slice, 0, samples, box.start, slice.size)
+            val mid = (box.start + box.end) / 2
+            boxes.add(ColorBox(box.start, mid))
+            boxes.add(ColorBox(mid, box.end))
+        }
+
+        return IntArray(boxes.size) { idx ->
+            val box = boxes[idx]
+            var sumR = 0L; var sumG = 0L; var sumB = 0L
+            val cnt = max(1, box.end - box.start)
+            for (i in box.start until box.end) {
+                val c = samples[i]
+                sumR += (c shr 16) and 0xFF
+                sumG += (c shr 8) and 0xFF
+                sumB += c and 0xFF
+            }
+            ((sumR / cnt).toInt() shl 16) or ((sumG / cnt).toInt() shl 8) or (sumB / cnt).toInt()
+        }
     }
 
     private fun writeGifLzw(indexed: ByteArray, out: OutputStream) {
@@ -748,6 +955,13 @@ object FormatFactoryEngine {
         context: Context,
         uri: Uri,
         outFile: File,
+        maxDimension: Int,
+        aspectRatio: String,
+        fps: Int,
+        quality: String,
+        startSec: Float,
+        durationSec: Int,
+        speed: Float,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
         val mmr = MediaMetadataRetriever()
@@ -755,29 +969,71 @@ object FormatFactoryEngine {
         try {
             mmr.setDataSource(context, uri)
             val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 5000L
-            val maxDurMs = min(durMs, 15_000L) // Cap at 15s for mobile RAM safety
-            val fps = 8
-            val stepMs = 1000L / fps
-            val totalFrames = max(1, (maxDurMs / stepMs).toInt()).coerceAtMost(120)
+            val safeStartMs = (startSec * 1000f).toLong().coerceIn(0L, max(0L, durMs - 300L))
+            val remainingMs = max(300L, durMs - safeStartMs)
+            val safeSpeed = speed.coerceIn(0.25f, 4.0f)
+            val targetOutMs = min(remainingMs / safeSpeed, durationSec.coerceIn(1, 30) * 1000f).toLong().coerceAtLeast(300L)
+            val safeFps = fps.coerceIn(5, 24)
+            val outStepMs = 1000f / safeFps
+            val totalFrames = max(1, (targetOutMs / outStepMs).roundToInt()).coerceAtMost(240)
+            val targetMaxDim = if (maxDimension > 0) maxDimension.coerceIn(160, 960) else 960
+
+            val targetRatio: Float? = when (aspectRatio) {
+                "1:1" -> 1f
+                "16:9" -> 16f / 9f
+                "9:16" -> 9f / 16f
+                "4:3" -> 4f / 3f
+                "3:4" -> 3f / 4f
+                else -> null
+            }
 
             for (i in 0 until totalFrames) {
                 if (!coroutineContext.isActive) break
-                val timeUs = i * stepMs * 1000L
-                val raw = mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: mmr.getFrameAtTime(timeUs)
+                val timeUs = (safeStartMs + (i * outStepMs * safeSpeed).toLong()) * 1000L
+                val raw = mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 if (raw != null) {
-                    val scale = min(360f / raw.width, 360f / raw.height).coerceAtMost(1f)
-                    val w = max(1, (raw.width * scale).roundToInt())
-                    val h = max(1, (raw.height * scale).roundToInt())
-                    val resized = Bitmap.createScaledBitmap(raw, w, h, true)
-                    if (resized != raw) raw.recycle()
+                    val cropped = if (targetRatio != null) {
+                        val srcRatio = raw.width.toFloat() / raw.height.toFloat()
+                        val cropW: Int
+                        val cropH: Int
+                        if (srcRatio > targetRatio) {
+                            cropH = raw.height
+                            cropW = max(1, (cropH * targetRatio).roundToInt())
+                        } else {
+                            cropW = raw.width
+                            cropH = max(1, (cropW / targetRatio).roundToInt())
+                        }
+                        val x = max(0, (raw.width - cropW) / 2)
+                        val y = max(0, (raw.height - cropH) / 2)
+                        val c = Bitmap.createBitmap(raw, x, y, cropW, cropH)
+                        if (c != raw) raw.recycle()
+                        c
+                    } else raw
+
+                    val scale = min(targetMaxDim.toFloat() / cropped.width, targetMaxDim.toFloat() / cropped.height).coerceAtMost(1f)
+                    val w = max(1, (cropped.width * scale).roundToInt())
+                    val h = max(1, (cropped.height * scale).roundToInt())
+                    val resized = if (w != cropped.width || h != cropped.height) {
+                        val r = Bitmap.createScaledBitmap(cropped, w, h, true)
+                        if (r != cropped) cropped.recycle()
+                        r
+                    } else cropped
                     frames.add(resized)
                 }
-                onProgress((i + 1).toFloat() / totalFrames * 0.75f)
+                onProgress(((i + 1).toFloat() / totalFrames) * 0.65f)
             }
             if (frames.isEmpty()) throw IllegalStateException("无法从视频中提取画面")
+            val (colors, dither) = when (quality) {
+                "low" -> 64 to false
+                "medium" -> 128 to true
+                else -> 256 to true
+            }
+            val delayCs = (100f / safeFps).roundToInt().coerceAtLeast(2)
             FileOutputStream(outFile).use { fos ->
-                writeGif89a(frames, 100 / fps, fos)
+                writeGif89a(frames, delayCs, fos, maxColors = colors, enableDither = dither) { encP ->
+                    onProgress(0.65f + encP * 0.35f)
+                }
             }
             onProgress(1f)
         } finally {

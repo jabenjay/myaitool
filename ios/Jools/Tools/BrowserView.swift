@@ -1087,7 +1087,7 @@ struct BrowserView: View {
                     Toggle(isOn: $adBlockEnabled) {
                         Label("广告与弹窗拦截", systemImage: "hand.raised")
                     }
-                    .onChange(of: adBlockEnabled) { v in
+                    .onChange(of: adBlockEnabled) { _, v in
                         UserDefaults.standard.set(v, forKey: "adblock_enabled")
                     }
 
