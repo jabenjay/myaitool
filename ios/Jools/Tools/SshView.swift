@@ -146,7 +146,7 @@ struct SshView: View {
                 }
             }
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .joolsPageBackground(prefs)
         .navigationTitle(navTitle)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(page != .serverList)
@@ -1781,7 +1781,7 @@ private struct SshKeyDetailSheet: View {
                 }
                 .padding(16)
             }
-            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .joolsPageBackground(AppPreferences.shared)
             .navigationTitle(keyItem.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

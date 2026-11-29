@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 struct SettingsView: View {
     @ObservedObject var prefs: AppPreferences
@@ -14,6 +15,7 @@ struct SettingsView: View {
     @State private var statusAlert: String?
     @State private var showHomeUrlEditor = false
     @State private var editingHomeUrl = ""
+    @State private var bgPickerItem: PhotosPickerItem?
 
     var body: some View {
         ScrollView {
@@ -65,6 +67,70 @@ struct SettingsView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
                     .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 20)
+
+                    // App 背景图片
+                    VStack(spacing: 10) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "photo.on.rectangle.angled")
+                                .foregroundColor(.accentColor)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("App 背景图片").font(.system(size: 15, weight: .medium))
+                                Text(prefs.backgroundImagePath != nil ? "已设置自定义背景" : "未设置背景")
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            if prefs.backgroundImagePath != nil {
+                                Button("清除") {
+                                    prefs.clearBackgroundImage()
+                                }
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundColor(.red)
+                                .buttonStyle(.plain)
+                            }
+                            PhotosPicker(selection: $bgPickerItem, matching: .images) {
+                                Text(prefs.backgroundImagePath != nil ? "更换" : "选择图片")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.accentColor.opacity(0.14))
+                                    .foregroundColor(.accentColor)
+                                    .clipShape(Capsule())
+                            }
+                        }
+
+                        if prefs.backgroundImagePath != nil {
+                            Divider().opacity(0.45)
+                            VStack(spacing: 4) {
+                                HStack {
+                                    Text("模糊程度")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(.secondary)
+                                    Spacer()
+                                    Text("\(Int(prefs.backgroundBlurRadius)) pt")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundColor(.accentColor)
+                                }
+                                Slider(value: $prefs.backgroundBlurRadius, in: 0...30, step: 1)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 20)
+                    .onChange(of: bgPickerItem) { _, newItem in
+                        guard let newItem else { return }
+                        Task {
+                            if let data = try? await newItem.loadTransferable(type: Data.self) {
+                                await MainActor.run {
+                                    prefs.saveBackgroundImage(data: data)
+                                    bgPickerItem = nil
+                                }
+                            }
+                        }
+                    }
 
                     // 布局（支持 1-4 列，对齐安卓）
                     HStack(spacing: 14) {
@@ -250,7 +316,7 @@ struct SettingsView: View {
             }
             .padding(16)
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .joolsPageBackground(prefs)
         .fullScreenCover(item: $updateResult) { res in
             if case let .updateAvailable(cur, lat, name, notes, dl) = res {
                 UpdateSheet(current: cur, latest: lat, name: name, notes: notes, downloadUrl: dl, onOpenInBrowser: onOpenBrowser)

@@ -96,3 +96,41 @@ extension View {
         modifier(JoolsCardModifier(uiStyle: uiStyle, cornerRadius: cornerRadius))
     }
 }
+
+
+struct JoolsPageBackgroundModifier: ViewModifier {
+    @ObservedObject var prefs: AppPreferences
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if let path = prefs.backgroundImagePath,
+                   let uiImage = UIImage(contentsOfFile: path) {
+                    GeometryReader { geo in
+                        ZStack {
+                            Image(uiImage: uiImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                                .blur(radius: prefs.backgroundBlurRadius)
+                            Color(uiColor: .systemBackground)
+                                .opacity(colorScheme == .dark ? 0.35 : 0.22)
+                        }
+                        .id(prefs.backgroundVersion)
+                    }
+                    .ignoresSafeArea()
+                } else {
+                    Color(uiColor: .systemGroupedBackground)
+                        .ignoresSafeArea()
+                }
+            }
+    }
+}
+
+extension View {
+    func joolsPageBackground(_ prefs: AppPreferences) -> some View {
+        modifier(JoolsPageBackgroundModifier(prefs: prefs))
+    }
+}

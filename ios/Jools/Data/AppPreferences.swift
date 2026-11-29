@@ -106,8 +106,24 @@ final class AppPreferences: ObservableObject {
         didSet { defaults.set(githubMirrorEnabled, forKey: "github_mirror_enabled") }
     }
     @Published var toolOrder: [JoolsToolId] {
-        didSet { defaults.set(toolOrder.map { $0.rawValue }, forKey: "tool_order") }
+        didSet {
+            defaults.set(toolOrder.map { $0.rawValue }, forKey: "tool_order")
+            QuickActionManager.shared.syncShortcutItems(toolOrder: toolOrder)
+        }
     }
+    @Published var backgroundImagePath: String? {
+        didSet {
+            if let path = backgroundImagePath {
+                defaults.set(path, forKey: "app_bg_image_path")
+            } else {
+                defaults.removeObject(forKey: "app_bg_image_path")
+            }
+        }
+    }
+    @Published var backgroundBlurRadius: Double {
+        didSet { defaults.set(backgroundBlurRadius, forKey: "app_bg_blur_radius") }
+    }
+    @Published var backgroundVersion: Int = 0
 
     private init() {
         self.uiStyle = AppUIStyle(rawValue: defaults.string(forKey: "ui_style") ?? "") ?? .liquidGlass
@@ -120,10 +136,42 @@ final class AppPreferences: ObservableObject {
         } else {
             self.githubMirrorEnabled = defaults.bool(forKey: "github_mirror_enabled")
         }
+        let homeTools = JoolsToolId.allCases.filter { $0 != .qrScanner }
         let savedOrder = defaults.stringArray(forKey: "tool_order") ?? []
-        let parsed = savedOrder.compactMap { JoolsToolId(rawValue: $0) }
-        let missing = JoolsToolId.allCases.filter { !parsed.contains($0) }
+        let parsed = savedOrder.compactMap { JoolsToolId(rawValue: $0) }.filter { $0 != .qrScanner }
+        let missing = homeTools.filter { !parsed.contains($0) }
         self.toolOrder = parsed + missing
+        let savedBgPath = defaults.string(forKey: "app_bg_image_path")
+        if let savedBgPath, FileManager.default.fileExists(atPath: savedBgPath) {
+            self.backgroundImagePath = savedBgPath
+        } else {
+            self.backgroundImagePath = nil
+        }
+        let savedBlur = defaults.object(forKey: "app_bg_blur_radius") as? Double
+        self.backgroundBlurRadius = savedBlur ?? 0
+    }
+
+    func saveBackgroundImage(data: Data) {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let dest = docs.appendingPathComponent("app_background.jpg")
+        let finalData: Data
+        if let img = UIImage(data: data), let jpeg = img.jpegData(compressionQuality: 0.9) {
+            finalData = jpeg
+        } else {
+            finalData = data
+        }
+        try? finalData.write(to: dest, options: .atomic)
+        backgroundImagePath = dest.path
+        backgroundVersion += 1
+    }
+
+    func clearBackgroundImage() {
+        if let path = backgroundImagePath {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+        backgroundImagePath = nil
+        backgroundVersion += 1
     }
 
     func moveTool(from source: Int, to destination: Int) {

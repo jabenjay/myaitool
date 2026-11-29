@@ -229,6 +229,7 @@ fun SshScreen(
     var sudoPasswordInput by remember { mutableStateOf("") }
     var sudoErrorMsg by remember { mutableStateOf("") }
     var showServerDetailDialog by remember { mutableStateOf(false) }
+    var deletingServerTarget by remember { mutableStateOf<SshServerProfile?>(null) }
     val terminalFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -391,6 +392,19 @@ fun SshScreen(
         scope.launch {
             runCatching { SshEngine.fetchServerStatus(sess) }
                 .onSuccess { serverStatus = it }
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(activeSession, page, showServerDetailDialog, lifecycleOwner) {
+        val sess = activeSession ?: return@LaunchedEffect
+        if (page != SshPage.TERMINAL && !showServerDetailDialog) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive && activeSession === sess && sess.isConnected) {
+                runCatching { SshEngine.fetchServerStatus(sess) }
+                    .onSuccess { serverStatus = it }
+                delay(if (showServerDetailDialog) 1500L else 2500L)
+            }
         }
     }
 
@@ -599,12 +613,6 @@ fun SshScreen(
                         Icon(Icons.Rounded.Folder, contentDescription = "文件管理", tint = MaterialTheme.colorScheme.primary)
                     }
                     IconButton(
-                        onClick = { refreshStatus() },
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                    IconButton(
                         onClick = { disconnect() },
                         modifier = Modifier.size(38.dp)
                     ) {
@@ -725,7 +733,7 @@ fun SshScreen(
                                                 Icon(Icons.Rounded.Edit, contentDescription = "编辑", modifier = Modifier.size(18.dp))
                                             }
                                             IconButton(
-                                                onClick = { servers = repo.deleteServer(server.id) },
+                                                onClick = { deletingServerTarget = server },
                                                 modifier = Modifier.size(34.dp)
                                             ) {
                                                 Icon(
@@ -1707,6 +1715,29 @@ fun SshScreen(
         )
     }
 
+    deletingServerTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingServerTarget = null },
+            title = { Text("确认删除主机") },
+            text = { Text("确定要删除「${target.name.ifBlank { target.host }}」(${target.username}@${target.host}:${target.port}) 吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        servers = repo.deleteServer(target.id)
+                        deletingServerTarget = null
+                    }
+                ) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingServerTarget = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
     if (showServerDetailDialog) {
         Dialog(
             onDismissRequest = { showServerDetailDialog = false },
@@ -1780,7 +1811,18 @@ fun SshScreen(
                         if (serverStatus.swapPercent > 0f || serverStatus.swapInfo != "未启用") {
                             SshProgressRow("Swap 交换", serverStatus.swapInfo, serverStatus.swapPercent / 100f, Color(0xFF8B5CF6))
                         }
-                        SshProgressRow("根分区 /", serverStatus.diskInfo, serverStatus.diskPercent / 100f, Color(0xFFF59E0B))
+                        if (serverStatus.disks.isNotEmpty()) {
+                            serverStatus.disks.forEach { d ->
+                                SshProgressRow(
+                                    "磁盘 ${d.mountPoint}",
+                                    "${d.used}/${d.total} (${d.percent.toInt()}%)",
+                                    d.percent / 100f,
+                                    Color(0xFFF59E0B)
+                                )
+                            }
+                        } else {
+                            SshProgressRow("根分区 /", serverStatus.diskInfo, serverStatus.diskPercent / 100f, Color(0xFFF59E0B))
+                        }
                         val totalNet = (serverStatus.netRxBytes + serverStatus.netTxBytes).coerceAtLeast(1L).toFloat()
                         SshProgressRow(
                             "网卡流量 (${serverStatus.netInterface})",

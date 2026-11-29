@@ -80,8 +80,25 @@ struct MainTabView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .joolsOpenPushGit)) { _ in
+                selectedTab = 0
                 if path.last != .tool(.pushGit) {
                     path.append(.tool(.pushGit))
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .joolsOpenTool)) { note in
+                if let tool = note.object as? JoolsToolId {
+                    selectedTab = 0
+                    if path.last != .tool(tool) {
+                        path = [.tool(tool)]
+                    }
+                    _ = QuickActionManager.shared.consumePendingTool()
+                }
+            }
+            .onAppear {
+                QuickActionManager.shared.syncShortcutItems(toolOrder: prefs.toolOrder)
+                if let tool = QuickActionManager.shared.consumePendingTool() {
+                    selectedTab = 0
+                    path = [.tool(tool)]
                 }
             }
 

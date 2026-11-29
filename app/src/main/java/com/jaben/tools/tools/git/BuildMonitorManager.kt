@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import com.jaben.tools.MainActivity
 import com.jaben.tools.R
 import com.jaben.tools.data.AppShortcutHelper
+import com.jaben.tools.service.BuildMonitorService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,6 +90,18 @@ object BuildMonitorManager {
         }
     }
 
+    fun resumeIfSavedConfig(context: Context) {
+        val appCtx = context.applicationContext
+        val engine = PushGitEngine(appCtx)
+        val pat = engine.loadSavedToken()
+        val repo = engine.loadSavedRepo()
+        if (pat.isBlank() || repo.isBlank()) return
+        scope.launch {
+            val runs = engine.listWorkflowRuns(pat, repo).getOrNull() ?: return@launch
+            onRunsObserved(appCtx, pat, repo, runs)
+        }
+    }
+
     fun startMonitoringAfterDispatch(
         context: Context,
         pat: String,
@@ -106,28 +119,40 @@ object BuildMonitorManager {
         gracePolls: Int
     ) {
         if (pollJob?.isActive == true) return
+        BuildMonitorService.start(appCtx, "正在持续监听 $repo 构建状态...")
         pollJob = scope.launch {
-            val engine = PushGitEngine(appCtx)
-            var remainingGrace = gracePolls
-            while (true) {
-                delay(4500)
-                val result = engine.listWorkflowRuns(pat, repo)
-                val runs = result.getOrNull()
-                if (runs != null) {
-                    onRunsObserved(appCtx, pat, repo, runs)
-                    val hasActive = runs.any { it.status != "completed" }
-                    if (hasActive) {
-                        remainingGrace = 0
-                    } else if (remainingGrace > 0) {
-                        remainingGrace--
+            try {
+                val engine = PushGitEngine(appCtx)
+                var remainingGrace = gracePolls
+                var consecutiveErrors = 0
+                while (true) {
+                    delay(4500)
+                    val result = engine.listWorkflowRuns(pat, repo)
+                    val runs = result.getOrNull()
+                    if (runs != null) {
+                        consecutiveErrors = 0
+                        onRunsObserved(appCtx, pat, repo, runs)
+                        val activeRun = runs.firstOrNull { it.status != "completed" }
+                        if (activeRun != null) {
+                            remainingGrace = 0
+                            val stLabel = if (activeRun.status == "in_progress") "构建中" else "排队中"
+                            BuildMonitorService.start(appCtx, "#${activeRun.runNumber} · ${activeRun.name} ($stLabel)")
+                        } else if (remainingGrace > 0) {
+                            remainingGrace--
+                        } else {
+                            break
+                        }
                     } else {
-                        break
+                        consecutiveErrors++
+                        if (remainingGrace > 0) {
+                            remainingGrace--
+                        } else if (consecutiveErrors >= 5) {
+                            break
+                        }
                     }
-                } else if (remainingGrace > 0) {
-                    remainingGrace--
-                } else {
-                    break
                 }
+            } finally {
+                BuildMonitorService.stop(appCtx)
             }
         }
     }

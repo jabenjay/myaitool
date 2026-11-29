@@ -28,13 +28,18 @@ struct IpaManagerView: View {
     @State private var customIconImage: UIImage?
     @State private var installAfterSign: Bool = true
 
+    @State private var showAddCertModal = false
+    @State private var pendingCertRemark = ""
+    @State private var attachingBundleId: String? = nil
+    @State private var selectedCertBundle: CertBundleItem? = nil
+
     @State private var shareFileURL: URL?
     @State private var installGuideItem: IpaPackageItem?
     @State private var toastMsg: String?
 
     var body: some View {
         mainContent
-            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .joolsPageBackground(prefs)
             .navigationTitle("IPA 管理")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarMenu }
@@ -48,6 +53,8 @@ struct IpaManagerView: View {
                     pendingP12URL: $pendingP12URL,
                     p12Password: $p12Password,
                     p12Alias: $p12Alias,
+                    pendingCertRemark: $pendingCertRemark,
+                    attachingBundleId: $attachingBundleId,
                     showP12PasswordAlert: $showP12PasswordAlert,
                     selectedTab: $selectedTab,
                     toastMsg: $toastMsg
@@ -55,6 +62,12 @@ struct IpaManagerView: View {
             )
             .sheet(item: $signingTarget) { target in
                 signingConfigSheet(for: target)
+            }
+            .sheet(item: $selectedCertBundle) { bundle in
+                certBundleDetailSheet(bundleId: bundle.id)
+            }
+            .fullScreenCover(isPresented: $showAddCertModal) {
+                addCertModalView
             }
             .alert("安装已签名 IPA", isPresented: Binding(
                 get: { installGuideItem != nil },
@@ -137,19 +150,11 @@ struct IpaManagerView: View {
                     Label("导入未签名 IPA", systemImage: "doc.badge.plus")
                 }
                 Button {
-                    showCertZipImporter = true
+                    attachingBundleId = nil
+                    pendingCertRemark = ""
+                    showAddCertModal = true
                 } label: {
-                    Label("导入证书压缩包 (.zip)", systemImage: "doc.zipper")
-                }
-                Button {
-                    showP12Importer = true
-                } label: {
-                    Label("导入 P12 证书", systemImage: "key.fill")
-                }
-                Button {
-                    showProfileImporter = true
-                } label: {
-                    Label("导入描述文件 (.mobileprovision)", systemImage: "doc.text.fill")
+                    Label("添加证书", systemImage: "checkmark.seal.fill")
                 }
             } label: {
                 Image(systemName: "plus.circle.fill")
@@ -329,52 +334,48 @@ struct IpaManagerView: View {
         }
     }
 
-    // MARK: - Certs & Profiles Tab
+    // MARK: - Certs & Profiles Unified Tab
     private var certsAndProfilesView: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
-                    Text("P12 签名证书 (\(manager.certs.count))")
+                    Text("证书列表 (\(manager.certBundles.count))")
                         .font(.system(size: 15, weight: .bold))
                     Spacer()
-                    Button("导入 ZIP") { showCertZipImporter = true }
+                    Button {
+                        attachingBundleId = nil
+                        pendingCertRemark = ""
+                        showAddCertModal = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus")
+                            Text("添加")
+                        }
                         .font(.system(size: 13, weight: .semibold))
-                    Button("导入 P12") { showP12Importer = true }
-                        .font(.system(size: 13, weight: .semibold))
-                }
-
-                if manager.certs.isEmpty {
-                    Text("尚未导入 P12 证书")
-                        .font(.system(size: 13))
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(18)
-                        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
-                } else {
-                    ForEach(manager.certs) { cert in
-                        certRow(cert)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor.opacity(0.14))
+                        .foregroundColor(.accentColor)
+                        .clipShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                 }
 
-                HStack {
-                    Text("描述文件 (\(manager.profiles.count))")
-                        .font(.system(size: 15, weight: .bold))
-                    Spacer()
-                    Button("导入描述文件") { showProfileImporter = true }
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .padding(.top, 6)
-
-                if manager.profiles.isEmpty {
-                    Text("尚未导入 .mobileprovision 描述文件（可选）")
-                        .font(.system(size: 13))
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(18)
-                        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+                if manager.certBundles.isEmpty {
+                    emptyStateCard(
+                        icon: "checkmark.seal",
+                        title: "暂无签名证书",
+                        subtitle: "点击右上角「添加」，可输入备注名称并导入 ZIP、P12 或描述文件",
+                        buttonTitle: "添加证书"
+                    ) {
+                        attachingBundleId = nil
+                        pendingCertRemark = ""
+                        showAddCertModal = true
+                    }
                 } else {
-                    ForEach(manager.profiles) { prof in
-                        profileRow(prof)
+                    ForEach(manager.certBundles) { bundle in
+                        certBundleRow(bundle)
                     }
                 }
             }
@@ -382,58 +383,279 @@ struct IpaManagerView: View {
         }
     }
 
-    private func certRow(_ cert: P12CertItem) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "key.fill")
-                .font(.system(size: 18))
-                .foregroundColor(.white)
-                .frame(width: 40, height: 40)
-                .background(Color.orange.gradient)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(cert.name).font(.system(size: 14.5, weight: .semibold))
-                Text(cert.commonName)
-                    .font(.system(size: 11.5))
+    private func certBundleRow(_ bundle: CertBundleItem) -> some View {
+        let cert = manager.cert(for: bundle)
+        let prof = manager.profile(for: bundle)
+        let dates = manager.effectiveDates(for: bundle)
+        let isExpired = dates.expiresAt.map { $0 < Date().timeIntervalSince1970 } ?? false
+
+        return Button {
+            selectedCertBundle = bundle
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: (cert != nil && prof != nil) ? "checkmark.seal.fill" : (cert != nil ? "key.fill" : "doc.text.fill"))
+                    .font(.system(size: 18))
+                    .foregroundColor(.white)
+                    .frame(width: 42, height: 42)
+                    .background((cert != nil ? Color.orange : Color.blue).gradient)
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(manager.effectiveRemarkName(for: bundle))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+
+                        if isExpired {
+                            Text("已过期")
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.red.opacity(0.14))
+                                .foregroundColor(.red)
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(cert != nil ? "P12 ✓" : "缺 P12")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((cert != nil ? Color.green : Color.secondary).opacity(0.12))
+                            .foregroundColor(cert != nil ? Color(red: 0.12, green: 0.65, blue: 0.36) : .secondary)
+                            .clipShape(Capsule())
+
+                        Text(prof != nil ? "描述文件 ✓" : "缺描述文件")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((prof != nil ? Color.blue : Color.secondary).opacity(0.12))
+                            .foregroundColor(prof != nil ? .blue : .secondary)
+                            .clipShape(Capsule())
+                    }
+
+                    Text("颁发: \(formatShortDate(dates.issuedAt))  ·  到期: \(formatShortDate(dates.expiresAt))")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(isExpired ? .red : .secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.secondary)
-                    .lineLimit(1)
             }
-            Spacer()
-            Button(role: .destructive) {
-                manager.deleteCert(cert)
-            } label: {
-                Image(systemName: "trash").foregroundColor(.red)
-            }
-            .buttonStyle(.plain)
+            .padding(14)
+            .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
         }
-        .padding(14)
-        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+        .buttonStyle(.plain)
     }
 
-    private func profileRow(_ prof: ProvisionProfileItem) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "doc.text.fill")
-                .font(.system(size: 18))
-                .foregroundColor(.white)
-                .frame(width: 40, height: 40)
-                .background(Color.blue.gradient)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(prof.name).font(.system(size: 14.5, weight: .semibold))
-                Text("\(prof.profileType) · \(prof.appId)")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
+    private func formatShortDate(_ ts: TimeInterval?) -> String {
+        guard let ts else { return "--" }
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        return df.string(from: Date(timeIntervalSince1970: ts))
+    }
+
+    private var addCertModalView: some View {
+        ZStack {
+            Color.black.opacity(0.38)
+                .ignoresSafeArea()
+                .onTapGesture { showAddCertModal = false }
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("添加证书")
+                        .font(.system(size: 17, weight: .bold))
+                    Spacer()
+                    Button {
+                        showAddCertModal = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("证书备注名称")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                    TextField("请输入证书备注名称（可选）", text: $pendingCertRemark)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color(uiColor: .tertiarySystemFill))
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+
+                VStack(spacing: 9) {
+                    Button {
+                        attachingBundleId = nil
+                        showAddCertModal = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            showCertZipImporter = true
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "doc.zipper")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text("导入 ZIP")
+                                .font(.system(size: 14.5, weight: .semibold))
+                            Spacer()
+                            Text("自动关联 P12 + 描述文件")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(Color.accentColor.opacity(0.12))
+                        .foregroundColor(.accentColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        attachingBundleId = nil
+                        showAddCertModal = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            showP12Importer = true
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text("导入 P12")
+                                .font(.system(size: 14.5, weight: .semibold))
+                            Spacer()
+                            Text(".p12 签名证书")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(Color.orange.opacity(0.12))
+                        .foregroundColor(.orange)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        attachingBundleId = nil
+                        showAddCertModal = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            showProfileImporter = true
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "doc.text.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text("导入描述文件")
+                                .font(.system(size: 14.5, weight: .semibold))
+                            Spacer()
+                            Text(".mobileprovision")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(Color.blue.opacity(0.12))
+                        .foregroundColor(.blue)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            Spacer()
-            Button(role: .destructive) {
-                manager.deleteProfile(prof)
-            } label: {
-                Image(systemName: "trash").foregroundColor(.red)
-            }
-            .buttonStyle(.plain)
+            .padding(18)
+            .frame(maxWidth: 330)
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: .black.opacity(0.22), radius: 20, y: 8)
+            .padding(.horizontal, 24)
         }
-        .padding(14)
-        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+        .presentationBackground(.clear)
+    }
+
+    @ViewBuilder
+    private func certBundleDetailSheet(bundleId: String) -> some View {
+        if let bundle = manager.certBundles.first(where: { $0.id == bundleId }) {
+            let cert = manager.cert(for: bundle)
+            let prof = manager.profile(for: bundle)
+            let dates = manager.effectiveDates(for: bundle)
+            NavigationStack {
+                List {
+                    Section("证书概览") {
+                        LabeledContent("备注名称", value: manager.effectiveRemarkName(for: bundle))
+                        LabeledContent("颁发日期", value: formatShortDate(dates.issuedAt))
+                        LabeledContent("到期日期", value: formatShortDate(dates.expiresAt))
+                    }
+
+                    Section("P12 证书文件") {
+                        if let cert {
+                            LabeledContent("证书名称", value: cert.commonName)
+                            LabeledContent("文件名", value: cert.fileName)
+                            LabeledContent("颁发日期", value: formatShortDate(cert.issuedAt))
+                            LabeledContent("到期日期", value: formatShortDate(cert.expiresAt))
+                        } else {
+                            Text("尚未关联 P12 证书")
+                                .foregroundColor(.secondary)
+                        }
+                        Button(cert == nil ? "导入 P12 证书" : "更换 P12 证书") {
+                            attachingBundleId = bundle.id
+                            pendingCertRemark = manager.effectiveRemarkName(for: bundle)
+                            selectedCertBundle = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                showP12Importer = true
+                            }
+                        }
+                    }
+
+                    Section("描述文件 (.mobileprovision)") {
+                        if let prof {
+                            LabeledContent("名称", value: prof.name)
+                            LabeledContent("类型", value: prof.profileType)
+                            LabeledContent("App ID", value: prof.appId)
+                            if !prof.teamName.isEmpty {
+                                LabeledContent("团队", value: "\(prof.teamName) (\(prof.teamId))")
+                            }
+                            LabeledContent("设备数", value: "\(prof.deviceCount)")
+                            LabeledContent("颁发日期", value: formatShortDate(prof.issuedAt))
+                            LabeledContent("到期日期", value: formatShortDate(prof.expiresAt))
+                        } else {
+                            Text("尚未关联描述文件")
+                                .foregroundColor(.secondary)
+                        }
+                        Button(prof == nil ? "导入描述文件" : "更换描述文件") {
+                            attachingBundleId = bundle.id
+                            pendingCertRemark = manager.effectiveRemarkName(for: bundle)
+                            selectedCertBundle = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                showProfileImporter = true
+                            }
+                        }
+                    }
+
+                    Section {
+                        Button("删除此证书", role: .destructive) {
+                            selectedCertBundle = nil
+                            manager.deleteCertBundle(bundle)
+                        }
+                    }
+                }
+                .navigationTitle("证书详情")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { selectedCertBundle = nil }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Signing Sheet
@@ -681,6 +903,8 @@ private struct IpaImportersModifier: ViewModifier {
     @Binding var pendingP12URL: URL?
     @Binding var p12Password: String
     @Binding var p12Alias: String
+    @Binding var pendingCertRemark: String
+    @Binding var attachingBundleId: String?
     @Binding var showP12PasswordAlert: Bool
     @Binding var selectedTab: Int
     @Binding var toastMsg: String?
@@ -689,6 +913,18 @@ private struct IpaImportersModifier: ViewModifier {
         do {
             let res = try manager.importCertZip(from: url)
             selectedTab = 2
+            let remark = pendingCertRemark.trimmingCharacters(in: .whitespacesAndNewlines)
+            let firstCert = res.importedCerts.first
+            let firstProf = res.importedProfiles.first
+            if firstCert != nil || firstProf != nil {
+                let bundle = manager.upsertCertBundle(
+                    remarkName: remark,
+                    cert: firstCert,
+                    profile: firstProf,
+                    attachToBundleId: attachingBundleId
+                )
+                attachingBundleId = bundle.id
+            }
             if let firstP12 = res.pendingP12TempURLs.first {
                 pendingP12URL = firstP12
                 p12Password = ""
@@ -698,10 +934,12 @@ private struct IpaImportersModifier: ViewModifier {
                     with: "",
                     options: .regularExpression
                 )
-                p12Alias = cleaned
+                p12Alias = remark.isEmpty ? cleaned : remark
                 showP12PasswordAlert = true
             } else {
-                toastMsg = "已自动导入 \(res.importedCerts.count) 个证书、\(res.importedProfiles.count) 个描述文件"
+                attachingBundleId = nil
+                pendingCertRemark = ""
+                toastMsg = "已导入证书（含 \(res.importedCerts.count) 个 P12、\(res.importedProfiles.count) 个描述文件）"
             }
         } catch {
             toastMsg = "导入失败：\(error.localizedDescription)"
@@ -751,12 +989,21 @@ private struct IpaImportersModifier: ViewModifier {
             } else {
                 pendingP12URL = url
                 p12Password = ""
-                p12Alias = url.deletingPathExtension().lastPathComponent
+                let remark = pendingCertRemark.trimmingCharacters(in: .whitespacesAndNewlines)
+                p12Alias = remark.isEmpty ? url.deletingPathExtension().lastPathComponent : remark
                 showP12PasswordAlert = true
             }
         case .profile:
             do {
                 let prof = try manager.importProfile(from: url)
+                let remark = pendingCertRemark.trimmingCharacters(in: .whitespacesAndNewlines)
+                _ = manager.upsertCertBundle(
+                    remarkName: remark,
+                    profile: prof,
+                    attachToBundleId: attachingBundleId
+                )
+                attachingBundleId = nil
+                pendingCertRemark = ""
                 selectedTab = 2
                 toastMsg = "已导入描述文件「\(prof.name)」"
             } catch {
@@ -788,6 +1035,14 @@ private struct IpaImportersModifier: ViewModifier {
                     if let url = pendingP12URL {
                         do {
                             let cert = try manager.importP12(from: url, password: p12Password, customName: p12Alias)
+                            let remark = pendingCertRemark.trimmingCharacters(in: .whitespacesAndNewlines)
+                            _ = manager.upsertCertBundle(
+                                remarkName: remark.isEmpty ? p12Alias : remark,
+                                cert: cert,
+                                attachToBundleId: attachingBundleId
+                            )
+                            attachingBundleId = nil
+                            pendingCertRemark = ""
                             selectedTab = 2
                             toastMsg = "证书「\(cert.name)」验证通过并已保存"
                         } catch {

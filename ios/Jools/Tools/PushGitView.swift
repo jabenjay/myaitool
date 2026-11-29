@@ -69,13 +69,35 @@ final class IosBuildMonitorManager {
         ensurePolling(pat: pat, repo: repo, engine: engine, gracePolls: 24)
     }
 
+    private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+
+    private func beginBgTaskIfNeeded() {
+        if bgTaskId == .invalid {
+            bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "JoolsBuildMonitor") { [weak self] in
+                Task { @MainActor in
+                    self?.endBgTask()
+                }
+            }
+        }
+    }
+
+    private func endBgTask() {
+        if bgTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTaskId)
+            bgTaskId = .invalid
+        }
+    }
+
     private func ensurePolling(pat: String, repo: String, engine: PushGitEngine, gracePolls: Int) {
         guard pollTask == nil else { return }
+        beginBgTaskIfNeeded()
         pollTask = Task { [weak self] in
             var remainingGrace = gracePolls
+            var consecutiveErrors = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 4_500_000_000)
                 if let runs = try? await engine.listWorkflowRuns(pat, repo: repo) {
+                    consecutiveErrors = 0
                     self?.onRunsObserved(pat: pat, repo: repo, runs: runs, engine: engine)
                     if runs.contains(where: { $0.status != "completed" }) {
                         remainingGrace = 0
@@ -84,12 +106,16 @@ final class IosBuildMonitorManager {
                     } else {
                         break
                     }
-                } else if remainingGrace > 0 {
-                    remainingGrace -= 1
                 } else {
-                    break
+                    consecutiveErrors += 1
+                    if remainingGrace > 0 {
+                        remainingGrace -= 1
+                    } else if consecutiveErrors >= 5 {
+                        break
+                    }
                 }
             }
+            self?.endBgTask()
             self?.pollTask = nil
         }
     }

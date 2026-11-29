@@ -23,6 +23,14 @@ data class SshRemoteFile(
     val modifiedAtMs: Long
 )
 
+data class SshDiskInfo(
+    val mountPoint: String,
+    val used: String,
+    val total: String,
+    val percent: Float,
+    val filesystem: String = ""
+)
+
 data class SshServerStatus(
     val osInfo: String = "未知系统",
     val hostname: String = "--",
@@ -38,6 +46,7 @@ data class SshServerStatus(
     val swapPercent: Float = 0f,
     val diskInfo: String = "--",
     val diskPercent: Float = 0f,
+    val disks: List<SshDiskInfo> = emptyList(),
     val ipAddress: String = "--",
     val netInterface: String = "--",
     val netRxBytes: Long = 0L,
@@ -184,7 +193,7 @@ object SshEngine {
             echo "ARCH=$(uname -m 2>/dev/null || echo --)";
             echo "UP=$(uptime -p 2>/dev/null | sed 's/^up //' || uptime | sed 's/.*up \([^,]*\),.*/\1/')";
             echo "CORES=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1)";
-            echo "CPU=$(awk '/^cpu /{u=$2+$4; t=$2+$3+$4+$5+$6+$7+$8; if(t>0) printf "%.1f", u*100/t; else print "0"}' /proc/stat 2>/dev/null || echo 0)";
+            S1=$(awk '/^cpu /{print $2+$4, $2+$3+$4+$5+$6+$7+$8; exit}' /proc/stat 2>/dev/null); sleep 0.2; S2=$(awk '/^cpu /{print $2+$4, $2+$3+$4+$5+$6+$7+$8; exit}' /proc/stat 2>/dev/null); echo "CPU=$(awk -v s1="$S1" -v s2="$S2" 'BEGIN{split(s1,a," "); split(s2,b," "); dt=b[2]-a[2]; du=b[1]-a[1]; if(dt>0) printf "%.1f", du*100/dt; else print "0"}' 2>/dev/null || echo 0)";
             echo "LOAD=$(awk '{print $1", "$2", "$3}' /proc/loadavg 2>/dev/null || echo --)";
             echo "MEM=$(free -m 2>/dev/null | awk 'NR==2{printf "%s/%s MB (%.0f%%)", $3,$2,$3*100/$2}')";
             echo "MEMPCT=$(free -m 2>/dev/null | awk 'NR==2{if($2>0) printf "%.1f", $3*100/$2; else print "0"}')";
@@ -192,6 +201,7 @@ object SshEngine {
             echo "SWAPPCT=$(free -m 2>/dev/null | awk 'NR==3{if($2>0) printf "%.1f", $3*100/$2; else print "0"}')";
             echo "DISK=$(df -h / 2>/dev/null | awk 'NR==2{printf "%s/%s (%s)", $3,$2,$5}')";
             echo "DISKPCT=$(df -P / 2>/dev/null | awk 'NR==2{gsub("%","",$5); print $5}')";
+            echo "DISKS=$(df -PT -h 2>/dev/null | awk 'NR>1 && $2 !~ /^(tmpfs|devtmpfs|squashfs|overlay|efivarfs|iso9660|udev|devpts|sysfs|proc|cgroup.*|fuse\.lxcfs|ramfs)$/ && $7 !~ /^(\/boot\/efi|\/run|\/sys|\/dev|\/proc|\/snap)/ {gsub("%","",$6); printf "%s|%s|%s|%s|%s;", $7,$4,$3,$6,$1}')";
             echo "IP=$(hostname -I 2>/dev/null | awk '{print $1}')";
             echo "NET=$(awk 'NR>2 && $1 !~ /^lo:/ {gsub(":","",$1); printf "%s|%s|%s\n",$1,$2,$10; exit}' /proc/net/dev 2>/dev/null)";
             echo "TCP=$(ss -tun 2>/dev/null | tail -n +2 | wc -l || echo 0)";
@@ -219,6 +229,7 @@ object SshEngine {
         var netInfo = "--"
         var tcp = 0
         var procs = 0
+        val disksList = mutableListOf<SshDiskInfo>()
 
         res.output.lines().forEach { line ->
             when {
@@ -246,6 +257,30 @@ object SshEngine {
                         netInfo = "$netIf · ↓${formatTrafficBytes(rxBytes)} / ↑${formatTrafficBytes(txBytes)}"
                     }
                 }
+                line.startsWith("DISKS=") -> {
+                    val raw = line.removePrefix("DISKS=").trim()
+                    val seenFs = linkedMapOf<String, SshDiskInfo>()
+                    raw.split(";").forEach { entry ->
+                        val parts = entry.split("|")
+                        if (parts.size >= 4) {
+                            val mp = parts[0].trim()
+                            val used = parts[1].trim()
+                            val total = parts[2].trim()
+                            val pct = (parts[3].trim().toFloatOrNull() ?: 0f).coerceIn(0f, 100f)
+                            val fs = parts.getOrNull(4)?.trim().orEmpty()
+                            if (mp.isNotEmpty() && total.isNotEmpty()) {
+                                val item = SshDiskInfo(mp, used, total, pct, fs)
+                                val key = fs.ifEmpty { mp }
+                                val existing = seenFs[key]
+                                if (existing == null || (mp == "/" && existing.mountPoint != "/") || (existing.mountPoint != "/" && mp.length < existing.mountPoint.length)) {
+                                    seenFs[key] = item
+                                }
+                            }
+                        }
+                    }
+                    disksList.clear()
+                    disksList.addAll(seenFs.values)
+                }
                 line.startsWith("TCP=") -> tcp = line.removePrefix("TCP=").trim().toIntOrNull() ?: 0
                 line.startsWith("PROCS=") -> procs = line.removePrefix("PROCS=").trim().toIntOrNull() ?: 0
             }
@@ -265,6 +300,7 @@ object SshEngine {
             swapPercent = swapPct,
             diskInfo = disk,
             diskPercent = diskPct,
+            disks = disksList,
             ipAddress = ip,
             netInterface = netIf,
             netRxBytes = rxBytes,

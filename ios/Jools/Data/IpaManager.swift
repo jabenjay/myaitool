@@ -32,6 +32,8 @@ struct P12CertItem: Identifiable, Codable, Equatable {
     var fileName: String
     var password: String
     var commonName: String
+    var issuedAt: TimeInterval? = nil
+    var expiresAt: TimeInterval? = nil
     var importedAt: TimeInterval
 }
 
@@ -42,10 +44,19 @@ struct ProvisionProfileItem: Identifiable, Codable, Equatable {
     var appId: String
     var teamName: String
     var teamId: String
-    var expiresAt: TimeInterval?
+    var issuedAt: TimeInterval? = nil
+    var expiresAt: TimeInterval? = nil
     var deviceCount: Int
     var profileType: String
     var importedAt: TimeInterval
+}
+
+struct CertBundleItem: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    var remarkName: String
+    var certId: String?
+    var profileId: String?
+    var createdAt: TimeInterval
 }
 
 private struct IpaMetadataStore: Codable {
@@ -53,6 +64,7 @@ private struct IpaMetadataStore: Codable {
     var signedIpas: [IpaPackageItem] = []
     var certs: [P12CertItem] = []
     var profiles: [ProvisionProfileItem] = []
+    var certBundles: [CertBundleItem]? = nil
 }
 
 @MainActor
@@ -63,6 +75,7 @@ final class IpaManager: ObservableObject {
     @Published var signedIpas: [IpaPackageItem] = []
     @Published var certs: [P12CertItem] = []
     @Published var profiles: [ProvisionProfileItem] = []
+    @Published var certBundles: [CertBundleItem] = []
     @Published var isSigning: Bool = false
     @Published var signingProgressText: String = ""
 
@@ -98,6 +111,42 @@ final class IpaManager: ObservableObject {
         signedIpas = store.signedIpas.filter { fm.fileExists(atPath: fileURL(for: $0).path) }
         certs = store.certs.filter { fm.fileExists(atPath: certURL(for: $0).path) }
         profiles = store.profiles.filter { fm.fileExists(atPath: profileURL(for: $0).path) }
+
+        let validCertIds = Set(certs.map { $0.id })
+        let validProfIds = Set(profiles.map { $0.id })
+        if let savedBundles = store.certBundles {
+            certBundles = savedBundles.compactMap { b in
+                var copy = b
+                if let cid = copy.certId, !validCertIds.contains(cid) { copy.certId = nil }
+                if let pid = copy.profileId, !validProfIds.contains(pid) { copy.profileId = nil }
+                return (copy.certId != nil || copy.profileId != nil) ? copy : nil
+            }
+        } else {
+            // Migrate legacy separate certs & profiles into unified bundles
+            var migrated: [CertBundleItem] = []
+            var usedProfiles = Set<String>()
+            for c in certs {
+                let matchedProf = profiles.first { p in
+                    !usedProfiles.contains(p.id) && abs(p.importedAt - c.importedAt) < 10
+                }
+                if let mp = matchedProf { usedProfiles.insert(mp.id) }
+                migrated.append(CertBundleItem(
+                    remarkName: c.name,
+                    certId: c.id,
+                    profileId: matchedProf?.id,
+                    createdAt: c.importedAt
+                ))
+            }
+            for p in profiles where !usedProfiles.contains(p.id) {
+                migrated.append(CertBundleItem(
+                    remarkName: p.name,
+                    certId: nil,
+                    profileId: p.id,
+                    createdAt: p.importedAt
+                ))
+            }
+            certBundles = migrated
+        }
     }
 
     private func saveMetadata() {
@@ -105,7 +154,8 @@ final class IpaManager: ObservableObject {
             unsignedIpas: unsignedIpas,
             signedIpas: signedIpas,
             certs: certs,
-            profiles: profiles
+            profiles: profiles,
+            certBundles: certBundles
         )
         if let data = try? JSONEncoder().encode(store) {
             try? data.write(to: metadataURL, options: .atomic)
@@ -183,21 +233,29 @@ final class IpaManager: ObservableObject {
         let status = SecPKCS12Import(data as CFData, options, &rawItems)
 
         var commonName = sourceURL.deletingPathExtension().lastPathComponent
+        var certIssuedAt: TimeInterval? = nil
+        var certExpiresAt: TimeInterval? = nil
         if status == errSecSuccess,
            let arr = rawItems as? [[String: Any]],
            let first = arr.first {
+            var resolvedCert: SecCertificate? = nil
             if let identityRef = first[kSecImportItemIdentity as String] {
                 let identity = identityRef as! SecIdentity
                 var certRef: SecCertificate?
-                if SecIdentityCopyCertificate(identity, &certRef) == errSecSuccess,
-                   let cert = certRef,
-                   let summary = SecCertificateCopySubjectSummary(cert) as String? {
+                if SecIdentityCopyCertificate(identity, &certRef) == errSecSuccess {
+                    resolvedCert = certRef
+                }
+            } else if let chain = first[kSecImportItemCertChain as String] as? [SecCertificate] {
+                resolvedCert = chain.first
+            }
+            if let cert = resolvedCert {
+                if let summary = SecCertificateCopySubjectSummary(cert) as String? {
                     commonName = summary
                 }
-            } else if let chain = first[kSecImportItemCertChain as String] as? [SecCertificate],
-                      let cert = chain.first,
-                      let summary = SecCertificateCopySubjectSummary(cert) as String? {
-                commonName = summary
+                let certDER = SecCertificateCopyData(cert) as Data
+                let dates = X509ValidityParser.parseDates(certDER: certDER)
+                certIssuedAt = dates.issuedAt
+                certExpiresAt = dates.expiresAt
             }
         } else if status == errSecAuthFailed {
             throw NSError(domain: "JoolsIPA", code: Int(status), userInfo: [
@@ -229,6 +287,8 @@ final class IpaManager: ObservableObject {
             fileName: uniqueName,
             password: password,
             commonName: commonName,
+            issuedAt: certIssuedAt,
+            expiresAt: certExpiresAt,
             importedAt: Date().timeIntervalSince1970
         )
         certs.insert(item, at: 0)
@@ -313,6 +373,7 @@ final class IpaManager: ObservableObject {
             appId: parsed.appId,
             teamName: parsed.teamName,
             teamId: parsed.teamId,
+            issuedAt: parsed.issuedAt,
             expiresAt: parsed.expiresAt,
             deviceCount: parsed.deviceCount,
             profileType: parsed.profileType,
@@ -547,7 +608,7 @@ final class IpaManager: ObservableObject {
         return (appName, bundleId, version, build, minOS)
     }
 
-    private func parseMobileProvision(data: Data) -> (name: String, appId: String, teamName: String, teamId: String, expiresAt: TimeInterval?, deviceCount: Int, profileType: String)? {
+    private func parseMobileProvision(data: Data) -> (name: String, appId: String, teamName: String, teamId: String, issuedAt: TimeInterval?, expiresAt: TimeInterval?, deviceCount: Int, profileType: String)? {
         guard let startRange = data.range(of: Data("<?xml".utf8)),
               let endRange = data.range(of: Data("</plist>".utf8), in: startRange.lowerBound..<data.endIndex) else {
             return nil
@@ -561,12 +622,96 @@ final class IpaManager: ObservableObject {
         let teamId = (dict["TeamIdentifier"] as? [String])?.first ?? ""
         let entitlements = dict["Entitlements"] as? [String: Any]
         let appId = (entitlements?["application-identifier"] as? String) ?? "*"
+        let createdDate = dict["CreationDate"] as? Date
         let expDate = dict["ExpirationDate"] as? Date
         let devices = dict["ProvisionedDevices"] as? [String] ?? []
         let isEnterprise = (dict["ProvisionsAllDevices"] as? Bool) == true
         let getTaskAllow = (entitlements?["get-task-allow"] as? Bool) == true
         let pType: String = isEnterprise ? "企业证书 (In-House)" : (getTaskAllow ? "开发证书 (Development)" : "分发证书 (AdHoc/AppStore)")
-        return (name, appId, teamName, teamId, expDate?.timeIntervalSince1970, devices.count, pType)
+        return (name, appId, teamName, teamId, createdDate?.timeIntervalSince1970, expDate?.timeIntervalSince1970, devices.count, pType)
+    }
+
+    // MARK: - Unified Cert Bundle Helpers
+    func cert(for bundle: CertBundleItem) -> P12CertItem? {
+        guard let cid = bundle.certId else { return nil }
+        return certs.first(where: { $0.id == cid })
+    }
+
+    func profile(for bundle: CertBundleItem) -> ProvisionProfileItem? {
+        guard let pid = bundle.profileId else { return nil }
+        return profiles.first(where: { $0.id == pid })
+    }
+
+    func effectiveRemarkName(for bundle: CertBundleItem) -> String {
+        let trimmed = bundle.remarkName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let c = cert(for: bundle) { return c.name }
+        if let p = profile(for: bundle) { return p.name }
+        return "未命名证书"
+    }
+
+    func effectiveDates(for bundle: CertBundleItem) -> (issuedAt: TimeInterval?, expiresAt: TimeInterval?) {
+        let c = cert(for: bundle)
+        let p = profile(for: bundle)
+        return (c?.issuedAt ?? p?.issuedAt, c?.expiresAt ?? p?.expiresAt)
+    }
+
+    @discardableResult
+    func upsertCertBundle(remarkName: String, cert: P12CertItem? = nil, profile: ProvisionProfileItem? = nil, attachToBundleId: String? = nil) -> CertBundleItem {
+        let cleanRemark = remarkName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let bid = attachToBundleId, let idx = certBundles.firstIndex(where: { $0.id == bid }) {
+            var updated = certBundles[idx]
+            if let c = cert {
+                if let oldCid = updated.certId, oldCid != c.id,
+                   let oldCert = certs.first(where: { $0.id == oldCid }) {
+                    deleteCert(oldCert)
+                }
+                updated.certId = c.id
+            }
+            if let p = profile {
+                if let oldPid = updated.profileId, oldPid != p.id,
+                   let oldProf = profiles.first(where: { $0.id == oldPid }) {
+                    deleteProfile(oldProf)
+                }
+                updated.profileId = p.id
+            }
+            if !cleanRemark.isEmpty { updated.remarkName = cleanRemark }
+            certBundles[idx] = updated
+            saveMetadata()
+            return updated
+        }
+
+        let fallbackName = cleanRemark.isEmpty ? (cert?.name ?? profile?.name ?? "未命名证书") : cleanRemark
+        let newBundle = CertBundleItem(
+            remarkName: fallbackName,
+            certId: cert?.id,
+            profileId: profile?.id,
+            createdAt: Date().timeIntervalSince1970
+        )
+        certBundles.insert(newBundle, at: 0)
+        saveMetadata()
+        return newBundle
+    }
+
+    func renameCertBundle(id: String, remarkName: String) {
+        guard let idx = certBundles.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = remarkName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        certBundles[idx].remarkName = trimmed
+        saveMetadata()
+    }
+
+    func deleteCertBundle(_ bundle: CertBundleItem) {
+        if let c = cert(for: bundle) {
+            try? fm.removeItem(at: certURL(for: c))
+            certs.removeAll { $0.id == c.id }
+        }
+        if let p = profile(for: bundle) {
+            try? fm.removeItem(at: profileURL(for: p))
+            profiles.removeAll { $0.id == p.id }
+        }
+        certBundles.removeAll { $0.id == bundle.id }
+        saveMetadata()
     }
 
     static func formatBytes(_ bytes: Int64) -> String {
@@ -1167,5 +1312,77 @@ final class LocalIpaInstallServer {
                 conn.send(content: Data(notFound.utf8), completion: .contentProcessed { _ in conn.cancel() })
             }
         }
+    }
+}
+
+
+// MARK: - X.509 Certificate Validity Parser (notBefore / notAfter)
+private enum X509ValidityParser {
+    static func parseDates(certDER: Data) -> (issuedAt: TimeInterval?, expiresAt: TimeInterval?) {
+        var off = 0
+        guard let certSeq = readTLV(certDER, &off), certSeq.tag == 0x30 else { return (nil, nil) }
+        var cOff = 0
+        guard let tbsSeq = readTLV(certSeq.value, &cOff), tbsSeq.tag == 0x30 else { return (nil, nil) }
+
+        var tOff = 0
+        guard let first = readTLV(tbsSeq.value, &tOff) else { return (nil, nil) }
+        // [0] EXPLICIT Version (optional)
+        if first.tag == 0xA0 {
+            _ = readTLV(tbsSeq.value, &tOff) // serialNumber
+        }
+        // signature, issuer
+        _ = readTLV(tbsSeq.value, &tOff)
+        _ = readTLV(tbsSeq.value, &tOff)
+        guard let validitySeq = readTLV(tbsSeq.value, &tOff), validitySeq.tag == 0x30 else {
+            return (nil, nil)
+        }
+        var vOff = 0
+        let notBefore = readTLV(validitySeq.value, &vOff).flatMap { parseASN1Time($0) }
+        let notAfter = readTLV(validitySeq.value, &vOff).flatMap { parseASN1Time($0) }
+        return (notBefore?.timeIntervalSince1970, notAfter?.timeIntervalSince1970)
+    }
+
+    private struct TLV {
+        let tag: UInt8
+        let value: Data
+    }
+
+    private static func readTLV(_ data: Data, _ offset: inout Int) -> TLV? {
+        guard offset < data.count else { return nil }
+        let tag = data[offset]
+        offset += 1
+        guard offset < data.count else { return nil }
+        let lenByte = data[offset]
+        offset += 1
+        var len = 0
+        if lenByte & 0x80 == 0 {
+            len = Int(lenByte)
+        } else {
+            let count = Int(lenByte & 0x7F)
+            guard count > 0, count <= 4, offset + count <= data.count else { return nil }
+            for _ in 0..<count {
+                len = (len << 8) | Int(data[offset])
+                offset += 1
+            }
+        }
+        guard offset + len <= data.count else { return nil }
+        let val = data.subdata(in: offset..<(offset + len))
+        offset += len
+        return TLV(tag: tag, value: val)
+    }
+
+    private static func parseASN1Time(_ tlv: TLV) -> Date? {
+        guard let str = String(data: tlv.value, encoding: .ascii) else { return nil }
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
+        if tlv.tag == 0x17 { // UTCTime: yyMMddHHmmssZ
+            fmt.dateFormat = "yyMMddHHmmss'Z'"
+            return fmt.date(from: str)
+        } else if tlv.tag == 0x18 { // GeneralizedTime: yyyyMMddHHmmssZ
+            fmt.dateFormat = "yyyyMMddHHmmss'Z'"
+            return fmt.date(from: str)
+        }
+        return nil
     }
 }

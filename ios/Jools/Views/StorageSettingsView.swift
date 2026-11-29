@@ -61,7 +61,7 @@ struct StorageSettingsView: View {
             }
             .padding(16)
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .joolsPageBackground(prefs)
         .navigationTitle("保存路径")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showBrowser) {

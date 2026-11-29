@@ -98,7 +98,7 @@ struct ToolboxHomeView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .joolsPageBackground(prefs)
     }
 
     @ViewBuilder
