@@ -46,6 +46,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.Tab
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TabRow
 import androidx.compose.runtime.rememberCoroutineScope
 import com.jaben.tools.data.AdBlockSubscription
@@ -460,146 +463,6 @@ fun BrowserScreen(
             if (lastUrl.startsWith("http://") || lastUrl.startsWith("https://")) {
                 browserStatePrefs.edit().putString("last_visited_url", lastUrl).apply()
             }
-            longPressTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { longPressTarget = null },
-            title = {
-                Text(
-                    text = "网页元素操作",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val previewUrl = target.linkUrl.ifBlank { target.imageUrl }
-                    if (previewUrl.isNotBlank()) {
-                        Text(
-                            text = previewUrl,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    } else if (target.text.isNotBlank()) {
-                        Text(
-                            text = target.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (target.linkUrl.isNotBlank()) {
-                        OutlinedButton(
-                            onClick = {
-                                val urlToOpen = target.linkUrl
-                                longPressTarget = null
-                                openNewTab(urlToOpen)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("在新标签页打开", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                clipboardManager.setText(AnnotatedString(target.linkUrl))
-                                longPressTarget = null
-                                Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("复制链接", maxLines = 1)
-                        }
-                    }
-
-                    if (target.imageUrl.isNotBlank()) {
-                        OutlinedButton(
-                            onClick = {
-                                val imgUrl = target.imageUrl
-                                val ua = webViewUserAgent
-                                val ref = urlInput
-                                longPressTarget = null
-                                coroutineScope.launch {
-                                    val saved = saveWebImageToGallery(context, imgUrl, ua, ref)
-                                    Toast.makeText(
-                                        context,
-                                        if (saved) "图片已保存到相册" else "图片保存失败",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("保存图片到本地", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                clipboardManager.setText(AnnotatedString(target.imageUrl))
-                                longPressTarget = null
-                                Toast.makeText(context, "已复制图片链接", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("复制图片链接", maxLines = 1)
-                        }
-                    }
-
-                    if (target.text.isNotBlank()) {
-                        OutlinedButton(
-                            onClick = {
-                                clipboardManager.setText(AnnotatedString(target.text))
-                                longPressTarget = null
-                                Toast.makeText(context, "已复制文本", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("复制文本", maxLines = 1)
-                        }
-                    }
-
-                    if (target.adSelector.isNotBlank()) {
-                        Button(
-                            onClick = {
-                                val host = target.host
-                                val sel = target.adSelector
-                                longPressTarget = null
-                                if (host.isNotBlank()) {
-                                    adBlockManager.addBlockedSelector(host, sel)
-                                }
-                                val escapedSel = JSONObject.quote(sel)
-                                webViewRef?.evaluateJavascript(
-                                    "(function(){try{document.querySelectorAll($escapedSel).forEach(function(e){e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('height','0','important');e.style.setProperty('pointer-events','none','important');});}catch(err){}})();",
-                                    null
-                                )
-                                Toast.makeText(context, "已屏蔽该则广告", Toast.LENGTH_SHORT).show()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Block,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("屏蔽该则广告", maxLines = 1)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { longPressTarget = null }) {
-                    Text("取消", maxLines = 1)
-                }
-            }
-        )
-    }
-
     if (customVideoView != null) {
                 exitVideoFullscreen()
             }
@@ -944,11 +807,11 @@ fun BrowserScreen(
                             }
                             false
                         }
-                        setOnLongClickListener { wv ->
-                            val xr = (lastTouchX / wv.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            val yr = (lastTouchY / wv.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            wv.evaluateJavascript(buildInspectElementJs(xr, yr)) { rawJson ->
-                                val parsed = parseLongPressTargetJson(rawJson, wv.url)
+                        setOnLongClickListener { _ ->
+                            val xr = (lastTouchX / currentWebView.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            val yr = (lastTouchY / currentWebView.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            currentWebView.evaluateJavascript(buildInspectElementJs(xr, yr)) { rawJson ->
+                                val parsed = parseLongPressTargetJson(rawJson, currentWebView.url)
                                 if (parsed != null) {
                                     longPressTarget = parsed
                                 }
@@ -2745,6 +2608,146 @@ fun BrowserScreen(
                 userDismissedFloatingForPage = true
                 runCatching {
                     webViewRef?.evaluateJavascript("window.__joolsLockPause = false; window.__joolsAutoHijack = false;", null)
+                }
+            }
+        )
+    }
+
+    longPressTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { longPressTarget = null },
+            title = {
+                Text(
+                    text = "网页元素操作",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val previewUrl = target.linkUrl.ifBlank { target.imageUrl }
+                    if (previewUrl.isNotBlank()) {
+                        Text(
+                            text = previewUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (target.text.isNotBlank()) {
+                        Text(
+                            text = target.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (target.linkUrl.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                val urlToOpen = target.linkUrl
+                                longPressTarget = null
+                                openNewTab(urlToOpen)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("在新标签页打开", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(target.linkUrl))
+                                longPressTarget = null
+                                Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("复制链接", maxLines = 1)
+                        }
+                    }
+
+                    if (target.imageUrl.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                val imgUrl = target.imageUrl
+                                val ua = webViewUserAgent
+                                val ref = urlInput
+                                longPressTarget = null
+                                coroutineScope.launch {
+                                    val saved = saveWebImageToGallery(context, imgUrl, ua, ref)
+                                    Toast.makeText(
+                                        context,
+                                        if (saved) "图片已保存到相册" else "图片保存失败",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("保存图片到本地", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(target.imageUrl))
+                                longPressTarget = null
+                                Toast.makeText(context, "已复制图片链接", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("复制图片链接", maxLines = 1)
+                        }
+                    }
+
+                    if (target.text.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(target.text))
+                                longPressTarget = null
+                                Toast.makeText(context, "已复制文本", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("复制文本", maxLines = 1)
+                        }
+                    }
+
+                    if (target.adSelector.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                val host = target.host
+                                val sel = target.adSelector
+                                longPressTarget = null
+                                if (host.isNotBlank()) {
+                                    adBlockManager.addBlockedSelector(host, sel)
+                                }
+                                val escapedSel = JSONObject.quote(sel)
+                                webViewRef?.evaluateJavascript(
+                                    "(function(){try{document.querySelectorAll($escapedSel).forEach(function(e){e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('height','0','important');e.style.setProperty('pointer-events','none','important');});}catch(err){}})();",
+                                    null
+                                )
+                                Toast.makeText(context, "已屏蔽该则广告", Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Block,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("屏蔽该则广告", maxLines = 1)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { longPressTarget = null }) {
+                    Text("取消", maxLines = 1)
                 }
             }
         )

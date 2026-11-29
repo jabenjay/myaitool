@@ -474,8 +474,30 @@ struct PushGitView: View {
             if !pat.isEmpty {
                 Task { await refreshMeta(token: pat) }
             }
+            if UserDefaults.standard.bool(forKey: "pushgit_open_history_pending") {
+                UserDefaults.standard.set(false, forKey: "pushgit_open_history_pending")
+                showHistory = true
+                if !pat.isEmpty {
+                    Task {
+                        if let runs = try? await engine.listWorkflowRuns(pat, repo: targetRepo, page: 1, perPage: 15) {
+                            workflowRuns = runs
+                        }
+                    }
+                }
+            }
             if let incomingUrl = IncomingFileRouter.shared.consumeFile(for: .pushGit) {
                 importPickedURLs([incomingUrl], mode: incomingUrl.pathExtension.lowercased() == "zip" ? .zip : .files)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .joolsOpenPushGitHistory)) { _ in
+            UserDefaults.standard.set(false, forKey: "pushgit_open_history_pending")
+            showHistory = true
+            if !pat.isEmpty {
+                Task {
+                    if let runs = try? await engine.listWorkflowRuns(pat, repo: targetRepo, page: 1, perPage: 15) {
+                        workflowRuns = runs
+                    }
+                }
             }
         }
         .sheet(item: $activePickMode) { mode in
@@ -993,6 +1015,7 @@ struct BuildHistorySheet: View {
     @State private var saveToastMessage: String?
     @State private var customLogFolderUrl: URL?
     @State private var showLogDirPicker = false
+    @State private var nowDate = Date()
 
     var body: some View {
         NavigationStack {
@@ -1019,17 +1042,47 @@ struct BuildHistorySheet: View {
                                 }
                             }
                         } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("#\(run.runNumber) · \(run.name)").font(.system(size: 13.5, weight: .semibold))
-                                    Text("\(run.branch) · \(formatLocalTime(run.createdAt))")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(.secondary)
+                            let isActiveRun = run.status != "completed"
+                            let isQueued = run.status == "queued" || run.status == "waiting"
+                            let statusText = isActiveRun ? (isQueued ? "排队中" : "构建中") : (run.conclusion == "success" ? "成功" : "失败")
+                            let statusColor: Color = isActiveRun ? (isQueued ? .orange : .blue) : (run.conclusion == "success" ? .green : .red)
+                            let startIso = run.runStartedAt.isEmpty ? run.createdAt : run.runStartedAt
+                            let startStr = formatLocalTime(startIso)
+                            let endStr = formatLocalTime(run.updatedAt.isEmpty ? run.createdAt : run.updatedAt, includeDate: false)
+                            let elapsedSec = max(0, Int(nowDate.timeIntervalSince(parseIsoDate(startIso) ?? nowDate)))
+                            let timeLine = isActiveRun
+                                ? "\(run.branch) · 开始: \(startStr) · 已运行 \(elapsedSec)秒"
+                                : "\(run.branch) · 开始: \(startStr) · 结束: \(endStr)"
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("#\(run.runNumber) · \(run.name)").font(.system(size: 13.5, weight: .semibold))
+                                        Text(timeLine)
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    HStack(spacing: 4) {
+                                        if isActiveRun {
+                                            ProgressView()
+                                                .controlSize(.mini)
+                                                .tint(statusColor)
+                                        }
+                                        Text(statusText)
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(statusColor)
+                                    }
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(statusColor.opacity(0.14))
+                                    .cornerRadius(6)
                                 }
-                                Spacer()
-                                Text(run.status != "completed" ? "运行中" : (run.conclusion == "success" ? "成功" : "失败"))
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(run.status != "completed" ? .blue : (run.conclusion == "success" ? .green : .red))
+                                if isActiveRun {
+                                    ProgressView()
+                                        .progressViewStyle(.linear)
+                                        .tint(statusColor)
+                                }
                             }
                         }
                         .buttonStyle(.plain)
@@ -1118,6 +1171,28 @@ struct BuildHistorySheet: View {
             .onAppear {
                 runs = initialRuns
                 hasMore = initialRuns.count >= 15
+                if runs.isEmpty && !pat.isEmpty {
+                    Task {
+                        if let fresh = try? await engine.listWorkflowRuns(pat, repo: repo, page: 1, perPage: 15) {
+                            runs = fresh
+                            hasMore = fresh.count >= 15
+                        }
+                    }
+                }
+            }
+            .task(id: runs.contains(where: { $0.status != "completed" })) {
+                var tick = 0
+                while runs.contains(where: { $0.status != "completed" }) {
+                    nowDate = Date()
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    tick += 1
+                    if tick % 8 == 0 && !pat.isEmpty {
+                        if let fresh = try? await engine.listWorkflowRuns(pat, repo: repo, page: 1, perPage: 15) {
+                            runs = fresh
+                            hasMore = fresh.count >= 15
+                        }
+                    }
+                }
             }
             .overlay {
                 if let item = pendingOversizedLog {
@@ -1251,13 +1326,18 @@ struct BuildHistorySheet: View {
         }
     }
 
-    private func formatLocalTime(_ iso: String) -> String {
+    private func parseIsoDate(_ iso: String) -> Date? {
+        guard !iso.isEmpty else { return nil }
         let p = DateFormatter()
         p.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
         p.timeZone = TimeZone(abbreviation: "UTC")
-        guard let d = p.date(from: iso) else { return iso }
+        return p.date(from: iso)
+    }
+
+    private func formatLocalTime(_ iso: String, includeDate: Bool = true) -> String {
+        guard let d = parseIsoDate(iso) else { return iso.isEmpty ? "--" : iso }
         let out = DateFormatter()
-        out.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        out.dateFormat = includeDate ? "yyyy-MM-dd HH:mm:ss" : "HH:mm:ss"
         out.timeZone = TimeZone.current
         return out.string(from: d)
     }

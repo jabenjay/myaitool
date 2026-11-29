@@ -86,7 +86,9 @@ data class WorkflowRunInfo(
     val conclusion: String,
     val branch: String,
     val createdAt: String,
-    val htmlUrl: String
+    val htmlUrl: String,
+    val runStartedAt: String = "",
+    val updatedAt: String = ""
 )
 
 class PushGitEngine(private val context: Context) {
@@ -673,7 +675,9 @@ class PushGitEngine(private val context: Context) {
                             conclusion = obj.optString("conclusion"),
                             branch = obj.optString("head_branch"),
                             createdAt = obj.optString("created_at"),
-                            htmlUrl = obj.optString("html_url")
+                            htmlUrl = obj.optString("html_url"),
+                            runStartedAt = obj.optString("run_started_at"),
+                            updatedAt = obj.optString("updated_at")
                         )
                     )
                 }

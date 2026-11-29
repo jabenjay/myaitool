@@ -1,5 +1,6 @@
 extension Notification.Name {
     static let joolsOpenPushGit = Notification.Name("JoolsOpenPushGit")
+    static let joolsOpenPushGitHistory = Notification.Name("JoolsOpenPushGitHistory")
     static let joolsOpenTool = Notification.Name("JoolsOpenTool")
 }
 
@@ -227,8 +228,10 @@ final class JoolsAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     ) {
         if let route = response.notification.request.content.userInfo["route"] as? String,
            route == "pushgit" {
+            UserDefaults.standard.set(true, forKey: "pushgit_open_history_pending")
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .joolsOpenPushGit, object: nil)
+                NotificationCenter.default.post(name: .joolsOpenPushGitHistory, object: nil)
             }
         }
         completionHandler()

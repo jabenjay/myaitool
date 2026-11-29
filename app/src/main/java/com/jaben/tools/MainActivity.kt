@@ -499,8 +499,20 @@ fun PocketToolboxApp(
                 composable("tool/compressor") {
                     FileCompressorScreen(onBack = { navController.popBackStack() })
                 }
-                composable("tool/pushgit") {
-                    PushGitScreen(onBack = { navController.popBackStack() })
+                composable(
+                    route = "tool/pushgit?openHistory={openHistory}",
+                    arguments = listOf(
+                        navArgument("openHistory") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        }
+                    )
+                ) { entry ->
+                    val openHistory = entry.arguments?.getBoolean("openHistory") ?: false
+                    PushGitScreen(
+                        initialOpenHistory = openHistory,
+                        onBack = { navController.popBackStack() }
+                    )
                 }
                 composable("tool/ssh") {
                     SshScreen(onBack = { navController.popBackStack() })

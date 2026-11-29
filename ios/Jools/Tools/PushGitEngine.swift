@@ -50,6 +50,8 @@ struct WorkflowRunInfo: Identifiable, Equatable {
     let branch: String
     let createdAt: String
     let htmlUrl: String
+    var runStartedAt: String = ""
+    var updatedAt: String = ""
 }
 
 struct RepoContentItem: Identifiable, Equatable {
@@ -276,7 +278,9 @@ final class PushGitEngine: ObservableObject {
                 conclusion: (r["conclusion"] as? String) ?? "",
                 branch: (r["head_branch"] as? String) ?? "",
                 createdAt: (r["created_at"] as? String) ?? "",
-                htmlUrl: (r["html_url"] as? String) ?? ""
+                htmlUrl: (r["html_url"] as? String) ?? "",
+                runStartedAt: (r["run_started_at"] as? String) ?? "",
+                updatedAt: (r["updated_at"] as? String) ?? ""
             )
         }
     }

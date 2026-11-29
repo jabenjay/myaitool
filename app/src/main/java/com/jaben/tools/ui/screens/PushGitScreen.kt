@@ -63,6 +63,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -127,6 +128,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PushGitScreen(
     onBack: () -> Unit,
+    initialOpenHistory: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -202,6 +204,22 @@ fun PushGitScreen(
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { }
+
+    LaunchedEffect(initialOpenHistory) {
+        if (initialOpenHistory) {
+            showRunHistoryDialog = true
+            if (pat.isNotBlank() && targetRepo.isNotBlank()) {
+                isFetchingRuns = true
+                engine.listWorkflowRuns(pat, targetRepo, page = 1, perPage = 15).onSuccess { runs ->
+                    workflowRuns = runs
+                    historyRuns = runs
+                    historyPage = 1
+                    hasMoreHistory = runs.size >= 15
+                }
+                isFetchingRuns = false
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         val sharedUris = IncomingShareManager.consumeUris("tool/pushgit")
@@ -1335,6 +1353,24 @@ fun PushGitScreen(
 
     if (showRunHistoryDialog) {
         var expandedHistoryRunId by remember { mutableStateOf<Long?>(null) }
+        var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        val hasActiveHistoryRun = historyRuns.any { it.status != "completed" }
+        LaunchedEffect(showRunHistoryDialog, hasActiveHistoryRun) {
+            var tick = 0
+            while (showRunHistoryDialog && hasActiveHistoryRun) {
+                nowMs = System.currentTimeMillis()
+                delay(1000L)
+                tick++
+                if (tick % 8 == 0 && pat.isNotBlank() && targetRepo.isNotBlank()) {
+                    engine.listWorkflowRuns(pat, targetRepo, page = 1, perPage = 15).onSuccess { runs ->
+                        workflowRuns = runs
+                        historyRuns = runs
+                        historyPage = 1
+                        hasMoreHistory = runs.size >= 15
+                    }
+                }
+            }
+        }
         val historyLogsCache = remember { mutableStateMapOf<Long, String>() }
         var loadingLogRunId by remember { mutableStateOf<Long?>(null) }
         var pendingSaveOversizedRun by remember { mutableStateOf<Pair<WorkflowRunInfo, String>?>(null) }
@@ -1428,6 +1464,20 @@ fun PushGitScreen(
                                 val cachedLog = historyLogsCache[run.id] ?: ""
                                 val isFetchingThisLog = loadingLogRunId == run.id
 
+                                val isActiveRun = run.status != "completed"
+                                val startIso = run.runStartedAt.ifBlank { run.createdAt }
+                                val startMs = remember(startIso) { parseIsoUtcMs(startIso) }
+                                val startLocalStr = remember(startIso) { formatIsoToLocal(startIso, withDate = true) }
+                                val endLocalStr = remember(run.updatedAt, run.createdAt) {
+                                    formatIsoToLocal(run.updatedAt.ifBlank { run.createdAt }, withDate = false)
+                                }
+                                val timeSubtitle = if (isActiveRun) {
+                                    val elapsedSec = if (startMs != null) ((nowMs - startMs) / 1000L).coerceAtLeast(0L) else 0L
+                                    "${run.branch} · 开始: $startLocalStr · 已运行 ${elapsedSec}秒"
+                                } else {
+                                    "${run.branch} · 开始: $startLocalStr · 结束: $endLocalStr"
+                                }
+
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1477,25 +1527,7 @@ fun PushGitScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${run.branch} · ${
-                                                    remember(run.createdAt) {
-                                                        runCatching {
-                                                            val p = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-                                                                timeZone = TimeZone.getTimeZone("UTC")
-                                                            }
-                                                            val d = p.parse(run.createdAt)
-                                                            if (d != null) {
-                                                                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).apply {
-                                                                    timeZone = TimeZone.getDefault()
-                                                                }.format(d)
-                                                            } else {
-                                                                run.createdAt.replace("T", " ").removeSuffix("Z")
-                                                            }
-                                                        }.getOrElse {
-                                                            run.createdAt.replace("T", " ").removeSuffix("Z")
-                                                        }
-                                                    }
-                                                }",
+                                                text = timeSubtitle,
                                                 fontSize = 10.5.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1504,14 +1536,42 @@ fun PushGitScreen(
                                             shape = RoundedCornerShape(6.dp),
                                             color = stateColor.copy(alpha = 0.16f)
                                         ) {
-                                            Text(
-                                                text = stateLabel,
-                                                color = stateColor,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                if (isActiveRun) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier
+                                                            .padding(start = 7.dp)
+                                                            .size(11.dp),
+                                                        strokeWidth = 1.8.dp,
+                                                        color = stateColor
+                                                    )
+                                                }
+                                                Text(
+                                                    text = stateLabel,
+                                                    color = stateColor,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(
+                                                        start = if (isActiveRun) 0.dp else 7.dp,
+                                                        end = 7.dp,
+                                                        top = 3.dp,
+                                                        bottom = 3.dp
+                                                    )
+                                                )
+                                            }
                                         }
+                                    }
+                                    if (isActiveRun) {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(2.5.dp),
+                                            color = stateColor,
+                                            trackColor = stateColor.copy(alpha = 0.16f)
+                                        )
                                     }
 
                                     if (isExpanded) {
@@ -2429,3 +2489,30 @@ private fun RepoBrowserEditorDialog(
 
 
 
+
+
+private fun parseIsoUtcMs(iso: String): Long? {
+    if (iso.isBlank()) return null
+    return runCatching {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.parse(iso)?.time
+    }.getOrNull()
+}
+
+private fun formatIsoToLocal(iso: String, withDate: Boolean): String {
+    if (iso.isBlank()) return "--"
+    return runCatching {
+        val ms = parseIsoUtcMs(iso)
+        if (ms != null) {
+            val pattern = if (withDate) "yyyy-MM-dd HH:mm:ss" else "HH:mm:ss"
+            SimpleDateFormat(pattern, Locale.getDefault()).apply {
+                timeZone = TimeZone.getDefault()
+            }.format(Date(ms))
+        } else {
+            iso.replace("T", " ").removeSuffix("Z")
+        }
+    }.getOrElse {
+        iso.replace("T", " ").removeSuffix("Z")
+    }
+}
