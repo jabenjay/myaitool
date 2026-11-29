@@ -2780,7 +2780,7 @@ fun BrowserScreen(
                                 }
                             }
                         }
-                    } else {
+                    } else if (adBlockDialogTab == 1) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
