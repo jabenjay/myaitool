@@ -1077,9 +1077,9 @@ struct SshView: View {
     private func refreshStatus() {
         guard let c = client else { return }
         Task {
-            let cmd = """
+            let cmd = #"""
             OS_NAME=$(grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"'); [ -z "$OS_NAME" ] && OS_NAME=$(uname -s 2>/dev/null || echo Linux); echo "OS=$OS_NAME"; echo "HOST=$(hostname 2>/dev/null || echo --)"; echo "KERN=$(uname -r 2>/dev/null || echo --)"; echo "ARCH=$(uname -m 2>/dev/null || echo --)"; echo "UP=$(uptime -p 2>/dev/null | sed 's/^up //' || uptime | sed 's/.*up \([^,]*\),.*/\1/')"; echo "CORES=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1)"; echo "CPU=$(awk '/^cpu /{u=$2+$4; t=$2+$3+$4+$5+$6+$7+$8; if(t>0) printf "%.1f", u*100/t; else print "0"}' /proc/stat 2>/dev/null || echo 0)"; echo "LOAD=$(awk '{print $1", "$2", "$3}' /proc/loadavg 2>/dev/null || echo --)"; echo "MEM=$(free -m 2>/dev/null | awk 'NR==2{printf "%s/%s MB (%.0f%%)", $3,$2,$3*100/$2}')"; echo "MEMPCT=$(free -m 2>/dev/null | awk 'NR==2{if($2>0) printf "%.1f", $3*100/$2; else print "0"}')"; echo "SWAP=$(free -m 2>/dev/null | awk 'NR==3{if($2>0) printf "%s/%s MB (%.0f%%)", $3,$2,$3*100/$2; else print "未启用"}')"; echo "SWAPPCT=$(free -m 2>/dev/null | awk 'NR==3{if($2>0) printf "%.1f", $3*100/$2; else print "0"}')"; echo "DISK=$(df -h / 2>/dev/null | awk 'NR==2{printf "%s/%s (%s)", $3,$2,$5}')"; echo "DISKPCT=$(df -P / 2>/dev/null | awk 'NR==2{gsub("%","",$5); print $5}')"; echo "IP=$(hostname -I 2>/dev/null | awk '{print $1}')"; echo "NET=$(awk 'NR>2 && $1 !~ /^lo:/ {gsub(":","",$1); printf "%s|%s|%s\n",$1,$2,$10; exit}' /proc/net/dev 2>/dev/null)"; echo "TCP=$(ss -tun 2>/dev/null | tail -n +2 | wc -l || echo 0)"; echo "PROCS=$(ps -e --no-headers 2>/dev/null | wc -l || ps aux 2>/dev/null | wc -l || echo 0)"
-            """
+            """#
             if let buf = try? await c.executeCommand(cmd) {
                 let out = String(buffer: buf)
                 var info = SshServerStatusInfo()
