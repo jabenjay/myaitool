@@ -107,7 +107,7 @@ struct MainTabView: View {
             let upd = await AppUpdateChecker.checkLatestRelease()
             if case .updateAvailable = upd { startupUpdate = upd }
         }
-        .sheet(item: $startupUpdate) { upd in
+        .fullScreenCover(item: $startupUpdate) { upd in
             if case let .updateAvailable(cur, lat, name, notes, dl) = upd {
                 UpdateSheet(current: cur, latest: lat, name: name, notes: notes, downloadUrl: dl, onOpenInBrowser: { url in path.append(.browserWithUrl(url)) })
             }

@@ -251,7 +251,7 @@ struct SettingsView: View {
             .padding(16)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-        .sheet(item: $updateResult) { res in
+        .fullScreenCover(item: $updateResult) { res in
             if case let .updateAvailable(cur, lat, name, notes, dl) = res {
                 UpdateSheet(current: cur, latest: lat, name: name, notes: notes, downloadUrl: dl, onOpenInBrowser: onOpenBrowser)
             }

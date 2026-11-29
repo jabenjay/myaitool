@@ -1,3 +1,4 @@
+import UIKit
 import Foundation
 import Security
 import CommonCrypto
@@ -1035,12 +1036,20 @@ final class LocalIpaInstallServer {
     private var listener: NWListener?
     private var currentIpaURL: URL?
     private var currentManifestData: Data?
+    private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private let queue = DispatchQueue(label: "com.jools.ipa.install.server")
 
     private init() {}
 
-    func startAndBuildItmsURL(for item: IpaPackageItem, ipaURL: URL) throws -> URL {
+    private func startListener(ipaURL: URL) throws -> UInt16 {
         stop()
+        DispatchQueue.main.async {
+            if self.bgTaskId == .invalid {
+                self.bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "JoolsIpaInstall") {
+                    self.stop()
+                }
+            }
+        }
 
         let params = NWParameters.tcp
         let newListener = try NWListener(using: params, on: .any)
@@ -1079,7 +1088,24 @@ final class LocalIpaInstallServer {
                 NSLocalizedDescriptionKey: "本地安装服务启动失败"
             ])
         }
+        return boundPort
+    }
 
+    func startAndBuildTrollStoreURL(ipaURL: URL) throws -> URL {
+        let boundPort = try startListener(ipaURL: ipaURL)
+        self.currentManifestData = nil
+        let ipaEndpoint = "http://127.0.0.1:\(boundPort)/app.ipa"
+        let encoded = ipaEndpoint.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ipaEndpoint
+        guard let url = URL(string: "apple-magnifier://install?url=\(encoded)") else {
+            throw NSError(domain: "JoolsIPA", code: -21, userInfo: [
+                NSLocalizedDescriptionKey: "生成巨魔安装链接失败"
+            ])
+        }
+        return url
+    }
+
+    func startAndBuildItmsURL(for item: IpaPackageItem, ipaURL: URL) throws -> URL {
+        let boundPort = try startListener(ipaURL: ipaURL)
         let ipaEndpoint = "http://127.0.0.1:\(boundPort)/app.ipa"
         let manifestObj: [String: Any] = [
             "items": [[
@@ -1110,6 +1136,12 @@ final class LocalIpaInstallServer {
     func stop() {
         listener?.cancel()
         listener = nil
+        DispatchQueue.main.async {
+            if self.bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(self.bgTaskId)
+                self.bgTaskId = .invalid
+            }
+        }
     }
 
     private func handleConnection(_ conn: NWConnection) {

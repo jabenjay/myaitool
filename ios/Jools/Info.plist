@@ -30,7 +30,10 @@
 	<array>
 		<string>alipays</string>
 		<string>weixin</string>
+		<string>apple-magnifier</string>
 	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于在本地启动临时服务以传输已签名的 IPA 安装包</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

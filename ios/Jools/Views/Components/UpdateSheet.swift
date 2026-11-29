@@ -11,54 +11,104 @@ struct UpdateSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(name)
-                                .font(.system(size: 18, weight: .bold))
-                            Text("当前 v\(current) → 最新 \(latest)")
-                                .font(.system(size: 13))
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
+        ZStack {
+            Color.black.opacity(0.38)
+                .ignoresSafeArea()
+                .onTapGesture { dismiss() }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.14))
+                            .frame(width: 38, height: 38)
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundColor(.accentColor)
                     }
-                    Divider()
-                    Text(notes.isEmpty ? "暂无更新说明" : notes)
-                        .font(.system(size: 13.5))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("发现新版本")
+                            .font(.system(size: 16, weight: .bold))
+                            .lineLimit(1)
+                        Text("v\(current) → \(latest)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.accentColor)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 0)
+                }
+
+                if !name.isEmpty && name != latest {
+                    Text(name)
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.primary)
+                        .lineLimit(2)
                 }
-                .padding(18)
-            }
-            .safeAreaInset(edge: .bottom) {
-                Button {
-                    let target = GitHubMirrorHelper.buildCandidateURLs(downloadUrl).first ?? downloadUrl
-                    dismiss()
-                    if let onOpenInBrowser {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                            onOpenInBrowser(target)
-                        }
-                    } else if let u = URL(string: target) {
-                        UIApplication.shared.open(u)
+
+                Divider()
+
+                ScrollView(.vertical, showsIndicators: true) {
+                    Text(notes.isEmpty ? "暂无更新说明" : notes)
+                        .font(.system(size: 13))
+                        .lineSpacing(3)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 190)
+                .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 10) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("稍后")
+                            .font(.system(size: 14, weight: .medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color(uiColor: .tertiarySystemFill))
+                            .foregroundColor(.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
-                } label: {
-                    Text("前往更新")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let target = GitHubMirrorHelper.buildCandidateURLs(downloadUrl).first ?? downloadUrl
+                        dismiss()
+                        if let onOpenInBrowser {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                onOpenInBrowser(target)
+                            }
+                        } else if let u = URL(string: target) {
+                            UIApplication.shared.open(u)
+                        }
+                    } label: {
+                        Text("前往更新")
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.accentColor)
+                            .foregroundColor(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.borderedProminent)
-                .padding(16)
-                .background(.ultraThinMaterial)
+                .padding(.top, 2)
             }
-            .navigationTitle("发现新版本")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("稍后") { dismiss() }
-                }
-            }
+            .padding(18)
+            .frame(maxWidth: 320)
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
+            )
+            .shadow(color: .black.opacity(0.22), radius: 20, y: 8)
+            .padding(.horizontal, 28)
         }
+        .presentationBackground(.clear)
     }
 }

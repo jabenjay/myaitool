@@ -29,6 +29,7 @@ struct IpaManagerView: View {
     @State private var installAfterSign: Bool = true
 
     @State private var shareFileURL: URL?
+    @State private var installGuideItem: IpaPackageItem?
     @State private var toastMsg: String?
 
     var body: some View {
@@ -54,6 +55,27 @@ struct IpaManagerView: View {
             )
             .sheet(item: $signingTarget) { target in
                 signingConfigSheet(for: target)
+            }
+            .alert("安装已签名 IPA", isPresented: Binding(
+                get: { installGuideItem != nil },
+                set: { if !$0 { installGuideItem = nil } }
+            ), presenting: installGuideItem) { item in
+                Button("分享 / 用其他应用安装") {
+                    let url = manager.fileURL(for: item)
+                    installGuideItem = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        shareFileURL = url
+                    }
+                }
+                Button("尝试本地 itms-services") {
+                    installGuideItem = nil
+                    triggerFallbackItmsInstall(for: item)
+                }
+                Button("取消", role: .cancel) {
+                    installGuideItem = nil
+                }
+            } message: { _ in
+                Text("iOS 系统原生 itms-services 协议强制要求受信任的公网 HTTPS 证书，本地 127.0.0.1 HTTP 服务会被系统拦截并提示「无法连接 127.0.0.1」。请直接通过「分享 / 用其他应用安装」发送到巨魔、轻松签、AltStore 或隔空投送安装。")
             }
             .sheet(isPresented: shareSheetBinding) {
                 if let url = shareFileURL {
@@ -230,11 +252,30 @@ struct IpaManagerView: View {
 
     private func triggerSystemInstall(for item: IpaPackageItem) {
         let ipaURL = manager.fileURL(for: item)
+        if let trollCheck = URL(string: "apple-magnifier://"), UIApplication.shared.canOpenURL(trollCheck) {
+            do {
+                let trollURL = try LocalIpaInstallServer.shared.startAndBuildTrollStoreURL(ipaURL: ipaURL)
+                UIApplication.shared.open(trollURL) { ok in
+                    if !ok {
+                        installGuideItem = item
+                    }
+                }
+                return
+            } catch {
+                toastMsg = "启动巨魔安装失败：\(error.localizedDescription)"
+                return
+            }
+        }
+        installGuideItem = item
+    }
+
+    private func triggerFallbackItmsInstall(for item: IpaPackageItem) {
+        let ipaURL = manager.fileURL(for: item)
         do {
             let itmsURL = try LocalIpaInstallServer.shared.startAndBuildItmsURL(for: item, ipaURL: ipaURL)
             UIApplication.shared.open(itmsURL) { ok in
                 if !ok {
-                    toastMsg = "无法调起系统安装程序，可尝试使用「导出」通过其他签名工具安装"
+                    toastMsg = "无法调起系统安装程序，请使用「分享/用其他应用安装」"
                 }
             }
         } catch {
