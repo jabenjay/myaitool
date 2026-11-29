@@ -47,7 +47,7 @@ class BuildMonitorService : Service() {
         }
         acquireWakeLock()
         if (intent == null) {
-            AppLogManager.i("BuildMonitorService", "系统重启监听服务，恢复构建轮询")
+            AppLogManager.log("BuildMonitorService", "系统重启监听服务，恢复构建轮询")
             BuildMonitorManager.resumeFromServiceRestart(applicationContext)
         }
         return START_STICKY
@@ -140,7 +140,7 @@ class BuildMonitorService : Service() {
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
             }.onFailure {
-                AppLogManager.w("BuildMonitorService", "启动前台服务失败: ${it.message}")
+                AppLogManager.log("BuildMonitorService", "启动前台服务失败: ${it.message}")
             }
         }
 

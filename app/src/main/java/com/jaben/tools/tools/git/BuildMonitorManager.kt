@@ -146,7 +146,7 @@ object BuildMonitorManager {
                         r.status != "completed" || r.conclusion == "failure" || r.conclusion == "cancelled" || r.conclusion == "timed_out"
                     }
                     if (shouldNotify) {
-                        AppLogManager.i("BuildMonitor", "#${r.runNumber} ${r.name}: $oldKey -> $newKey")
+                        AppLogManager.log("BuildMonitor", "#${r.runNumber} ${r.name}: $oldKey -> $newKey")
                         sendNotification(
                             context = appCtx,
                             runId = r.id,
@@ -210,7 +210,7 @@ object BuildMonitorManager {
         val appCtx = context.applicationContext
         ensureLoaded(appCtx)
         setMonitoringWindow(appCtx, repo, 3 * 60 * 1000L)
-        AppLogManager.i("BuildMonitor", "触发工作流后启动后台实时监听: $repo")
+        AppLogManager.log("BuildMonitor", "触发工作流后启动后台实时监听: $repo")
         ensurePolling(appCtx, pat, repo, gracePolls = 24)
     }
 
@@ -251,7 +251,7 @@ object BuildMonitorManager {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (t: Throwable) {
-                        AppLogManager.w("BuildMonitor", "探测构建状态异常: ${t.message}")
+                        AppLogManager.log("BuildMonitor", "探测构建状态异常: ${t.message}")
                         null
                     }
                     if (runs != null) {
@@ -273,12 +273,12 @@ object BuildMonitorManager {
                                 "等待工作流启动 ($left · ${nowTimeStr()})"
                             )
                         } else {
-                            AppLogManager.i("BuildMonitor", "无活跃构建任务，停止后台监听")
+                            AppLogManager.log("BuildMonitor", "无活跃构建任务，停止后台监听")
                             break
                         }
                     } else {
                         consecutiveErrors++
-                        AppLogManager.w("BuildMonitor", "轮询 GitHub Actions 失败 ($consecutiveErrors/12)")
+                        AppLogManager.log("BuildMonitor", "轮询 GitHub Actions 失败 ($consecutiveErrors/12)")
                         BuildMonitorService.updateSubtitle(
                             appCtx,
                             "网络探测重试中 ($consecutiveErrors/12 · ${nowTimeStr()})"
@@ -286,7 +286,7 @@ object BuildMonitorManager {
                         if (gracePollsRemaining.get() > 0) {
                             gracePollsRemaining.decrementAndGet()
                         } else if (consecutiveErrors >= 12) {
-                            AppLogManager.w("BuildMonitor", "连续探测失败达到上限，停止后台监听")
+                            AppLogManager.log("BuildMonitor", "连续探测失败达到上限，停止后台监听")
                             break
                         }
                     }
@@ -309,7 +309,7 @@ object BuildMonitorManager {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            AppLogManager.w("BuildMonitor", "缺少通知权限，无法发送: $title - $body")
+            AppLogManager.log("BuildMonitor", "缺少通知权限，无法发送: $title - $body")
             return
         }
         val channelId = "jools_build_status_v2"
