@@ -1911,105 +1911,6 @@ fun BrowserScreen(
                                 }
                             }
                         }
-                    } else {
-                        if (blockedRecords.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 120.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "暂无手动屏蔽记录",
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "长按网页元素屏蔽的规则会自动记忆",
-                                    fontSize = 11.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = {
-                                        val curHost = runCatching { Uri.parse(urlInput).host.orEmpty() }.getOrDefault("")
-                                        adBlockManager.clearAllBlockedSelectors()
-                                        blockedRecordsVersion++
-                                        if (curHost.isNotBlank()) {
-                                            webViewRef?.evaluateJavascript(
-                                                "document.getElementById('jools-user-blocked-style')?.remove();window.__joolsBlockedSelectors=[];",
-                                                null
-                                            )
-                                            runCatching { webViewRef?.reload() }
-                                        }
-                                        Toast.makeText(context, "已清空屏蔽记录", Toast.LENGTH_SHORT).show()
-                                    }
-                                ) {
-                                    Text("清空", fontSize = 12.sp, maxLines = 1)
-                                }
-                            }
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 260.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                itemsIndexed(blockedRecords, key = { idx, item -> "${idx}_${item.first}_${item.second}" }) { _, (recHost, recSel) ->
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = recHost,
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = recSel,
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            TextButton(
-                                                onClick = {
-                                                    adBlockManager.removeBlockedSelector(recHost, recSel)
-                                                    blockedRecordsVersion++
-                                                    val curHost = runCatching { Uri.parse(urlInput).host.orEmpty() }.getOrDefault("")
-                                                    if (curHost.equals(recHost, ignoreCase = true) ||
-                                                        curHost.removePrefix("www.").equals(recHost.removePrefix("www."), ignoreCase = true)
-                                                    ) {
-                                                        val restoreJs = adBlockManager.buildRestoreSelectorJs(curHost, recSel)
-                                                        webViewRef?.evaluateJavascript(restoreJs, null)
-                                                    }
-                                                    Toast.makeText(context, "已取消屏蔽", Toast.LENGTH_SHORT).show()
-                                                }
-                                            ) {
-                                                Text("取消屏蔽", fontSize = 12.sp, maxLines = 1)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             },
@@ -2943,6 +2844,105 @@ fun BrowserScreen(
                                                 contentDescription = "删除域名",
                                                 modifier = Modifier.size(18.dp)
                                             )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        if (blockedRecords.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 120.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "暂无手动屏蔽记录",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "长按网页元素屏蔽的规则会自动记忆",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        val curHost = runCatching { Uri.parse(urlInput).host.orEmpty() }.getOrDefault("")
+                                        adBlockManager.clearAllBlockedSelectors()
+                                        blockedRecordsVersion++
+                                        if (curHost.isNotBlank()) {
+                                            webViewRef?.evaluateJavascript(
+                                                "document.getElementById('jools-user-blocked-style')?.remove();window.__joolsBlockedSelectors=[];",
+                                                null
+                                            )
+                                            runCatching { webViewRef?.reload() }
+                                        }
+                                        Toast.makeText(context, "已清空屏蔽记录", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Text("清空", fontSize = 12.sp, maxLines = 1)
+                                }
+                            }
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                itemsIndexed(blockedRecords, key = { idx, item -> "${idx}_${item.first}_${item.second}" }) { _, (recHost, recSel) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = recHost,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = recSel,
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    adBlockManager.removeBlockedSelector(recHost, recSel)
+                                                    blockedRecordsVersion++
+                                                    val curHost = runCatching { Uri.parse(urlInput).host.orEmpty() }.getOrDefault("")
+                                                    if (curHost.equals(recHost, ignoreCase = true) ||
+                                                        curHost.removePrefix("www.").equals(recHost.removePrefix("www."), ignoreCase = true)
+                                                    ) {
+                                                        val restoreJs = adBlockManager.buildRestoreSelectorJs(curHost, recSel)
+                                                        webViewRef?.evaluateJavascript(restoreJs, null)
+                                                    }
+                                                    Toast.makeText(context, "已取消屏蔽", Toast.LENGTH_SHORT).show()
+                                                }
+                                            ) {
+                                                Text("取消屏蔽", fontSize = 12.sp, maxLines = 1)
+                                            }
                                         }
                                     }
                                 }
