@@ -207,6 +207,49 @@ class AdBlockManager(private val context: Context) {
         }
     }
 
+    fun clearAllBlockedSelectors() {
+        prefs.edit().remove(KEY_BLOCKED_SELECTORS).apply()
+    }
+
+    fun buildRestoreSelectorJs(host: String, selector: String): String {
+        val escapedSel = JSONObject.quote(selector)
+        val remaining = getBlockedSelectors(host)
+        val arr = JSONArray()
+        remaining.forEach { arr.put(it) }
+        val remainingJson = arr.toString()
+        return """
+            (function(){
+              try {
+                document.querySelectorAll($escapedSel).forEach(function(e){
+                  e.style.removeProperty('display');
+                  e.style.removeProperty('visibility');
+                  e.style.removeProperty('height');
+                  e.style.removeProperty('max-height');
+                  e.style.removeProperty('overflow');
+                  e.style.removeProperty('pointer-events');
+                });
+                var list = $remainingJson;
+                window.__joolsBlockedSelectors = list;
+                var styleEl = document.getElementById('jools-user-blocked-style');
+                if (list.length === 0) {
+                  if (styleEl) styleEl.textContent = '';
+                } else {
+                  if (!styleEl) {
+                    styleEl = document.createElement('style');
+                    styleEl.id = 'jools-user-blocked-style';
+                    (document.head || document.documentElement).appendChild(styleEl);
+                  }
+                  var cssParts = [];
+                  for (var i = 0; i < list.length; i++) {
+                    cssParts.push(list[i] + ' { display:none!important;visibility:hidden!important;height:0!important;max-height:0!important;overflow:hidden!important;pointer-events:none!important; }');
+                  }
+                  styleEl.textContent = cssParts.join('\n');
+                }
+              } catch(e) {}
+            })();
+        """.trimIndent()
+    }
+
     fun removeBlockedSelector(host: String, selector: String) {
         val cleanHost = host.trim().lowercase()
         val map = getAllBlockedSelectors().toMutableMap()

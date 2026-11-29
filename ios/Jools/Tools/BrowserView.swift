@@ -523,6 +523,75 @@ enum JoolsAdBlockSelectorStore {
         }
     }
 
+    static func remove(host: String, selector: String) {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !h.isEmpty else { return }
+        var dict = all()
+        let updated = (dict[h] ?? []).filter { $0 != selector }
+        if updated.isEmpty {
+            dict.removeValue(forKey: h)
+        } else {
+            dict[h] = updated
+        }
+        UserDefaults.standard.set(dict, forKey: key)
+    }
+
+    static func clearAll() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    static func allRecords() -> [(host: String, selector: String)] {
+        let dict = all()
+        var list: [(host: String, selector: String)] = []
+        for h in dict.keys.sorted() {
+            for sel in (dict[h] ?? []) {
+                list.append((h, sel))
+            }
+        }
+        return list
+    }
+
+    static func restoreScript(for host: String, selector: String) -> String? {
+        guard let selData = try? JSONEncoder().encode(selector),
+              let selJson = String(data: selData, encoding: .utf8) else { return nil }
+        let remaining = selectors(for: host)
+        let remData = (try? JSONEncoder().encode(remaining)) ?? Data("[]".utf8)
+        let remJson = String(data: remData, encoding: .utf8) ?? "[]"
+        return #"""
+        (function(){
+          try {
+            document.querySelectorAll(__SEL_JSON__).forEach(function(e){
+              e.style.removeProperty('display');
+              e.style.removeProperty('visibility');
+              e.style.removeProperty('height');
+              e.style.removeProperty('max-height');
+              e.style.removeProperty('overflow');
+              e.style.removeProperty('pointer-events');
+            });
+            var list = __REM_JSON__;
+            window.__joolsBlockedSelectors = list;
+            var styleEl = document.getElementById('jools-user-blocked-style');
+            if (list.length === 0) {
+              if (styleEl) styleEl.textContent = '';
+            } else {
+              if (!styleEl) {
+                styleEl = document.createElement('style');
+                styleEl.id = 'jools-user-blocked-style';
+                (document.head || document.documentElement).appendChild(styleEl);
+              }
+              var cssParts = [];
+              for (var i = 0; i < list.length; i++) {
+                cssParts.push(list[i] + ' { display:none!important;visibility:hidden!important;height:0!important;max-height:0!important;overflow:hidden!important;pointer-events:none!important; }');
+              }
+              styleEl.textContent = cssParts.join('\n');
+            }
+          } catch(e) {}
+        })();
+        """#
+            .replacingOccurrences(of: "__SEL_JSON__", with: selJson)
+            .replacingOccurrences(of: "__REM_JSON__", with: remJson)
+    }
+
     static func applyScript(for host: String) -> String? {
         let sels = selectors(for: host)
         guard !sels.isEmpty else { return nil }
@@ -1018,6 +1087,10 @@ struct BrowserView: View {
         ? true
         : UserDefaults.standard.bool(forKey: "adblock_enabled")
     @State private var cleanModeEnabled: Bool = UserDefaults.standard.bool(forKey: "clean_mode_enabled")
+    @State private var showBlockedAdsSheet = false
+    @State private var blockedRecordsVersion = 0
+    @State private var undoBlockedBanner: (host: String, selector: String)? = nil
+    @State private var undoDismissTask: Task<Void, Never>? = nil
 
     @State private var activeVideoUrl: String?
     @State private var activeVideoTitle: String = ""
@@ -1064,6 +1137,44 @@ struct BrowserView: View {
                     // 地址输入实时联想浮层
                     if isEditingAddress && !urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         suggestionsOverlay
+                    }
+
+                    if let banner = undoBlockedBanner {
+                        HStack(spacing: 12) {
+                            Image(systemName: "hand.raised.slash.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text("已屏蔽该则广告")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Button("撤销") {
+                                undoDismissTask?.cancel()
+                                let bHost = banner.host
+                                let bSel = banner.selector
+                                undoBlockedBanner = nil
+                                if !bHost.isEmpty {
+                                    JoolsAdBlockSelectorStore.remove(host: bHost, selector: bSel)
+                                    blockedRecordsVersion += 1
+                                }
+                                if let restoreJs = JoolsAdBlockSelectorStore.restoreScript(for: bHost, selector: bSel) {
+                                    webViewMap[activeTabId]?.evaluateJavaScript(restoreJs, completionHandler: nil)
+                                }
+                                toastMsg = "已撤销屏蔽"
+                            }
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(.yellow)
+                            .lineLimit(1)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.84))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 12)
+                        .transition(.opacity)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1137,6 +1248,7 @@ struct BrowserView: View {
         }
         .sheet(isPresented: $showTabsSheet) { tabsGridSheet }
         .sheet(isPresented: $showMenuSheet) { menuSheet }
+        .sheet(isPresented: $showBlockedAdsSheet) { blockedAdsSheet }
         .sheet(isPresented: $showLibrarySheet) { librarySheet }
         .sheet(isPresented: $showDownloadsSheet) { downloadsSheet }
         .sheet(item: $pendingDownloadPrompt) { prompt in
@@ -1984,6 +2096,24 @@ struct BrowserView: View {
                         UserDefaults.standard.set(v, forKey: "adblock_enabled")
                     }
 
+                    Button {
+                        showMenuSheet = false
+                        blockedRecordsVersion += 1
+                        showBlockedAdsSheet = true
+                    } label: {
+                        HStack {
+                            Label("已屏蔽元素记录", systemImage: "eye.slash")
+                            Spacer()
+                            Text("\(JoolsAdBlockSelectorStore.allRecords().count)")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .foregroundColor(.primary)
+
                     Toggle(isOn: $proxyManager.enabled) {
                         VStack(alignment: .leading, spacing: 2) {
                             Label("应用内代理", systemImage: "network")
@@ -2234,6 +2364,7 @@ struct BrowserView: View {
     private func blockAdElement(_ target: BrowserLongPressTarget) {
         if !target.host.isEmpty {
             JoolsAdBlockSelectorStore.add(host: target.host, selector: target.adSelector)
+            blockedRecordsVersion += 1
             if let applyJs = JoolsAdBlockSelectorStore.applyScript(for: target.host) {
                 webViewMap[activeTabId]?.evaluateJavaScript(applyJs, completionHandler: nil)
             }
@@ -2242,7 +2373,89 @@ struct BrowserView: View {
             let hideJs = "(function(){try{document.querySelectorAll(\(escapedSel)).forEach(function(e){e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('height','0','important');e.style.setProperty('pointer-events','none','important');});}catch(err){}})();"
             webViewMap[activeTabId]?.evaluateJavaScript(hideJs, completionHandler: nil)
         }
-        toastMsg = "已屏蔽该则广告"
+        undoDismissTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            undoBlockedBanner = (target.host, target.adSelector)
+        }
+        undoDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            if !Task.isCancelled {
+                await MainActor.run {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        undoBlockedBanner = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private var blockedAdsSheet: some View {
+        let _ = blockedRecordsVersion
+        let records = JoolsAdBlockSelectorStore.allRecords()
+        return NavigationStack {
+            Group {
+                if records.isEmpty {
+                    ContentUnavailableView(
+                        "暂无屏蔽记录",
+                        systemImage: "eye.slash",
+                        description: Text("长按网页中的广告元素并选择“屏蔽该则广告”后，记录会保存在这里。")
+                    )
+                } else {
+                    List {
+                        ForEach(Array(records.enumerated()), id: \.offset) { _, rec in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(rec.host)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text(rec.selector)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(2)
+                                }
+                                Spacer(minLength: 6)
+                                Button("取消屏蔽") {
+                                    JoolsAdBlockSelectorStore.remove(host: rec.host, selector: rec.selector)
+                                    blockedRecordsVersion += 1
+                                    let curHost = webViewMap[activeTabId]?.url?.host?.lowercased() ?? ""
+                                    let recBare = rec.host.hasPrefix("www.") ? String(rec.host.dropFirst(4)) : rec.host
+                                    let curBare = curHost.hasPrefix("www.") ? String(curHost.dropFirst(4)) : curHost
+                                    if !curHost.isEmpty && curBare == recBare {
+                                        if let restoreJs = JoolsAdBlockSelectorStore.restoreScript(for: curHost, selector: rec.selector) {
+                                            webViewMap[activeTabId]?.evaluateJavaScript(restoreJs, completionHandler: nil)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .lineLimit(1)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("已屏蔽元素记录 (\(records.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showBlockedAdsSheet = false }
+                }
+                if !records.isEmpty {
+                    ToolbarItem(placement: .destructiveAction) {
+                        Button("清空", role: .destructive) {
+                            JoolsAdBlockSelectorStore.clearAll()
+                            blockedRecordsVersion += 1
+                            webViewMap[activeTabId]?.evaluateJavaScript(
+                                "document.getElementById('jools-user-blocked-style')?.remove();window.__joolsBlockedSelectors=[];",
+                                completionHandler: nil
+                            )
+                            webViewMap[activeTabId]?.reload()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func saveWebImageToPhotos(_ urlStr: String) {
