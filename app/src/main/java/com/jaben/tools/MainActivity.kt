@@ -463,7 +463,7 @@ fun PocketToolboxApp(
                         onTestProxyNode = { proxyManager.testNode(it) },
                         onTestAllProxies = { proxyManager.testAllNodes() },
                         downloadItems = downloadItems,
-                        onStartDownload = { url, ua, cd, mime, len -> downloadManager.startDownload(url, ua, cd, mime, len) },
+                        onStartDownload = { url, ua, cd, mime, len, name, dirPath, treeUri -> downloadManager.startDownload(url, ua, cd, mime, len, name, dirPath, treeUri) },
                         onCancelDownload = { downloadManager.cancelDownload(it) },
                         onRemoveDownload = { downloadManager.removeRecord(it) },
                         onClearFinishedDownloads = { downloadManager.clearFinished() },

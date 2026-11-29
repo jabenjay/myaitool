@@ -221,7 +221,7 @@ fun BrowserScreen(
     onTestProxyNode: (String) -> Unit,
     onTestAllProxies: () -> Unit,
     downloadItems: List<DownloadTaskItem>,
-    onStartDownload: (url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long) -> Unit,
+    onStartDownload: (url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long, customFileName: String?, customDirPath: String?, customTreeUri: Uri?) -> Unit,
     onCancelDownload: (String) -> Unit,
     onRemoveDownload: (String) -> Unit,
     onClearFinishedDownloads: () -> Unit,
@@ -279,7 +279,7 @@ fun BrowserScreen(
     var showBookmarks by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     var pageTitle by remember { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(true) }
+    var isLoading by remember { mutableStateOf(startUrl != BLANK_TAB_URL) }
     var showLoadingOverlay by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { kotlinx.coroutines.delay(6000); showLoadingOverlay = false }
     LaunchedEffect(proxyState.enabled, proxyState.selectedId) {
@@ -331,6 +331,63 @@ fun BrowserScreen(
     var detectedVideoCenterYRatio by remember { mutableStateOf(0.36f) }
     var webViewBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     var longPressTarget by remember { mutableStateOf<BrowserLongPressTarget?>(null) }
+    var pendingDownloadReq by remember { mutableStateOf<PendingDownloadRequest?>(null) }
+    var pendingDownloadName by remember { mutableStateOf("") }
+    var pendingDownloadDir by remember { mutableStateOf("") }
+    var pendingDownloadTreeUri by remember { mutableStateOf<Uri?>(null) }
+    val downloadFolderPicker = rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val rawSeg = treeUri.lastPathSegment.orEmpty()
+            val friendly = rawSeg
+                .removePrefix("primary:")
+                .replace(":", "/")
+                .ifBlank { "自定义目录" }
+            pendingDownloadTreeUri = treeUri
+            pendingDownloadDir = friendly
+        }
+    }
+
+    fun requestDownloadConfirmation(
+        url: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?,
+        contentLength: Long
+    ) {
+        val cleanMime = mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: "application/octet-stream"
+        val guessed = android.webkit.URLUtil.guessFileName(url, contentDisposition, cleanMime)
+            .ifBlank { "download_${System.currentTimeMillis()}" }
+        val ext = guessed.substringAfterLast('.', "").lowercase()
+        val mimeLower = cleanMime.lowercase()
+        val sub = when {
+            mimeLower.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "ico", "tif", "tiff", "svg") ->
+                OutputStorageHelper.SUB_PICTURES
+            mimeLower.startsWith("video/") || ext in setOf("mp4", "mov", "mkv", "webm", "avi", "3gp", "m4v", "ts", "flv") ->
+                OutputStorageHelper.SUB_VIDEOS
+            mimeLower.startsWith("audio/") || ext in setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "amr", "aiff") ->
+                OutputStorageHelper.SUB_SOUNDS
+            else -> OutputStorageHelper.SUB_FILES
+        }
+        pendingDownloadName = guessed
+        pendingDownloadDir = OutputStorageHelper.getDisplayPath(context, sub)
+        pendingDownloadTreeUri = null
+        pendingDownloadReq = PendingDownloadRequest(
+            url = url,
+            userAgent = userAgent,
+            contentDisposition = contentDisposition,
+            mimeType = cleanMime,
+            contentLength = contentLength
+        )
+    }
     val clipboardManager = LocalClipboardManager.current
     var activeBuiltInVideoUrl by remember { mutableStateOf<String?>(null) }
     var activeBuiltInVideoPageUrl by remember { mutableStateOf("") }
@@ -438,8 +495,11 @@ fun BrowserScreen(
     fun closeTab(tabId: String) {
         val removedWv = tabWebViews.remove(tabId)
         runCatching {
-            (removedWv?.parent as? android.view.ViewGroup)?.removeView(removedWv)
+            removedWv?.tag = "destroyed"
             removedWv?.stopLoading()
+            removedWv?.onPause()
+            (removedWv?.parent as? android.view.ViewGroup)?.removeView(removedWv)
+            removedWv?.removeAllViews()
             removedWv?.destroy()
         }
         if (tabs.size <= 1) {
@@ -468,8 +528,14 @@ fun BrowserScreen(
             }
             runCatching {
                 tabWebViews.values.forEach { wv ->
-                    wv.stopLoading()
-                    wv.destroy()
+                    runCatching {
+                        wv.tag = "destroyed"
+                        wv.stopLoading()
+                        wv.onPause()
+                        (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+                        wv.removeAllViews()
+                        wv.destroy()
+                    }
                 }
                 tabWebViews.clear()
                 webViewRef = null
@@ -640,15 +706,25 @@ fun BrowserScreen(
                         )
                     }
 
+                    val isCurrentBlank = tabs.firstOrNull { it.id == activeTabId }?.url == BLANK_TAB_URL
                     IconButton(
-                        onClick = { runCatching { webViewRef?.reload() } },
+                        onClick = {
+                            if (isLoading && !isCurrentBlank) {
+                                runCatching { webViewRef?.stopLoading() }
+                                isLoading = false
+                                showLoadingOverlay = false
+                                progress = 100
+                            } else if (!isCurrentBlank) {
+                                runCatching { webViewRef?.reload() }
+                            }
+                        },
                         modifier = Modifier
                             .size(36.dp)
                             .liquidPress()
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "刷新",
+                            imageVector = if (isLoading && !isCurrentBlank) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                            contentDescription = if (isLoading && !isCurrentBlank) "停止加载" else "刷新",
                             tint = barFg,
                             modifier = Modifier.size(20.dp)
                         )
@@ -798,8 +874,10 @@ fun BrowserScreen(
                         }, "JoolsVideoBridge")
                         clipToOutline = true
                         setBackgroundColor(barBg.toArgb())
-                        var lastTouchX = 0f
-                        var lastTouchY = 0f
+                        isLongClickable = true
+                        isHapticFeedbackEnabled = true
+                        var lastTouchX = -1f
+                        var lastTouchY = -1f
                         setOnTouchListener { _, event ->
                             if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
                                 lastTouchX = event.x
@@ -808,20 +886,94 @@ fun BrowserScreen(
                             false
                         }
                         setOnLongClickListener { _ ->
-                            val xr = (lastTouchX / currentWebView.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            val yr = (lastTouchY / currentWebView.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            currentWebView.evaluateJavascript(buildInspectElementJs(xr, yr)) { rawJson ->
-                                val parsed = parseLongPressTargetJson(rawJson, currentWebView.url)
-                                if (parsed != null) {
-                                    longPressTarget = parsed
+                            if (currentWebView.tag == "destroyed" || !currentWebView.isAttachedToWindow) {
+                                return@setOnLongClickListener false
+                            }
+                            runCatching {
+                                currentWebView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                            }
+                            val hit = runCatching { currentWebView.hitTestResult }.getOrNull()
+                            val hitExtra = hit?.extra?.trim().orEmpty()
+                            val hitType = hit?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+                            val hitLinkUrl = when (hitType) {
+                                WebView.HitTestResult.SRC_ANCHOR_TYPE -> hitExtra
+                                WebView.HitTestResult.EMAIL_TYPE -> if (hitExtra.startsWith("mailto:", true)) hitExtra else "mailto:$hitExtra"
+                                WebView.HitTestResult.PHONE_TYPE -> if (hitExtra.startsWith("tel:", true)) hitExtra else "tel:$hitExtra"
+                                WebView.HitTestResult.GEO_TYPE -> hitExtra
+                                else -> ""
+                            }
+                            val hitImageUrl = when (hitType) {
+                                WebView.HitTestResult.IMAGE_TYPE,
+                                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> hitExtra
+                                else -> ""
+                            }
+                            val pageUrlSnapshot = runCatching { currentWebView.url }.getOrNull()
+                            val pageHost = runCatching { Uri.parse(pageUrlSnapshot.orEmpty()).host.orEmpty() }.getOrDefault("")
+                            val xr = if (lastTouchX >= 0f) (lastTouchX / currentWebView.width.coerceAtLeast(1)).coerceIn(0f, 1f) else 0.5f
+                            val yr = if (lastTouchY >= 0f) (lastTouchY / currentWebView.height.coerceAtLeast(1)).coerceIn(0f, 1f) else 0.5f
+                            val handled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+                            fun buildFallbackTarget(): BrowserLongPressTarget? {
+                                if (hitLinkUrl.isBlank() && hitImageUrl.isBlank()) return null
+                                val fallbackSelector = when {
+                                    hitImageUrl.isNotBlank() && hitImageUrl.length < 180 && !hitImageUrl.startsWith("data:") ->
+                                        "img[src*=\"${hitImageUrl.substringAfterLast('/').substringBefore('?').take(60)}\"]"
+                                    hitLinkUrl.isNotBlank() && hitLinkUrl.length < 180 ->
+                                        "a[href*=\"${hitLinkUrl.substringAfter("://").take(60)}\"]"
+                                    else -> ""
+                                }
+                                return BrowserLongPressTarget(
+                                    linkUrl = hitLinkUrl,
+                                    imageUrl = hitImageUrl,
+                                    text = "",
+                                    adSelector = fallbackSelector,
+                                    host = pageHost,
+                                    tagName = if (hitImageUrl.isNotBlank()) "IMG" else "A"
+                                )
+                            }
+
+                            currentWebView.postDelayed({
+                                if (currentWebView.tag != "destroyed" && handled.compareAndSet(false, true)) {
+                                    buildFallbackTarget()?.let { longPressTarget = it }
+                                }
+                            }, 450)
+
+                            currentWebView.post {
+                                if (currentWebView.tag == "destroyed") return@post
+                                runCatching {
+                                    currentWebView.evaluateJavascript(buildInspectElementJs(xr, yr)) { rawJson ->
+                                        if (currentWebView.tag == "destroyed") return@evaluateJavascript
+                                        if (!handled.compareAndSet(false, true)) return@evaluateJavascript
+                                        val parsed = parseLongPressTargetJson(rawJson, pageUrlSnapshot)
+                                        val merged = when {
+                                            parsed != null -> parsed.copy(
+                                                linkUrl = parsed.linkUrl.ifBlank { hitLinkUrl },
+                                                imageUrl = parsed.imageUrl.ifBlank { hitImageUrl },
+                                                host = parsed.host.ifBlank { pageHost }
+                                            )
+                                            else -> buildFallbackTarget()
+                                        }
+                                        if (merged != null) {
+                                            longPressTarget = merged
+                                        }
+                                    }
+                                }.onFailure {
+                                    if (handled.compareAndSet(false, true)) {
+                                        buildFallbackTarget()?.let { longPressTarget = it }
+                                    }
                                 }
                             }
                             true
                         }
                         setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
                             if (!url.isNullOrBlank()) {
-                                onStartDownload(GitHubMirrorHelper.accelerateUrl(context, url), userAgent, contentDisposition, mimetype, contentLength)
-                                Toast.makeText(context, "开始下载", Toast.LENGTH_SHORT).show()
+                                requestDownloadConfirmation(
+                                    url = GitHubMirrorHelper.accelerateUrl(context, url),
+                                    userAgent = userAgent,
+                                    contentDisposition = contentDisposition,
+                                    mimeType = mimetype,
+                                    contentLength = contentLength
+                                )
                             }
                         }
 
@@ -950,6 +1102,8 @@ fun BrowserScreen(
                                 error: WebResourceError?
                             ) {
                                 if (request?.isForMainFrame == true) {
+                                    isLoading = false
+                                    showLoadingOverlay = false
                                     AppLogManager.log("BROWSER", "加载失败: ${error?.description} (${error?.errorCode})")
                                 }
                             }
@@ -959,6 +1113,19 @@ fun BrowserScreen(
                                 detail: RenderProcessGoneDetail?
                             ): Boolean {
                                 AppLogManager.log("BROWSER", "WebView渲染进程异常退出，已拦截防闪退")
+                                view?.post {
+                                    runCatching {
+                                        view.tag = "destroyed"
+                                        tabWebViews.entries.removeAll { it.value === view }
+                                        (view.parent as? android.view.ViewGroup)?.removeView(view)
+                                        view.removeAllViews()
+                                        view.destroy()
+                                        if (webViewRef === view) {
+                                            webViewRef = null
+                                        }
+                                    }
+                                    Toast.makeText(context, "网页渲染进程已重置，请刷新页面", Toast.LENGTH_SHORT).show()
+                                }
                                 return true
                             }
                         }
@@ -1067,11 +1234,23 @@ fun BrowserScreen(
                             )
                         }
                     }
+                    if (targetWv.parent !== container) {
+                        (targetWv.parent as? android.view.ViewGroup)?.removeView(targetWv)
+                        container.addView(
+                            targetWv,
+                            android.widget.FrameLayout.LayoutParams(
+                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
                     for (i in 0 until container.childCount) {
                         val child = container.getChildAt(i)
                         child.visibility = if (child === targetWv) android.view.View.VISIBLE else android.view.View.GONE
                     }
-                    webViewRef = targetWv
+                    if (webViewRef !== targetWv) {
+                        container.post { webViewRef = targetWv }
+                    }
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -2600,14 +2779,96 @@ fun BrowserScreen(
             initialCenterYRatio = detectedVideoCenterYRatio,
             webViewBounds = webViewBoundsInRoot,
             onDownloadVideo = { downloadUrl ->
-                onStartDownload(downloadUrl, webViewUserAgent, null, "video/mp4", -1L)
-                Toast.makeText(context, "开始下载", Toast.LENGTH_SHORT).show()
+                requestDownloadConfirmation(
+                    url = downloadUrl,
+                    userAgent = webViewUserAgent,
+                    contentDisposition = null,
+                    mimeType = "video/mp4",
+                    contentLength = -1L
+                )
             },
             onClose = {
                 activeBuiltInVideoUrl = null
                 userDismissedFloatingForPage = true
                 runCatching {
                     webViewRef?.evaluateJavascript("window.__joolsLockPause = false; window.__joolsAutoHijack = false;", null)
+                }
+            }
+        )
+    }
+
+    pendingDownloadReq?.let { req ->
+        AlertDialog(
+            onDismissRequest = { pendingDownloadReq = null },
+            title = {
+                Text(
+                    text = "确认下载",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = pendingDownloadName,
+                        onValueChange = { pendingDownloadName = it },
+                        label = { Text("文件名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = pendingDownloadDir,
+                            onValueChange = {
+                                pendingDownloadDir = it
+                                pendingDownloadTreeUri = null
+                            },
+                            label = { Text("保存目录") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalIconButton(
+                            onClick = { downloadFolderPicker.launch(null) },
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = "选择目录"
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val finalName = pendingDownloadName.trim().ifBlank { "download_${System.currentTimeMillis()}" }
+                        val finalDir = pendingDownloadDir.trim()
+                        val treeUri = pendingDownloadTreeUri
+                        pendingDownloadReq = null
+                        onStartDownload(
+                            req.url,
+                            req.userAgent,
+                            req.contentDisposition,
+                            req.mimeType,
+                            req.contentLength,
+                            finalName,
+                            finalDir,
+                            treeUri
+                        )
+                        Toast.makeText(context, "开始下载", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("开始下载", maxLines = 1)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDownloadReq = null }) {
+                    Text("取消", maxLines = 1)
                 }
             }
         )
@@ -2624,7 +2885,10 @@ fun BrowserScreen(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
                     val previewUrl = target.linkUrl.ifBlank { target.imageUrl }
                     if (previewUrl.isNotBlank()) {
                         Text(
@@ -3247,6 +3511,14 @@ private const val VIDEO_DETECTOR_JS = """
 })();
 """
 
+private data class PendingDownloadRequest(
+    val url: String,
+    val userAgent: String?,
+    val contentDisposition: String?,
+    val mimeType: String?,
+    val contentLength: Long
+)
+
 private data class BrowserLongPressTarget(
     val linkUrl: String,
     val imageUrl: String,
@@ -3266,7 +3538,9 @@ private fun buildInspectElementJs(xRatio: Float, yRatio: Float): String {
             if (!el) return '';
             var linkUrl = '';
             var imageUrl = '';
-            var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+            var childCount = el.children ? el.children.length : 0;
+            var rawText = childCount <= 12 ? (el.innerText || el.textContent || '') : (el.getAttribute && (el.getAttribute('alt') || el.getAttribute('title') || el.getAttribute('aria-label')) || '');
+            var text = String(rawText).replace(/\s+/g, ' ').trim().slice(0, 120);
 
             var cur = el;
             for (var i = 0; i < 6 && cur; i++) {

@@ -75,6 +75,83 @@ object OutputStorageHelper {
         return saveToDefaultDownloadJools(context, subFolder, fileName, mimeType, inputStream)
     }
 
+    fun saveFileToCustomTarget(
+        context: Context,
+        subFolder: String,
+        fileName: String,
+        mimeType: String,
+        sourceFile: File,
+        customDirPath: String? = null,
+        customTreeUri: Uri? = null
+    ): Uri? {
+        if (customTreeUri != null) {
+            val savedTree = runCatching {
+                val rootDoc = DocumentFile.fromTreeUri(context, customTreeUri) ?: return@runCatching null
+                if (!rootDoc.canWrite()) return@runCatching null
+                rootDoc.findFile(fileName)?.delete()
+                val targetDoc = rootDoc.createFile("application/octet-stream", fileName)
+                    ?: rootDoc.createFile(mimeType, fileName)
+                    ?: return@runCatching null
+                FileInputStream(sourceFile).use { fis ->
+                    context.contentResolver.openOutputStream(targetDoc.uri)?.use { out ->
+                        fis.copyTo(out)
+                    } ?: return@runCatching null
+                }
+                targetDoc.uri
+            }.onFailure {
+                AppLogManager.log("STORAGE", "所选目录写入失败: ${it.message}")
+            }.getOrNull()
+            if (savedTree != null) return savedTree
+        }
+
+        val cleanDir = customDirPath?.trim()?.trim('/')?.replace("\\", "/").orEmpty()
+        val defaultDir = getDisplayPath(context, subFolder).trim().trim('/')
+        if (cleanDir.isNotEmpty() && !cleanDir.equals(defaultDir, ignoreCase = true)) {
+            val savedCustomRel = runCatching {
+                val relPath = when {
+                    cleanDir.startsWith("Download/", ignoreCase = true) ||
+                        cleanDir.equals("Download", ignoreCase = true) -> cleanDir
+                    cleanDir.startsWith("Downloads/", ignoreCase = true) ->
+                        "Download/" + cleanDir.substringAfter('/')
+                    else -> "${Environment.DIRECTORY_DOWNLOADS}/$cleanDir"
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val resolver = context.contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
+                    FileInputStream(sourceFile).use { fis ->
+                        resolver.openOutputStream(uri)?.use { out ->
+                            fis.copyTo(out)
+                        } ?: return@runCatching null
+                    }
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    uri
+                } else {
+                    @Suppress("DEPRECATION")
+                    val extRoot = Environment.getExternalStorageDirectory()
+                    val targetDir = File(extRoot, relPath).apply { mkdirs() }
+                    val outFile = File(targetDir, fileName)
+                    FileInputStream(sourceFile).use { fis ->
+                        FileOutputStream(outFile).use { out -> fis.copyTo(out) }
+                    }
+                    Uri.fromFile(outFile)
+                }
+            }.onFailure {
+                AppLogManager.log("STORAGE", "手动目录写入失败，回退默认目录: ${it.message}")
+            }.getOrNull()
+            if (savedCustomRel != null) return savedCustomRel
+        }
+
+        return saveFile(context, subFolder, fileName, mimeType, sourceFile)
+    }
+
     private fun saveToDefaultDownloadJools(
         context: Context,
         subFolder: String,

@@ -16,6 +16,7 @@ struct BrowserDownloadItem: Identifiable, Codable, Equatable {
     var downloadedBytes: Int64
     var totalBytes: Int64
     var localFileName: String?
+    var customSavedPath: String?
     var createdAt: TimeInterval
     var errorMessage: String?
     var importedToUnsignedIpa: Bool = false
@@ -68,13 +69,26 @@ final class BrowserDownloadManager: ObservableObject {
         }
     }
 
+    var defaultDownloadsDisplayPath: String {
+        "Jools/Downloads"
+    }
+
     func localFileURL(for item: BrowserDownloadItem) -> URL? {
+        if let customPath = item.customSavedPath, fm.fileExists(atPath: customPath) {
+            return URL(fileURLWithPath: customPath)
+        }
         guard let name = item.localFileName else { return nil }
         let u = downloadsDir.appendingPathComponent(name)
         return fm.fileExists(atPath: u.path) ? u : nil
     }
 
-    func startDownload(urlStr: String, suggestedName: String? = nil, mimeType: String = "") {
+    func startDownload(
+        urlStr: String,
+        suggestedName: String? = nil,
+        mimeType: String = "",
+        customDirURL: URL? = nil,
+        customSubPath: String? = nil
+    ) {
         ensureDir()
         guard let url = URL(string: urlStr) else { return }
 
@@ -136,8 +150,35 @@ final class BrowserDownloadManager: ObservableObject {
                         resolvedName = respName.replacingOccurrences(of: "/", with: "_")
                     }
 
-                    let storedName = "\(Int(Date().timeIntervalSince1970))_\(resolvedName)"
-                    let destURL = downloadsDir.appendingPathComponent(storedName)
+                    var targetDir = downloadsDir
+                    var usingSecurityScope = false
+                    if let customURL = customDirURL {
+                        usingSecurityScope = customURL.startAccessingSecurityScopedResource()
+                        targetDir = customURL
+                    } else if let rawSub = customSubPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !rawSub.isEmpty,
+                              rawSub != defaultDownloadsDisplayPath {
+                        let cleaned = rawSub
+                            .replacingOccurrences(of: "\\", with: "/")
+                            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            .replacingOccurrences(of: "Jools/", with: "")
+                        if !cleaned.isEmpty && cleaned != "Downloads" {
+                            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+                            let subDir = docs.appendingPathComponent(cleaned, isDirectory: true)
+                            try? fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+                            targetDir = subDir
+                        }
+                    }
+                    defer {
+                        if usingSecurityScope, let customURL = customDirURL {
+                            customURL.stopAccessingSecurityScopedResource()
+                        }
+                    }
+
+                    let storedName = (customDirURL != nil || targetDir != downloadsDir)
+                        ? resolvedName
+                        : "\(Int(Date().timeIntervalSince1970))_\(resolvedName)"
+                    let destURL = targetDir.appendingPathComponent(storedName)
                     destURLToClean = destURL
                     if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
                     fm.createFile(atPath: destURL.path, contents: nil)
@@ -192,6 +233,7 @@ final class BrowserDownloadManager: ObservableObject {
                         items[idx].downloadedBytes = received
                         items[idx].totalBytes = max(expected, received)
                         items[idx].localFileName = storedName
+                        items[idx].customSavedPath = destURL.path
                         items[idx].importedToUnsignedIpa = importedIpa
                         saveMeta()
                     }

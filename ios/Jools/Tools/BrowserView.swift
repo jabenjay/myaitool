@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 private let blankTabURL = "about:blank"
@@ -1014,8 +1015,8 @@ struct BrowserView: View {
                     webViewFrame: webViewFrame,
                     onClose: { activeVideoUrl = nil },
                     onDownload: { dl in
-                        downloadManager.startDownload(urlStr: dl)
-                        toastMsg = "已开始下载，可在下载管理查看进度"
+                        let guessed = URL(string: dl)?.lastPathComponent.nilIfEmpty ?? "video_\(Int(Date().timeIntervalSince1970)).mp4"
+                        pendingDownloadPrompt = PendingBrowserDownload(urlStr: dl, fileName: guessed, mimeType: "video/mp4")
                     }
                 )
             }
@@ -1072,27 +1073,36 @@ struct BrowserView: View {
         .sheet(isPresented: $showMenuSheet) { menuSheet }
         .sheet(isPresented: $showLibrarySheet) { librarySheet }
         .sheet(isPresented: $showDownloadsSheet) { downloadsSheet }
-        .alert(item: $pendingDownloadPrompt) { prompt in
-            Alert(
-                title: Text("下载文件"),
-                message: Text("检测到安装包/文件：\(prompt.fileName)\n点击立即下载，.ipa 完成后将自动加入「IPA 管理 → 未签名」列表。"),
-                primaryButton: .default(Text("立即下载")) {
-                    downloadManager.startDownload(urlStr: prompt.urlStr, suggestedName: prompt.fileName, mimeType: prompt.mimeType)
+        .sheet(item: $pendingDownloadPrompt) { prompt in
+            BrowserDownloadConfirmSheet(
+                prompt: prompt,
+                defaultDirPath: downloadManager.defaultDownloadsDisplayPath,
+                onConfirm: { finalName, customDirURL, customSubPath in
+                    downloadManager.startDownload(
+                        urlStr: prompt.urlStr,
+                        suggestedName: finalName,
+                        mimeType: prompt.mimeType,
+                        customDirURL: customDirURL,
+                        customSubPath: customSubPath
+                    )
+                    pendingDownloadPrompt = nil
                     showDownloadsSheet = true
-                    toastMsg = "已开始下载，完成后将自动加入「IPA 管理 → 未签名」"
+                    toastMsg = "已开始下载"
                 },
-                secondaryButton: .cancel(Text("取消"))
+                onCancel: {
+                    pendingDownloadPrompt = nil
+                }
             )
         }
         .alert("新建下载", isPresented: $showNewDownloadAlert) {
             TextField("输入文件或 IPA 下载链接", text: $newDownloadUrlInput)
                 .autocapitalization(.none)
                 .disableAutocorrection(true)
-            Button("开始下载") {
+            Button("下一步") {
                 let raw = newDownloadUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !raw.isEmpty {
-                    downloadManager.startDownload(urlStr: raw)
-                    showDownloadsSheet = true
+                    let guessed = URL(string: raw)?.lastPathComponent.nilIfEmpty ?? "download_\(Int(Date().timeIntervalSince1970))"
+                    pendingDownloadPrompt = PendingBrowserDownload(urlStr: raw, fileName: guessed, mimeType: "")
                 }
             }
             Button("取消", role: .cancel) {}
@@ -1402,12 +1412,20 @@ struct BrowserView: View {
                     if !isBlank {
                         Button {
                             if let wv = webViewMap[activeTabId] {
-                                if isLoading { wv.stopLoading() } else { wv.reload() }
+                                if isLoading {
+                                    wv.stopLoading()
+                                    isLoading = false
+                                    estimatedProgress = 1.0
+                                } else {
+                                    wv.reload()
+                                }
                             }
                         } label: {
                             Image(systemName: isLoading ? "xmark" : "arrow.clockwise")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundColor(.primary)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
                         }
                     }
                 }
@@ -2410,4 +2428,109 @@ private struct BrowserShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+
+private struct BrowserDownloadConfirmSheet: View {
+    let prompt: PendingBrowserDownload
+    let defaultDirPath: String
+    let onConfirm: (String, URL?, String) -> Void
+    let onCancel: () -> Void
+
+    @State private var fileName: String = ""
+    @State private var dirPath: String = ""
+    @State private var pickedDirURL: URL? = nil
+    @State private var showFolderPicker = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("文件名称") {
+                    TextField("输入保存的文件名", text: $fileName)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                }
+
+                Section("保存目录") {
+                    HStack(spacing: 8) {
+                        TextField("输入或选择保存目录", text: $dirPath)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .onChange(of: dirPath) { _, newVal in
+                                if let picked = pickedDirURL, newVal != picked.lastPathComponent {
+                                    pickedDirURL = nil
+                                }
+                            }
+                        Button {
+                            showFolderPicker = true
+                        } label: {
+                            Label("选择", systemImage: "folder")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+            .navigationTitle("确认下载")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { onCancel() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("开始下载") {
+                        let finalName = fileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? prompt.fileName
+                            : fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        onConfirm(finalName, pickedDirURL, dirPath.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                }
+            }
+            .onAppear {
+                fileName = prompt.fileName
+                dirPath = defaultDirPath
+            }
+            .sheet(isPresented: $showFolderPicker) {
+                BrowserFolderPickerView { url in
+                    pickedDirURL = url
+                    dirPath = url.lastPathComponent
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+private struct BrowserFolderPickerView: UIViewControllerRepresentable {
+    let onPick: (URL) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let parent: BrowserFolderPickerView
+        init(_ parent: BrowserFolderPickerView) { self.parent = parent }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let first = urls.first {
+                parent.onPick(first)
+            }
+            parent.dismiss()
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.dismiss()
+        }
+    }
 }

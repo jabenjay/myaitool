@@ -121,17 +121,34 @@ class BrowserDownloadManager(
         }
     }
 
+    fun guessDownloadMeta(
+        url: String,
+        contentDisposition: String?,
+        mimeType: String?
+    ): Pair<String, String> {
+        val cleanMime = mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: "application/octet-stream"
+        val guessedName = URLUtil.guessFileName(url, contentDisposition, cleanMime)
+            .ifBlank { "download_${System.currentTimeMillis()}" }
+        val subFolder = detectSubFolder(guessedName, cleanMime)
+        return guessedName to subFolder
+    }
+
     fun startDownload(
         url: String,
         userAgent: String?,
         contentDisposition: String?,
         mimeType: String?,
-        contentLength: Long
+        contentLength: Long,
+        customFileName: String? = null,
+        customDirPath: String? = null,
+        customTreeUri: android.net.Uri? = null
     ): DownloadTaskItem {
         val cleanMime = mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
             ?: "application/octet-stream"
-        val guessedName = URLUtil.guessFileName(url, contentDisposition, cleanMime)
+        val rawGuessed = URLUtil.guessFileName(url, contentDisposition, cleanMime)
             .ifBlank { "download_${System.currentTimeMillis()}" }
+        val guessedName = customFileName?.trim()?.replace("/", "_")?.takeIf { it.isNotEmpty() } ?: rawGuessed
         val subFolder = detectSubFolder(guessedName, cleanMime)
 
         val item = DownloadTaskItem(
@@ -211,12 +228,14 @@ class BrowserDownloadManager(
 
                 if (!isActive) throw CancellationException("Cancelled")
 
-                val savedUri = OutputStorageHelper.saveFile(
+                val savedUri = OutputStorageHelper.saveFileToCustomTarget(
                     context = context,
                     subFolder = resolvedSub,
                     fileName = guessedName,
                     mimeType = resolvedMime,
-                    sourceFile = tempFile
+                    sourceFile = tempFile,
+                    customDirPath = customDirPath,
+                    customTreeUri = customTreeUri
                 ) ?: throw IllegalStateException("写入存储目录失败")
 
                 updateItem(item.id) {
