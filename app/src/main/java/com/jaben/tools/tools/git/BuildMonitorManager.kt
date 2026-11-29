@@ -172,6 +172,7 @@ object BuildMonitorManager {
 
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_jools)
+            .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(pendingIntent)
