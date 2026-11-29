@@ -108,6 +108,7 @@ fun DownloaderScreen(
     var linkInput by remember { mutableStateOf("") }
     var customFileName by remember { mutableStateOf("") }
     var threadCount by remember { mutableIntStateOf(8) }
+    var showThreadMenu by remember { mutableStateOf(false) }
     var customDirLabel by remember { mutableStateOf(OutputStorageHelper.getDisplayPath(context, OutputStorageHelper.SUB_FILES)) }
     var customTreeUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -366,13 +367,40 @@ fun DownloaderScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("线程:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            listOf(1, 4, 8, 16).forEach { n ->
+                            Text("线程:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            Box {
                                 FilterChip(
-                                    selected = threadCount == n,
-                                    onClick = { threadCount = n },
-                                    label = { Text("${n}线程", fontSize = 11.5.sp, maxLines = 1) }
+                                    selected = true,
+                                    onClick = { showThreadMenu = true },
+                                    label = { Text("${threadCount}线程", fontSize = 12.sp, maxLines = 1) },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDropDown,
+                                            contentDescription = "选择线程数",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 )
+                                DropdownMenu(
+                                    expanded = showThreadMenu,
+                                    onDismissRequest = { showThreadMenu = false }
+                                ) {
+                                    listOf(1, 4, 8, 16, 32, 64).forEach { n ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (n == 32) "32线程（推荐高速）" else if (n == 64) "64线程（极限并发）" else "${n}线程",
+                                                    fontSize = 13.sp,
+                                                    maxLines = 1
+                                                )
+                                            },
+                                            onClick = {
+                                                threadCount = n
+                                                showThreadMenu = false
+                                            }
+                                        )
+                                    }
+                                }
                             }
                             Spacer(modifier = Modifier.weight(1f))
                             Button(

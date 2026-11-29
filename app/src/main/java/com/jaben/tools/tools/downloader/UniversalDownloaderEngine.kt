@@ -142,7 +142,7 @@ class UniversalDownloaderEngine(
                     linkType = obj.optString("linkType", "HTTP"),
                     subFolder = obj.optString("subFolder", OutputStorageHelper.SUB_FILES),
                     mimeType = obj.optString("mimeType", "application/octet-stream"),
-                    threads = obj.optInt("threads", 8).coerceIn(1, 16),
+                    threads = obj.optInt("threads", 8).coerceIn(1, 64),
                     totalBytes = obj.optLong("totalBytes", -1L),
                     downloadedBytes = obj.optLong("downloadedBytes", 0L),
                     speedBytesPerSec = 0L,
@@ -264,7 +264,7 @@ class UniversalDownloaderEngine(
             url = link,
             linkType = if (isM3u8) "M3U8" else "HTTP",
             subFolder = sub,
-            threads = threads.coerceIn(1, 16),
+            threads = threads.coerceIn(1, 64),
             status = MultiDownloadStatus.DOWNLOADING,
             customDirPath = customDirPath,
             customTreeUriStr = customTreeUri?.toString()
@@ -422,7 +422,7 @@ class UniversalDownloaderEngine(
         mergedFile: File,
         isActiveCheck: () -> Boolean
     ) = coroutineScope {
-        val chunkCount = threads.coerceIn(2, 16)
+        val chunkCount = threads.coerceIn(2, 64)
         val chunkSize = totalBytes / chunkCount
         val totalDownloaded = AtomicLong(0L)
 

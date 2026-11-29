@@ -157,20 +157,27 @@ struct DownloaderView: View {
                     Text("线程:")
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
-                    ForEach([1, 4, 8, 16], id: \.self) { n in
-                        Button {
-                            threadCount = n
-                        } label: {
-                            Text("\(n)线程")
-                                .font(.system(size: 11.5, weight: threadCount == n ? .bold : .regular))
-                                .lineLimit(1)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(threadCount == n ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.12))
-                                .foregroundColor(threadCount == n ? .accentColor : .primary)
-                                .cornerRadius(7)
+                    Menu {
+                        ForEach([1, 4, 8, 16, 32, 64], id: \.self) { n in
+                            Button {
+                                threadCount = n
+                            } label: {
+                                Text(n == 32 ? "32线程（推荐高速）" : (n == 64 ? "64线程（极限并发）" : "\(n)线程"))
+                            }
                         }
-                        .buttonStyle(.plain)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(threadCount)线程")
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor.opacity(0.18))
+                        .foregroundColor(.accentColor)
+                        .cornerRadius(8)
                     }
                     Spacer()
                     Button {

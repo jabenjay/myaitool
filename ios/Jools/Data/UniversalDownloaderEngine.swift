@@ -207,7 +207,7 @@ final class UniversalDownloaderEngine: ObservableObject {
             fileName: finalName,
             url: link,
             linkType: isM3u8 ? "M3U8" : "HTTP",
-            threads: max(1, min(16, threads)),
+            threads: max(1, min(64, threads)),
             status: .downloading
         )
         tasks.insert(task, at: 0)
@@ -355,7 +355,7 @@ final class UniversalDownloaderEngine: ObservableObject {
         workDir: URL,
         mergedURL: URL
     ) async throws {
-        let count = max(2, min(16, threads))
+        let count = max(2, min(64, threads))
         let chunkSize = totalBytes / Int64(count)
         let counter = ChunkByteCounter()
 
