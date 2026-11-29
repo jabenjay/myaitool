@@ -124,6 +124,10 @@ fun BuiltInVideoPlayerOverlay(
     posterUrl: String = "",
     userAgent: String,
     initialPositionMs: Long = 0L,
+    initialAnchorInViewport: Boolean = false,
+    initialCenterXRatio: Float = 0.5f,
+    initialCenterYRatio: Float = 0.36f,
+    webViewBounds: androidx.compose.ui.geometry.Rect? = null,
     onDownloadVideo: (String) -> Unit,
     onClose: () -> Unit
 ) {
@@ -343,9 +347,30 @@ fun BuiltInVideoPlayerOverlay(
         val maxRestingScale = (maxRestingWidthPx / baseWidthPx).coerceAtLeast(1f)
         val minScale = 0.25f
 
+        val safeTopPx = with(density) { 28.dp.toPx() }
+        val safeBottomPx = with(density) { 56.dp.toPx() }
+        val defaultRestHPx = baseWidthPx * (9f / 16f)
+        val initOffsetX = remember(videoUrl) {
+            if (initialAnchorInViewport && webViewBounds != null && webViewBounds.width > 0f) {
+                val cx = webViewBounds.left + initialCenterXRatio.coerceIn(0f, 1f) * webViewBounds.width
+                (cx - baseWidthPx / 2f).coerceIn(0f, (screenWidthPx - baseWidthPx).coerceAtLeast(0f))
+            } else {
+                (screenWidthPx - baseWidthPx) / 2f
+            }
+        }
+        val initOffsetY = remember(videoUrl) {
+            val maxY = (screenHeightPx - defaultRestHPx - safeBottomPx).coerceAtLeast(safeTopPx)
+            if (initialAnchorInViewport && webViewBounds != null && webViewBounds.height > 0f) {
+                val cy = webViewBounds.top + initialCenterYRatio.coerceIn(0f, 1f) * webViewBounds.height
+                (cy - defaultRestHPx / 2f).coerceIn(safeTopPx, maxY)
+            } else {
+                (screenHeightPx * 0.36f - defaultRestHPx / 2f).coerceIn(safeTopPx, maxY)
+            }
+        }
+
         val scaleAnim = remember { Animatable(0.88f) }
-        val offsetXAnim = remember { Animatable((screenWidthPx - baseWidthPx) / 2f) }
-        val offsetYAnim = remember { Animatable(with(density) { 80.dp.toPx() }) }
+        val offsetXAnim = remember { Animatable(initOffsetX) }
+        val offsetYAnim = remember { Animatable(initOffsetY) }
 
         LaunchedEffect(Unit) {
             scaleAnim.animateTo(
@@ -354,8 +379,7 @@ fun BuiltInVideoPlayerOverlay(
             )
         }
 
-        val safeTopPx = with(density) { 28.dp.toPx() }
-        val safeBottomPx = with(density) { 56.dp.toPx() }
+
 
         val minimizedWidthDp = 22.dp
         val minimizedHeightDp = 68.dp

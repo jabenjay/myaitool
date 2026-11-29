@@ -164,6 +164,91 @@ class AdBlockManager(private val context: Context) {
         return updated
     }
 
+
+    fun getBlockedSelectors(host: String): List<String> {
+        val cleanHost = host.trim().lowercase()
+        if (cleanHost.isEmpty()) return emptyList()
+        return getAllBlockedSelectors()[cleanHost].orEmpty()
+    }
+
+    fun getAllBlockedSelectors(): Map<String, List<String>> {
+        val raw = prefs.getString(KEY_BLOCKED_SELECTORS, null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = LinkedHashMap<String, List<String>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val arr = obj.optJSONArray(k) ?: continue
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val sel = arr.optString(i).trim()
+                        if (sel.isNotEmpty()) add(sel)
+                    }
+                }
+                if (list.isNotEmpty()) result[k] = list
+            }
+            result
+        }.getOrElse { emptyMap() }
+    }
+
+    fun addBlockedSelector(host: String, selector: String) {
+        val cleanHost = host.trim().lowercase()
+        val cleanSel = selector.trim()
+        if (cleanHost.isEmpty() || cleanSel.isEmpty()) return
+        val map = getAllBlockedSelectors().toMutableMap()
+        val existing = map[cleanHost].orEmpty()
+        if (!existing.contains(cleanSel)) {
+            map[cleanHost] = (listOf(cleanSel) + existing).take(80)
+            saveAllBlockedSelectors(map)
+        }
+    }
+
+    fun removeBlockedSelector(host: String, selector: String) {
+        val cleanHost = host.trim().lowercase()
+        val map = getAllBlockedSelectors().toMutableMap()
+        val updated = map[cleanHost].orEmpty().filterNot { it == selector }
+        if (updated.isEmpty()) {
+            map.remove(cleanHost)
+        } else {
+            map[cleanHost] = updated
+        }
+        saveAllBlockedSelectors(map)
+    }
+
+    private fun saveAllBlockedSelectors(map: Map<String, List<String>>) {
+        val obj = JSONObject()
+        map.forEach { (h, list) ->
+            val arr = JSONArray()
+            list.forEach { arr.put(it) }
+            obj.put(h, arr)
+        }
+        prefs.edit().putString(KEY_BLOCKED_SELECTORS, obj.toString()).apply()
+    }
+
+    fun buildApplyBlockedSelectorsJs(host: String): String {
+        val selectors = getBlockedSelectors(host)
+        if (selectors.isEmpty()) return ""
+        val cssRules = selectors.joinToString(" ") { sel ->
+            "$sel { display: none !important; visibility: hidden !important; height: 0 !important; pointer-events: none !important; }"
+        }
+        val escapedCss = JSONObject.quote(cssRules)
+        return """
+            (function(){
+              try {
+                var id = 'jools-user-blocked-style';
+                var s = document.getElementById(id);
+                if (!s) {
+                  s = document.createElement('style');
+                  s.id = id;
+                  (document.head || document.documentElement).appendChild(s);
+                }
+                s.textContent = $escapedCss;
+              } catch(e) {}
+            })();
+        """.trimIndent()
+    }
+
     suspend fun refreshSubscription(id: String): Result<AdBlockSubscription> = withContext(Dispatchers.IO) {
         val sub = getSubscriptions().firstOrNull { it.id == id }
             ?: return@withContext Result.failure(IllegalArgumentException("未找到该订阅"))
@@ -355,6 +440,7 @@ class AdBlockManager(private val context: Context) {
         private const val KEY_ENABLED = "adblock_enabled"
         private const val KEY_SUBSCRIPTIONS = "adblock_subscriptions"
         private const val KEY_CUSTOM_DOMAINS = "adblock_custom_domains"
+        private const val KEY_BLOCKED_SELECTORS = "adblock_blocked_selectors"
 
         val DEFAULT_AWAVENUE_SUB = AdBlockSubscription(
             id = "awavenue_default",

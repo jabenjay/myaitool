@@ -476,26 +476,238 @@ struct HistoryModel: Identifiable, Codable, Equatable {
     var visitedAt: TimeInterval
 }
 
-final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+
+struct BrowserLongPressTarget: Identifiable {
+    let id = UUID().uuidString
+    let linkUrl: String
+    let imageUrl: String
+    let text: String
+    let adSelector: String
+    let host: String
+}
+
+enum JoolsAdBlockSelectorStore {
+    private static let key = "jools_blocked_selectors"
+
+    static func all() -> [String: [String]] {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: [String]]) ?? [:]
+    }
+
+    static func selectors(for host: String) -> [String] {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !h.isEmpty else { return [] }
+        return all()[h] ?? []
+    }
+
+    static func add(host: String, selector: String) {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let s = selector.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty, !s.isEmpty else { return }
+        var dict = all()
+        var list = dict[h] ?? []
+        if !list.contains(s) {
+            list.insert(s, at: 0)
+            if list.count > 80 { list = Array(list.prefix(80)) }
+            dict[h] = list
+            UserDefaults.standard.set(dict, forKey: key)
+        }
+    }
+
+    static func applyScript(for host: String) -> String? {
+        let sels = selectors(for: host)
+        guard !sels.isEmpty else { return nil }
+        let css = sels.map { "\($0) { display: none !important; visibility: hidden !important; height: 0 !important; pointer-events: none !important; }" }.joined(separator: " ")
+        guard let data = try? JSONEncoder().encode(css),
+              let jsonStr = String(data: data, encoding: .utf8) else { return nil }
+        return #"""
+        (function(){
+          try {
+            var id = 'jools-user-blocked-style';
+            var s = document.getElementById(id);
+            if (!s) {
+              s = document.createElement('style');
+              s.id = id;
+              (document.head || document.documentElement).appendChild(s);
+            }
+            s.textContent = """# + jsonStr + #""";
+          } catch(e) {}
+        })();
+        """#
+    }
+}
+
+final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIGestureRecognizerDelegate {
     let tabId: String
     let onStateChange: (String, String?, String?, Bool, Bool, Bool) -> Void
     let onProgressChange: (String, Double) -> Void
-    let onVideoDetected: (String, String) -> Void
+    let onVideoDetected: (String, String, VideoAnchorRect?) -> Void
     let onDownloadRequested: (String, String?, String) -> Void
+    let onLongPressElement: (BrowserLongPressTarget) -> Void
     var progressObservation: NSKeyValueObservation?
 
     init(
         tabId: String,
         onStateChange: @escaping (String, String?, String?, Bool, Bool, Bool) -> Void,
         onProgressChange: @escaping (String, Double) -> Void,
-        onVideoDetected: @escaping (String, String) -> Void,
-        onDownloadRequested: @escaping (String, String?, String) -> Void
+        onVideoDetected: @escaping (String, String, VideoAnchorRect?) -> Void,
+        onDownloadRequested: @escaping (String, String?, String) -> Void,
+        onLongPressElement: @escaping (BrowserLongPressTarget) -> Void
     ) {
         self.tabId = tabId
         self.onStateChange = onStateChange
         self.onProgressChange = onProgressChange
         self.onVideoDetected = onVideoDetected
         self.onDownloadRequested = onDownloadRequested
+        self.onLongPressElement = onLongPressElement
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    @objc func handleWebViewLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, let wv = gesture.view as? WKWebView else { return }
+        let pt = gesture.location(in: wv)
+        let xr = max(0, min(1, pt.x / max(1, wv.bounds.width)))
+        let yr = max(0, min(1, pt.y / max(1, wv.bounds.height)))
+        let js = #"""
+        (function() {
+          try {
+            var x = """# + "\(xr)" + #""" * (window.innerWidth || 1);
+            var y = """# + "\(yr)" + #""" * (window.innerHeight || 1);
+            var el = document.elementFromPoint(x, y);
+            if (!el) return '';
+            var linkUrl = '';
+            var imageUrl = '';
+            var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+            var cur = el;
+            for (var i = 0; i < 6 && cur; i++) {
+              if (!linkUrl && cur.tagName === 'A') {
+                var h = cur.getAttribute('href') || '';
+                if (h && h !== '#' && h.indexOf('javascript:') !== 0) {
+                  try { linkUrl = new URL(h, location.href).href; } catch(e) { linkUrl = h; }
+                }
+              }
+              if (!imageUrl && cur.tagName === 'IMG') {
+                var s = cur.currentSrc || cur.getAttribute('src') || cur.getAttribute('data-src') || '';
+                if (s) {
+                  try { imageUrl = new URL(s, location.href).href; } catch(e) { imageUrl = s; }
+                }
+              }
+              if (!imageUrl && cur.style && cur.style.backgroundImage) {
+                var m = cur.style.backgroundImage.match(/url\(["']?([^"')]+)["']?\)/i);
+                if (m && m[1]) {
+                  try { imageUrl = new URL(m[1], location.href).href; } catch(e) { imageUrl = m[1]; }
+                }
+              }
+              cur = cur.parentElement;
+            }
+            if (!imageUrl && el.querySelector) {
+              var innerImg = el.querySelector('img');
+              if (innerImg) {
+                var isrc = innerImg.currentSrc || innerImg.getAttribute('src') || innerImg.getAttribute('data-src') || '';
+                if (isrc) {
+                  try { imageUrl = new URL(isrc, location.href).href; } catch(e) { imageUrl = isrc; }
+                }
+              }
+            }
+            var adEl = el;
+            var p = el;
+            var vw = window.innerWidth || 360;
+            var vh = window.innerHeight || 640;
+            for (var k = 0; k < 5 && p && p.tagName !== 'BODY' && p.tagName !== 'HTML' && p.tagName !== 'MAIN'; k++) {
+              var idCls = ((p.id || '') + ' ' + (typeof p.className === 'string' ? p.className : '')).toLowerCase();
+              var rect = p.getBoundingClientRect ? p.getBoundingClientRect() : { width: 0, height: 0 };
+              var reasonableSize = rect.width < vw * 0.98 || rect.height < vh * 0.65;
+              if (reasonableSize && (p.tagName === 'INS' || p.tagName === 'IFRAME' || /(^|[-_ ])(ad|ads|advert|banner|popup|float|gg|tuiguang|guanggao|sponsor)([-_ ]|$)/.test(idCls))) {
+                adEl = p;
+                break;
+              }
+              if (p.tagName === 'A' && reasonableSize) {
+                adEl = p;
+              }
+              p = p.parentElement;
+            }
+            function buildSelector(node) {
+              if (!node || node.tagName === 'BODY' || node.tagName === 'HTML') return '';
+              if (node.id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(node.id)) {
+                return '#' + node.id;
+              }
+              if (node.tagName === 'IMG') {
+                var rawSrc = node.getAttribute('src') || '';
+                if (rawSrc && rawSrc.length < 180 && rawSrc.indexOf('data:') !== 0) {
+                  return 'img[src="' + rawSrc.replace(/"/g, '\"') + '"]';
+                }
+              }
+              if (node.tagName === 'IFRAME') {
+                var fSrc = node.getAttribute('src') || '';
+                if (fSrc && fSrc.length < 180) {
+                  return 'iframe[src="' + fSrc.replace(/"/g, '\"') + '"]';
+                }
+              }
+              if (node.tagName === 'A') {
+                var aHref = node.getAttribute('href') || '';
+                if (aHref && aHref !== '#' && aHref.length < 180 && aHref.indexOf('javascript:') !== 0) {
+                  return 'a[href="' + aHref.replace(/"/g, '\"') + '"]';
+                }
+              }
+              var parts = [];
+              var n = node;
+              for (var depth = 0; depth < 6 && n && n.nodeType === 1 && n.tagName !== 'HTML'; depth++) {
+                var seg = n.tagName.toLowerCase();
+                if (n.id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(n.id)) {
+                  parts.unshift('#' + n.id);
+                  break;
+                }
+                var sib = n.previousElementSibling;
+                var idx = 1;
+                while (sib) {
+                  if (sib.tagName === n.tagName) idx++;
+                  sib = sib.previousElementSibling;
+                }
+                if (n.tagName !== 'BODY') {
+                  seg += ':nth-of-type(' + idx + ')';
+                }
+                parts.unshift(seg);
+                n = n.parentElement;
+              }
+              return parts.join(' > ');
+            }
+            return JSON.stringify({
+              linkUrl: linkUrl,
+              imageUrl: imageUrl,
+              text: text,
+              adSelector: buildSelector(adEl),
+              host: location.hostname || ''
+            });
+          } catch (e) {
+            return '';
+          }
+        })();
+        """#
+        wv.evaluateJavaScript(js) { [weak self] res, _ in
+            guard let self,
+                  let jsonStr = res as? String,
+                  !jsonStr.isEmpty,
+                  let data = jsonStr.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            let linkUrl = (obj["linkUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let imageUrl = (obj["imageUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = (obj["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let adSelector = (obj["adSelector"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let host = ((obj["host"] as? String) ?? wv.url?.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if linkUrl.isEmpty && imageUrl.isEmpty && text.isEmpty && adSelector.isEmpty { return }
+            let target = BrowserLongPressTarget(
+                linkUrl: linkUrl,
+                imageUrl: imageUrl,
+                text: text,
+                adSelector: adSelector,
+                host: host
+            )
+            DispatchQueue.main.async {
+                self.onLongPressElement(target)
+            }
+        }
     }
 
     deinit {
@@ -519,6 +731,14 @@ final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         onStateChange(tabId, webView.url?.absoluteString, webView.title, false, webView.canGoBack, webView.canGoForward)
+        let adBlockOn = UserDefaults.standard.object(forKey: "adblock_enabled") == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: "adblock_enabled")
+        if adBlockOn || UserDefaults.standard.bool(forKey: "clean_mode_enabled"),
+           let host = webView.url?.host,
+           let blockedJs = JoolsAdBlockSelectorStore.applyScript(for: host) {
+            webView.evaluateJavaScript(blockedJs, completionHandler: nil)
+        }
         if UserDefaults.standard.bool(forKey: "clean_mode_enabled") {
             webView.evaluateJavaScript(cleanModeGuardJS, completionHandler: nil)
             webView.evaluateJavaScript(cleanModeLayoutJS, completionHandler: nil)
@@ -642,8 +862,12 @@ final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
            let src = dict["src"] as? String,
            src.hasPrefix("http") {
             let title = (dict["title"] as? String) ?? ""
+            let inVp = (dict["inVp"] as? Bool) ?? false
+            let cx = CGFloat((dict["cx"] as? Double) ?? 0.5)
+            let cy = CGFloat((dict["cy"] as? Double) ?? 0.36)
+            let anchor = VideoAnchorRect(inViewport: inVp, centerXRatio: cx, centerYRatio: cy)
             DispatchQueue.main.async {
-                self.onVideoDetected(src, title)
+                self.onVideoDetected(src, title, anchor)
             }
         }
     }
@@ -731,6 +955,9 @@ struct BrowserView: View {
     @State private var activeVideoTitle: String = ""
     @State private var detectedVideoUrl: String?
     @State private var detectedVideoTitle: String = ""
+    @State private var detectedVideoAnchor: VideoAnchorRect? = nil
+    @State private var webViewFrame: CGRect = .zero
+    @State private var longPressTarget: BrowserLongPressTarget? = nil
     @State private var toastMsg: String?
 
     private let lastUrlKey = "last_visited_url"
@@ -754,6 +981,13 @@ struct BrowserView: View {
                         webViews: webViewMap,
                         makeWebView: { tid, start in getOrCreateWebView(tabId: tid, startUrl: start) }
                     )
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { webViewFrame = geo.frame(in: .named("browserRoot")) }
+                                .onChange(of: geo.size) { _, _ in webViewFrame = geo.frame(in: .named("browserRoot")) }
+                        }
+                    )
 
                     if isBlank {
                         safariStartPage
@@ -774,6 +1008,8 @@ struct BrowserView: View {
                 BuiltInVideoPlayerView(
                     videoUrl: vUrl,
                     pageTitle: activeVideoTitle,
+                    videoAnchor: detectedVideoAnchor,
+                    webViewFrame: webViewFrame,
                     onClose: { activeVideoUrl = nil },
                     onDownload: { dl in
                         downloadManager.startDownload(urlStr: dl)
@@ -782,7 +1018,49 @@ struct BrowserView: View {
                 )
             }
         }
+        .coordinateSpace(name: "browserRoot")
         .navigationBarHidden(true)
+        .confirmationDialog(
+            "网页元素操作",
+            isPresented: Binding(
+                get: { longPressTarget != nil },
+                set: { if !$0 { longPressTarget = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = longPressTarget {
+                if !target.linkUrl.isEmpty {
+                    Button("在新标签页打开") {
+                        openNewTab(url: target.linkUrl)
+                    }
+                    Button("复制链接") {
+                        UIPasteboard.general.string = target.linkUrl
+                        toastMsg = "已复制链接"
+                    }
+                }
+                if !target.imageUrl.isEmpty {
+                    Button("保存图片到本地") {
+                        saveWebImageToPhotos(target.imageUrl)
+                    }
+                    Button("复制图片链接") {
+                        UIPasteboard.general.string = target.imageUrl
+                        toastMsg = "已复制图片链接"
+                    }
+                }
+                if !target.text.isEmpty {
+                    Button("复制文本") {
+                        UIPasteboard.general.string = target.text
+                        toastMsg = "已复制文本"
+                    }
+                }
+                if !target.adSelector.isEmpty {
+                    Button("屏蔽该则广告", role: .destructive) {
+                        blockAdElement(target)
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            }
+        }
         .onAppear { setupInitialTab() }
         .onDisappear {
             saveLastVisited()
@@ -1725,21 +2003,36 @@ struct BrowserView: View {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        let js = """
+        let js = #"""
         (function(){
           if(window.__joolsHooked) return; window.__joolsHooked=true;
+          try {
+            var cs = document.createElement('style');
+            cs.textContent = 'a, img { -webkit-touch-callout: none !important; }';
+            (document.head || document.documentElement).appendChild(cs);
+          } catch(e){}
+          function getRect(el) {
+            try {
+              var r = el.getBoundingClientRect();
+              var vw = window.innerWidth || document.documentElement.clientWidth || 1;
+              var vh = window.innerHeight || document.documentElement.clientHeight || 1;
+              var inVp = r.width > 20 && r.height > 20 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+              return { inVp: !!inVp, cx: (r.left + r.width / 2) / vw, cy: (r.top + r.height / 2) / vh };
+            } catch(e) { return { inVp: false, cx: 0.5, cy: 0.36 }; }
+          }
           var origPlay = HTMLMediaElement.prototype.play;
           HTMLMediaElement.prototype.play = function(){
             try{
               var s = this.currentSrc || this.src;
               if(s && s.indexOf('http')===0){
-                window.webkit.messageHandlers.joolsVideo.postMessage({src:s, title:document.title||''});
+                var rc = getRect(this);
+                window.webkit.messageHandlers.joolsVideo.postMessage({src:s, title:document.title||'', inVp:rc.inVp, cx:rc.cx, cy:rc.cy});
               }
             }catch(e){}
             return origPlay.apply(this, arguments);
           };
         })();
-        """
+        """#
         let script = WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
         config.userContentController.addUserScript(script)
 
@@ -1782,9 +2075,10 @@ struct BrowserView: View {
                     estimatedProgress = progress
                 }
             },
-            onVideoDetected: { src, title in
+            onVideoDetected: { src, title, anchor in
                 detectedVideoUrl = src
                 detectedVideoTitle = title
+                detectedVideoAnchor = anchor
                 if activeVideoUrl == nil {
                     activeVideoTitle = title
                     activeVideoUrl = src
@@ -1796,6 +2090,9 @@ struct BrowserView: View {
                 DispatchQueue.main.async {
                     pendingDownloadPrompt = PendingBrowserDownload(urlStr: urlStr, fileName: displayName, mimeType: mime)
                 }
+            },
+            onLongPressElement: { target in
+                longPressTarget = target
             }
         )
         coordinators[tabId] = coord
@@ -1805,6 +2102,10 @@ struct BrowserView: View {
         wv.navigationDelegate = coord
         wv.uiDelegate = coord
         wv.allowsBackForwardNavigationGestures = true
+        let lp = UILongPressGestureRecognizer(target: coord, action: #selector(BrowserWebCoordinator.handleWebViewLongPress(_:)))
+        lp.minimumPressDuration = 0.45
+        lp.delegate = coord
+        wv.addGestureRecognizer(lp)
         coord.observeProgress(of: wv)
         if startUrl != blankTabURL, let u = URL(string: startUrl) {
             wv.load(URLRequest(url: u))
@@ -1841,6 +2142,51 @@ struct BrowserView: View {
         if let u = webViewMap[activeTabId]?.url?.absoluteString, u.hasPrefix("http") {
             UserDefaults.standard.set(u, forKey: lastUrlKey)
         }
+    }
+
+    private func blockAdElement(_ target: BrowserLongPressTarget) {
+        if !target.host.isEmpty {
+            JoolsAdBlockSelectorStore.add(host: target.host, selector: target.adSelector)
+        }
+        if let data = try? JSONEncoder().encode(target.adSelector),
+           let escapedSel = String(data: data, encoding: .utf8) {
+            let hideJs = "(function(){try{document.querySelectorAll(\(escapedSel)).forEach(function(e){e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('height','0','important');e.style.setProperty('pointer-events','none','important');});}catch(err){}})();"
+            webViewMap[activeTabId]?.evaluateJavaScript(hideJs, completionHandler: nil)
+        }
+        toastMsg = "已屏蔽该则广告"
+    }
+
+    private func saveWebImageToPhotos(_ urlStr: String) {
+        if urlStr.lowercased().hasPrefix("data:image/"),
+           let commaIdx = urlStr.firstIndex(of: ",") {
+            let b64 = String(urlStr[urlStr.index(after: commaIdx)...])
+            if let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
+               let img = UIImage(data: data) {
+                UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+                toastMsg = "图片已保存到相册"
+                return
+            }
+            toastMsg = "图片保存失败"
+            return
+        }
+        guard let url = URL(string: urlStr) else {
+            toastMsg = "图片地址无效"
+            return
+        }
+        var req = URLRequest(url: url)
+        if let ref = webViewMap[activeTabId]?.url?.absoluteString {
+            req.setValue(ref, forHTTPHeaderField: "Referer")
+        }
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            DispatchQueue.main.async {
+                if let data, let img = UIImage(data: data) {
+                    UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+                    toastMsg = "图片已保存到相册"
+                } else {
+                    toastMsg = "图片保存失败"
+                }
+            }
+        }.resume()
     }
 
     private func openNewTab(url: String = blankTabURL) {

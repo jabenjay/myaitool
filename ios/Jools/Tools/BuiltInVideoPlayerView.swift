@@ -24,9 +24,17 @@ struct AVPlayerLayerView: UIViewRepresentable {
     }
 }
 
+struct VideoAnchorRect: Equatable {
+    let inViewport: Bool
+    let centerXRatio: CGFloat
+    let centerYRatio: CGFloat
+}
+
 struct BuiltInVideoPlayerView: View {
     let videoUrl: String
     let pageTitle: String
+    var videoAnchor: VideoAnchorRect? = nil
+    var webViewFrame: CGRect = .zero
     let onClose: () -> Void
     let onDownload: (String) -> Void
 
@@ -221,8 +229,32 @@ struct BuiltInVideoPlayerView: View {
             .clipShape(RoundedRectangle(cornerRadius: isFullscreen ? 0 : 14, style: .continuous))
             .shadow(radius: isFullscreen ? 0 : 10)
             .position(
-                x: isFullscreen ? geo.size.width / 2 : (geo.size.width / 2 + offset.width),
-                y: isFullscreen ? geo.size.height / 2 : (geo.size.height - h / 2 - 70 + offset.height)
+                x: {
+                    if isFullscreen { return geo.size.width / 2 }
+                    let baseX: CGFloat
+                    if let anchor = videoAnchor, anchor.inViewport, webViewFrame.width > 0 {
+                        let rawX = webViewFrame.minX + min(max(anchor.centerXRatio, 0), 1) * webViewFrame.width
+                        let minX = w / 2 + 8
+                        let maxX = max(minX, geo.size.width - w / 2 - 8)
+                        baseX = min(max(rawX, minX), maxX)
+                    } else {
+                        baseX = geo.size.width / 2
+                    }
+                    return baseX + offset.width
+                }(),
+                y: {
+                    if isFullscreen { return geo.size.height / 2 }
+                    let minY = h / 2 + 44
+                    let maxY = max(minY, geo.size.height - h / 2 - 70)
+                    let baseY: CGFloat
+                    if let anchor = videoAnchor, anchor.inViewport, webViewFrame.height > 0 {
+                        let rawY = webViewFrame.minY + min(max(anchor.centerYRatio, 0), 1) * webViewFrame.height
+                        baseY = min(max(rawY, minY), maxY)
+                    } else {
+                        baseY = min(max(geo.size.height * 0.36, minY), maxY)
+                    }
+                    return baseY + offset.height
+                }()
             )
             .gesture(
                 isFullscreen ? nil :

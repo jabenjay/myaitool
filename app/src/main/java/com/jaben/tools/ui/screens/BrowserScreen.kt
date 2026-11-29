@@ -28,7 +28,22 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.Checkbox
 import com.jaben.tools.data.BrowserHistoryItem
 import com.jaben.tools.data.BrowserHistoryManager
+import android.content.ContentValues
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.MotionEvent
 import android.webkit.JavascriptInterface
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -308,6 +323,12 @@ fun BrowserScreen(
     var detectedVideoPosMs by remember { mutableStateOf(0L) }
     var detectedVideoTitle by remember { mutableStateOf("") }
     var detectedVideoPosterUrl by remember { mutableStateOf("") }
+    var detectedVideoInViewport by remember { mutableStateOf(false) }
+    var detectedVideoCenterXRatio by remember { mutableStateOf(0.5f) }
+    var detectedVideoCenterYRatio by remember { mutableStateOf(0.36f) }
+    var webViewBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var longPressTarget by remember { mutableStateOf<BrowserLongPressTarget?>(null) }
+    val clipboardManager = LocalClipboardManager.current
     var activeBuiltInVideoUrl by remember { mutableStateOf<String?>(null) }
     var activeBuiltInVideoPageUrl by remember { mutableStateOf("") }
     var userDismissedFloatingForPage by remember { mutableStateOf(false) }
@@ -439,7 +460,147 @@ fun BrowserScreen(
             if (lastUrl.startsWith("http://") || lastUrl.startsWith("https://")) {
                 browserStatePrefs.edit().putString("last_visited_url", lastUrl).apply()
             }
-            if (customVideoView != null) {
+            longPressTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { longPressTarget = null },
+            title = {
+                Text(
+                    text = "网页元素操作",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val previewUrl = target.linkUrl.ifBlank { target.imageUrl }
+                    if (previewUrl.isNotBlank()) {
+                        Text(
+                            text = previewUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (target.text.isNotBlank()) {
+                        Text(
+                            text = target.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (target.linkUrl.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                val urlToOpen = target.linkUrl
+                                longPressTarget = null
+                                openNewTab(urlToOpen)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("在新标签页打开", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(target.linkUrl))
+                                longPressTarget = null
+                                Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("复制链接", maxLines = 1)
+                        }
+                    }
+
+                    if (target.imageUrl.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                val imgUrl = target.imageUrl
+                                val ua = webViewUserAgent
+                                val ref = urlInput
+                                longPressTarget = null
+                                coroutineScope.launch {
+                                    val saved = saveWebImageToGallery(context, imgUrl, ua, ref)
+                                    Toast.makeText(
+                                        context,
+                                        if (saved) "图片已保存到相册" else "图片保存失败",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("保存图片到本地", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(target.imageUrl))
+                                longPressTarget = null
+                                Toast.makeText(context, "已复制图片链接", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("复制图片链接", maxLines = 1)
+                        }
+                    }
+
+                    if (target.text.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(target.text))
+                                longPressTarget = null
+                                Toast.makeText(context, "已复制文本", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("复制文本", maxLines = 1)
+                        }
+                    }
+
+                    if (target.adSelector.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                val host = target.host
+                                val sel = target.adSelector
+                                longPressTarget = null
+                                if (host.isNotBlank()) {
+                                    adBlockManager.addBlockedSelector(host, sel)
+                                }
+                                val escapedSel = JSONObject.quote(sel)
+                                webViewRef?.evaluateJavascript(
+                                    "(function(){try{document.querySelectorAll($escapedSel).forEach(function(e){e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('height','0','important');e.style.setProperty('pointer-events','none','important');});}catch(err){}})();",
+                                    null
+                                )
+                                Toast.makeText(context, "已屏蔽该则广告", Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Block,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("屏蔽该则广告", maxLines = 1)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { longPressTarget = null }) {
+                    Text("取消", maxLines = 1)
+                }
+            }
+        )
+    }
+
+    if (customVideoView != null) {
                 exitVideoFullscreen()
             }
             runCatching {
@@ -713,22 +874,38 @@ fun BrowserScreen(
                             setAcceptThirdPartyCookies(currentWebView, true)
                         }
                         addJavascriptInterface(object {
+                            private fun parseRect(rectJson: String?): Triple<Boolean, Float, Float> {
+                                if (rectJson.isNullOrBlank()) return Triple(false, 0.5f, 0.36f)
+                                return runCatching {
+                                    val o = JSONObject(rectJson)
+                                    val inVp = o.optBoolean("inVp", false)
+                                    val cx = o.optDouble("cx", 0.5).toFloat().coerceIn(0f, 1f)
+                                    val cy = o.optDouble("cy", 0.36).toFloat().coerceIn(0f, 1f)
+                                    Triple(inVp, cx, cy)
+                                }.getOrElse { Triple(false, 0.5f, 0.36f) }
+                            }
+
                             @JavascriptInterface
-                            fun onVideoFound(src: String?, posSec: Double, title: String?, poster: String?) {
+                            fun onVideoFound(src: String?, posSec: Double, title: String?, poster: String?, rectJson: String? = null) {
                                 val clean = src?.trim().orEmpty()
                                 if (clean.startsWith("http://") || clean.startsWith("https://")) {
+                                    val (inVp, cx, cy) = parseRect(rectJson)
                                     post {
                                         detectedVideoUrl = clean
                                         detectedVideoPosMs = (posSec * 1000.0).toLong().coerceAtLeast(0L)
                                         if (!title.isNullOrBlank()) detectedVideoTitle = title.trim()
                                         if (!poster.isNullOrBlank()) detectedVideoPosterUrl = poster.trim()
+                                        detectedVideoInViewport = inVp
+                                        detectedVideoCenterXRatio = cx
+                                        detectedVideoCenterYRatio = cy
                                     }
                                 }
                             }
 
                             @JavascriptInterface
-                            fun onVideoPlayRequested(src: String?, posSec: Double, title: String?, poster: String?) {
+                            fun onVideoPlayRequested(src: String?, posSec: Double, title: String?, poster: String?, rectJson: String? = null) {
                                 val raw = src?.trim().orEmpty()
+                                val (inVp, cx, cy) = parseRect(rectJson)
                                 post {
                                     val resolved = when {
                                         raw.startsWith("http://") || raw.startsWith("https://") -> raw
@@ -741,6 +918,9 @@ fun BrowserScreen(
                                         detectedVideoPosMs = posMs
                                         if (!title.isNullOrBlank()) detectedVideoTitle = title.trim()
                                         if (!poster.isNullOrBlank()) detectedVideoPosterUrl = poster.trim()
+                                        detectedVideoInViewport = inVp
+                                        detectedVideoCenterXRatio = cx
+                                        detectedVideoCenterYRatio = cy
                                         if (!userDismissedFloatingForPage && activeBuiltInVideoUrl == null) {
                                             evaluateJavascript(
                                                 "window.__joolsLockPause=true;document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});",
@@ -755,6 +935,26 @@ fun BrowserScreen(
                         }, "JoolsVideoBridge")
                         clipToOutline = true
                         setBackgroundColor(barBg.toArgb())
+                        var lastTouchX = 0f
+                        var lastTouchY = 0f
+                        setOnTouchListener { _, event ->
+                            if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
+                                lastTouchX = event.x
+                                lastTouchY = event.y
+                            }
+                            false
+                        }
+                        setOnLongClickListener { wv ->
+                            val xr = (lastTouchX / wv.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            val yr = (lastTouchY / wv.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            wv.evaluateJavascript(buildInspectElementJs(xr, yr)) { rawJson ->
+                                val parsed = parseLongPressTargetJson(rawJson, wv.url)
+                                if (parsed != null) {
+                                    longPressTarget = parsed
+                                }
+                            }
+                            true
+                        }
                         setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
                             if (!url.isNullOrBlank()) {
                                 onStartDownload(GitHubMirrorHelper.accelerateUrl(context, url), userAgent, contentDisposition, mimetype, contentLength)
@@ -839,6 +1039,13 @@ fun BrowserScreen(
                                 canGoForward = view?.canGoForward() == true
                                 if (currentAdBlockEnabled || currentCleanModeEnabled) {
                                     view?.evaluateJavascript(AdBlockManager.COSMETIC_JS, null)
+                                }
+                                if (currentAdBlockEnabled || currentCleanModeEnabled) {
+                                    val host = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
+                                    val blockedJs = adBlockManager.buildApplyBlockedSelectorsJs(host)
+                                    if (blockedJs.isNotEmpty()) {
+                                        view?.evaluateJavascript(blockedJs, null)
+                                    }
                                 }
                                 if (currentCleanModeEnabled) {
                                     view?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_GUARD_JS, null)
@@ -1003,7 +1210,17 @@ fun BrowserScreen(
                     }
                     webViewRef = targetWv
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        val p = coords.positionInRoot()
+                        webViewBoundsInRoot = Rect(
+                            p.x,
+                            p.y,
+                            p.x + coords.size.width.toFloat(),
+                            p.y + coords.size.height.toFloat()
+                        )
+                    }
             )
 
             // Clean Blank Page (New Tab) with Browser Icon + Input Box
@@ -2515,6 +2732,10 @@ fun BrowserScreen(
             posterUrl = detectedVideoPosterUrl,
             userAgent = webViewUserAgent,
             initialPositionMs = detectedVideoPosMs,
+            initialAnchorInViewport = detectedVideoInViewport,
+            initialCenterXRatio = detectedVideoCenterXRatio,
+            initialCenterYRatio = detectedVideoCenterYRatio,
+            webViewBounds = webViewBoundsInRoot,
             onDownloadVideo = { downloadUrl ->
                 onStartDownload(downloadUrl, webViewUserAgent, null, "video/mp4", -1L)
                 Toast.makeText(context, "开始下载", Toast.LENGTH_SHORT).show()
@@ -2916,6 +3137,17 @@ private const val VIDEO_DETECTOR_JS = """
     if (link && link.href) return resolveUrl(link.href);
     return '';
   }
+  function getVideoRectInfo(v) {
+    try {
+      var r = v.getBoundingClientRect();
+      var vw = window.innerWidth || document.documentElement.clientWidth || 1;
+      var vh = window.innerHeight || document.documentElement.clientHeight || 1;
+      var inVp = r.width > 20 && r.height > 20 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+      var cx = (r.left + r.width / 2) / vw;
+      var cy = (r.top + r.height / 2) / vh;
+      return JSON.stringify({ inVp: !!inVp, cx: cx, cy: cy });
+    } catch (e) { return ''; }
+  }
   function pauseAllVideos() {
     try {
       document.querySelectorAll('video').forEach(function(v) { try { v.pause(); } catch(e) {} });
@@ -2928,7 +3160,7 @@ private const val VIDEO_DETECTOR_JS = """
         var v = vids[i];
         var src = getVideoSrc(v);
         if (src && (src.indexOf('http://') === 0 || src.indexOf('https://') === 0)) {
-          window.JoolsVideoBridge && window.JoolsVideoBridge.onVideoFound(src, v.currentTime || 0, getVideoTitle(v), getVideoPoster(v));
+          window.JoolsVideoBridge && window.JoolsVideoBridge.onVideoFound(src, v.currentTime || 0, getVideoTitle(v), getVideoPoster(v), getVideoRectInfo(v));
           return;
         }
       }
@@ -2941,7 +3173,7 @@ private const val VIDEO_DETECTOR_JS = """
               var iv = ivs[k];
               var isrc = getVideoSrc(iv);
               if (isrc && (isrc.indexOf('http://') === 0 || isrc.indexOf('https://') === 0)) {
-                window.JoolsVideoBridge && window.JoolsVideoBridge.onVideoFound(isrc, iv.currentTime || 0, getVideoTitle(iv), getVideoPoster(iv));
+                window.JoolsVideoBridge && window.JoolsVideoBridge.onVideoFound(isrc, iv.currentTime || 0, getVideoTitle(iv), getVideoPoster(iv), getVideoRectInfo(iv));
                 return;
               }
             }
@@ -2961,9 +3193,9 @@ private const val VIDEO_DETECTOR_JS = """
     if (src && (src.indexOf('http://') === 0 || src.indexOf('https://') === 0 || src.indexOf('blob:') === 0)) {
       if (window.__joolsAutoHijack !== false && window.JoolsVideoBridge) {
         try { v.pause(); } catch(err) {}
-        window.JoolsVideoBridge.onVideoPlayRequested(src, v.currentTime || 0, getVideoTitle(v), getVideoPoster(v));
+        window.JoolsVideoBridge.onVideoPlayRequested(src, v.currentTime || 0, getVideoTitle(v), getVideoPoster(v), getVideoRectInfo(v));
       } else if (window.JoolsVideoBridge && src.indexOf('http') === 0) {
-        window.JoolsVideoBridge.onVideoFound(src, v.currentTime || 0, getVideoTitle(v), getVideoPoster(v));
+        window.JoolsVideoBridge.onVideoFound(src, v.currentTime || 0, getVideoTitle(v), getVideoPoster(v), getVideoRectInfo(v));
       }
     }
   }
@@ -2983,7 +3215,7 @@ private const val VIDEO_DETECTOR_JS = """
           if (src && (src.indexOf('http://') === 0 || src.indexOf('https://') === 0 || src.indexOf('blob:') === 0)) {
             if (window.__joolsAutoHijack !== false && window.JoolsVideoBridge) {
               try { this.pause(); } catch(e) {}
-              window.JoolsVideoBridge.onVideoPlayRequested(src, this.currentTime || 0, getVideoTitle(this), getVideoPoster(this));
+              window.JoolsVideoBridge.onVideoPlayRequested(src, this.currentTime || 0, getVideoTitle(this), getVideoPoster(this), getVideoRectInfo(this));
               return Promise.resolve();
             }
           }
@@ -3011,3 +3243,227 @@ private const val VIDEO_DETECTOR_JS = """
   setTimeout(scanVideos, 2500);
 })();
 """
+
+private data class BrowserLongPressTarget(
+    val linkUrl: String,
+    val imageUrl: String,
+    val text: String,
+    val adSelector: String,
+    val host: String,
+    val tagName: String
+)
+
+private fun buildInspectElementJs(xRatio: Float, yRatio: Float): String {
+    return """
+        (function() {
+          try {
+            var x = $xRatio * (window.innerWidth || 1);
+            var y = $yRatio * (window.innerHeight || 1);
+            var el = document.elementFromPoint(x, y);
+            if (!el) return '';
+            var linkUrl = '';
+            var imageUrl = '';
+            var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+
+            var cur = el;
+            for (var i = 0; i < 6 && cur; i++) {
+              if (!linkUrl && cur.tagName === 'A') {
+                var h = cur.getAttribute('href') || '';
+                if (h && h !== '#' && h.indexOf('javascript:') !== 0) {
+                  try { linkUrl = new URL(h, location.href).href; } catch(e) { linkUrl = h; }
+                }
+              }
+              if (!imageUrl && cur.tagName === 'IMG') {
+                var s = cur.currentSrc || cur.getAttribute('src') || cur.getAttribute('data-src') || '';
+                if (s) {
+                  try { imageUrl = new URL(s, location.href).href; } catch(e) { imageUrl = s; }
+                }
+              }
+              if (!imageUrl && cur.style && cur.style.backgroundImage) {
+                var m = cur.style.backgroundImage.match(/url\(["']?([^"')]+)["']?\)/i);
+                if (m && m[1]) {
+                  try { imageUrl = new URL(m[1], location.href).href; } catch(e) { imageUrl = m[1]; }
+                }
+              }
+              cur = cur.parentElement;
+            }
+            if (!imageUrl && el.querySelector) {
+              var innerImg = el.querySelector('img');
+              if (innerImg) {
+                var isrc = innerImg.currentSrc || innerImg.getAttribute('src') || innerImg.getAttribute('data-src') || '';
+                if (isrc) {
+                  try { imageUrl = new URL(isrc, location.href).href; } catch(e) { imageUrl = isrc; }
+                }
+              }
+            }
+
+            // Pick best ad-block container element
+            var adEl = el;
+            var p = el;
+            var vw = window.innerWidth || 360;
+            var vh = window.innerHeight || 640;
+            for (var k = 0; k < 5 && p && p.tagName !== 'BODY' && p.tagName !== 'HTML' && p.tagName !== 'MAIN'; k++) {
+              var idCls = ((p.id || '') + ' ' + (typeof p.className === 'string' ? p.className : '')).toLowerCase();
+              var rect = p.getBoundingClientRect ? p.getBoundingClientRect() : { width: 0, height: 0 };
+              var reasonableSize = rect.width < vw * 0.98 || rect.height < vh * 0.65;
+              if (reasonableSize && (p.tagName === 'INS' || p.tagName === 'IFRAME' || /(^|[-_ ])(ad|ads|advert|banner|popup|float|gg|tuiguang|guanggao|sponsor)([-_ ]|$)/.test(idCls))) {
+                adEl = p;
+                break;
+              }
+              if (p.tagName === 'A' && reasonableSize) {
+                adEl = p;
+              }
+              p = p.parentElement;
+            }
+
+            function buildSelector(node) {
+              if (!node || node.tagName === 'BODY' || node.tagName === 'HTML') return '';
+              if (node.id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(node.id)) {
+                return '#' + node.id;
+              }
+              if (node.tagName === 'IMG') {
+                var rawSrc = node.getAttribute('src') || '';
+                if (rawSrc && rawSrc.length < 180 && rawSrc.indexOf('data:') !== 0) {
+                  return 'img[src="' + rawSrc.replace(/"/g, '\\"') + '"]';
+                }
+              }
+              if (node.tagName === 'IFRAME') {
+                var fSrc = node.getAttribute('src') || '';
+                if (fSrc && fSrc.length < 180) {
+                  return 'iframe[src="' + fSrc.replace(/"/g, '\\"') + '"]';
+                }
+              }
+              if (node.tagName === 'A') {
+                var aHref = node.getAttribute('href') || '';
+                if (aHref && aHref !== '#' && aHref.length < 180 && aHref.indexOf('javascript:') !== 0) {
+                  return 'a[href="' + aHref.replace(/"/g, '\\"') + '"]';
+                }
+              }
+              var parts = [];
+              var n = node;
+              for (var depth = 0; depth < 6 && n && n.nodeType === 1 && n.tagName !== 'HTML'; depth++) {
+                var seg = n.tagName.toLowerCase();
+                if (n.id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(n.id)) {
+                  parts.unshift('#' + n.id);
+                  break;
+                }
+                var sib = n.previousElementSibling;
+                var idx = 1;
+                while (sib) {
+                  if (sib.tagName === n.tagName) idx++;
+                  sib = sib.previousElementSibling;
+                }
+                if (n.tagName !== 'BODY') {
+                  seg += ':nth-of-type(' + idx + ')';
+                }
+                parts.unshift(seg);
+                n = n.parentElement;
+              }
+              return parts.join(' > ');
+            }
+
+            var adSelector = buildSelector(adEl);
+            return JSON.stringify({
+              linkUrl: linkUrl,
+              imageUrl: imageUrl,
+              text: text,
+              adSelector: adSelector,
+              host: location.hostname || '',
+              tagName: el.tagName || ''
+            });
+          } catch (e) {
+            return '';
+          }
+        })();
+    """.trimIndent()
+}
+
+private fun parseLongPressTargetJson(rawResult: String?, fallbackUrl: String?): BrowserLongPressTarget? {
+    if (rawResult.isNullOrBlank() || rawResult == "null" || rawResult == "\"\"") return null
+    val unwrapped = runCatching {
+        if (rawResult.startsWith("\"")) JSONObject("{\"v\":$rawResult}").getString("v") else rawResult
+    }.getOrElse { rawResult }
+    if (unwrapped.isBlank()) return null
+    return runCatching {
+        val obj = JSONObject(unwrapped)
+        val linkUrl = obj.optString("linkUrl", "").trim()
+        val imageUrl = obj.optString("imageUrl", "").trim()
+        val text = obj.optString("text", "").trim()
+        val adSelector = obj.optString("adSelector", "").trim()
+        val host = obj.optString("host", "").trim().ifBlank {
+            runCatching { Uri.parse(fallbackUrl.orEmpty()).host.orEmpty() }.getOrDefault("")
+        }
+        val tagName = obj.optString("tagName", "").trim()
+        if (linkUrl.isEmpty() && imageUrl.isEmpty() && text.isEmpty() && adSelector.isEmpty()) {
+            null
+        } else {
+            BrowserLongPressTarget(
+                linkUrl = linkUrl,
+                imageUrl = imageUrl,
+                text = text,
+                adSelector = adSelector,
+                host = host,
+                tagName = tagName
+            )
+        }
+    }.getOrNull()
+}
+
+private suspend fun saveWebImageToGallery(
+    context: Context,
+    imageUrl: String,
+    userAgent: String,
+    referer: String
+): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+        val bytes: ByteArray
+        var mime = "image/jpeg"
+        var ext = "jpg"
+        if (imageUrl.startsWith("data:image/", ignoreCase = true)) {
+            val header = imageUrl.substringBefore(",")
+            val b64 = imageUrl.substringAfter(",", "")
+            if (b64.isEmpty()) return@runCatching false
+            if (header.contains("png", ignoreCase = true)) {
+                mime = "image/png"; ext = "png"
+            } else if (header.contains("webp", ignoreCase = true)) {
+                mime = "image/webp"; ext = "webp"
+            } else if (header.contains("gif", ignoreCase = true)) {
+                mime = "image/gif"; ext = "gif"
+            }
+            bytes = Base64.decode(b64, Base64.DEFAULT)
+        } else {
+            val conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 20000
+                instanceFollowRedirects = true
+                if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
+                if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching false
+                val ct = conn.contentType.orEmpty().lowercase()
+                when {
+                    ct.contains("png") || imageUrl.lowercase().contains(".png") -> { mime = "image/png"; ext = "png" }
+                    ct.contains("webp") || imageUrl.lowercase().contains(".webp") -> { mime = "image/webp"; ext = "webp" }
+                    ct.contains("gif") || imageUrl.lowercase().contains(".gif") -> { mime = "image/gif"; ext = "gif" }
+                }
+                bytes = conn.inputStream.use { it.readBytes() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        if (bytes.isEmpty()) return@runCatching false
+        val fileName = "Jools_${System.currentTimeMillis()}.$ext"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Jools")
+        }
+        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return@runCatching false
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(bytes)
+        } ?: return@runCatching false
+        true
+    }.getOrDefault(false)
+}
