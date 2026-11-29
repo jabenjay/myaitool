@@ -281,7 +281,7 @@ fun PocketToolboxApp(
         if (!pendingShortcutRoute.isNullOrBlank()) {
             navController.navigate(pendingShortcutRoute) {
                 popUpTo("main") { inclusive = false }
-                launchSingleTop = true
+                launchSingleTop = !pendingShortcutRoute.contains("openHistory=true")
             }
             onShortcutHandled()
         }
@@ -500,17 +500,23 @@ fun PocketToolboxApp(
                     FileCompressorScreen(onBack = { navController.popBackStack() })
                 }
                 composable(
-                    route = "tool/pushgit?openHistory={openHistory}",
+                    route = "tool/pushgit?openHistory={openHistory}&runId={runId}",
                     arguments = listOf(
                         navArgument("openHistory") {
                             type = NavType.BoolType
                             defaultValue = false
+                        },
+                        navArgument("runId") {
+                            type = NavType.LongType
+                            defaultValue = -1L
                         }
                     )
                 ) { entry ->
                     val openHistory = entry.arguments?.getBoolean("openHistory") ?: false
+                    val runId = entry.arguments?.getLong("runId") ?: -1L
                     PushGitScreen(
                         initialOpenHistory = openHistory,
+                        initialFocusRunId = runId.takeIf { it > 0L },
                         onBack = { navController.popBackStack() }
                     )
                 }

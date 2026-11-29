@@ -321,10 +321,11 @@ object BuildMonitorManager {
             }
             nm.createNotificationChannel(ch)
         }
+        val route = "tool/pushgit?openHistory=true&runId=$runId"
         val intent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
-            data = Uri.parse("jools://shortcut/tool/pushgit?openHistory=true")
-            putExtra(AppShortcutHelper.EXTRA_SHORTCUT_ROUTE, "tool/pushgit?openHistory=true")
+            data = Uri.parse("jools://shortcut/$route")
+            putExtra(AppShortcutHelper.EXTRA_SHORTCUT_ROUTE, route)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val notifId = ((runId.toString() + ":" + stateKey).hashCode() and 0x7FFFFFFF)

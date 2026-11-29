@@ -1015,7 +1015,8 @@ struct BrowserView: View {
                     webViewFrame: webViewFrame,
                     onClose: { activeVideoUrl = nil },
                     onDownload: { dl in
-                        let guessed = URL(string: dl)?.lastPathComponent.nilIfEmpty ?? "video_\(Int(Date().timeIntervalSince1970)).mp4"
+                        let rawLast = URL(string: dl)?.lastPathComponent ?? ""
+                        let guessed = rawLast.isEmpty ? "video_\(Int(Date().timeIntervalSince1970)).mp4" : rawLast
                         pendingDownloadPrompt = PendingBrowserDownload(urlStr: dl, fileName: guessed, mimeType: "video/mp4")
                     }
                 )
@@ -1101,7 +1102,8 @@ struct BrowserView: View {
             Button("下一步") {
                 let raw = newDownloadUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !raw.isEmpty {
-                    let guessed = URL(string: raw)?.lastPathComponent.nilIfEmpty ?? "download_\(Int(Date().timeIntervalSince1970))"
+                    let rawLast = URL(string: raw)?.lastPathComponent ?? ""
+                    let guessed = rawLast.isEmpty ? "download_\(Int(Date().timeIntervalSince1970))" : rawLast
                     pendingDownloadPrompt = PendingBrowserDownload(urlStr: raw, fileName: guessed, mimeType: "")
                 }
             }

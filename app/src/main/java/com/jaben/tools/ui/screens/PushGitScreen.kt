@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -93,6 +95,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -130,6 +133,7 @@ import kotlinx.coroutines.launch
 fun PushGitScreen(
     onBack: () -> Unit,
     initialOpenHistory: Boolean = false,
+    initialFocusRunId: Long? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -192,6 +196,7 @@ fun PushGitScreen(
     var hasPendingBuildAfterPush by remember { mutableStateOf(false) }
     var workflowRuns by remember { mutableStateOf<List<WorkflowRunInfo>>(emptyList()) }
     var showRunHistoryDialog by remember { mutableStateOf(false) }
+    var pendingFocusRunId by remember(initialFocusRunId) { mutableStateOf(initialFocusRunId) }
     var historyRuns by remember { mutableStateOf<List<WorkflowRunInfo>>(emptyList()) }
     var historyPage by remember { mutableIntStateOf(1) }
     var hasMoreHistory by remember { mutableStateOf(true) }
@@ -206,8 +211,9 @@ fun PushGitScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { }
 
-    LaunchedEffect(initialOpenHistory) {
+    LaunchedEffect(initialOpenHistory, initialFocusRunId) {
         if (initialOpenHistory) {
+            pendingFocusRunId = initialFocusRunId
             showRunHistoryDialog = true
             if (pat.isNotBlank() && targetRepo.isNotBlank()) {
                 isFetchingRuns = true
@@ -1043,6 +1049,7 @@ fun PushGitScreen(
                                 hasMoreHistory = runs.size >= 15
                             }
                             isFetchingRuns = false
+                            pendingFocusRunId = null
                             showRunHistoryDialog = true
                         }
                     },
@@ -1374,6 +1381,9 @@ fun PushGitScreen(
         }
         val historyLogsCache = remember { mutableStateMapOf<Long, String>() }
         var loadingLogRunId by remember { mutableStateOf<Long?>(null) }
+        val historyListState = rememberLazyListState()
+        var flashingRunId by remember { mutableStateOf<Long?>(null) }
+        val flashAlpha = remember { Animatable(0f) }
         var pendingSaveOversizedRun by remember { mutableStateOf<Pair<WorkflowRunInfo, String>?>(null) }
         var customLogTreeUri by remember { mutableStateOf<Uri?>(null) }
         var customLogDirLabel by remember { mutableStateOf<String?>(null) }
@@ -1394,6 +1404,42 @@ fun PushGitScreen(
                     .ifBlank { "自定义文件夹" }
                 customLogTreeUri = treeUri
                 customLogDirLabel = friendly
+            }
+        }
+
+        LaunchedEffect(showRunHistoryDialog, pendingFocusRunId, historyRuns) {
+            val targetId = pendingFocusRunId ?: return@LaunchedEffect
+            if (!showRunHistoryDialog) return@LaunchedEffect
+            val targetIndex = historyRuns.indexOfFirst { it.id == targetId }
+            if (targetIndex < 0) return@LaunchedEffect
+            pendingFocusRunId = null
+            expandedHistoryRunId = targetId
+            launch {
+                runCatching { historyListState.animateScrollToItem(targetIndex) }
+                flashingRunId = targetId
+                flashAlpha.snapTo(0f)
+                repeat(2) {
+                    flashAlpha.animateTo(0.28f, animationSpec = tween(durationMillis = 260))
+                    flashAlpha.animateTo(0f, animationSpec = tween(durationMillis = 260))
+                }
+                if (flashingRunId == targetId) {
+                    flashingRunId = null
+                }
+            }
+            if (pat.isNotBlank() && targetRepo.isNotBlank()) {
+                loadingLogRunId = targetId
+                engine.fetchFailedRunLog(pat, targetRepo, targetId)
+                    .onSuccess { logText ->
+                        historyLogsCache[targetId] = logText
+                        val targetRun = historyRuns.firstOrNull { it.id == targetId }
+                        if (targetRun != null && expandedHistoryRunId == targetId && logText.lines().size > 500) {
+                            pendingSaveOversizedRun = targetRun to logText
+                        }
+                    }
+                    .onFailure { err ->
+                        historyLogsCache[targetId] = "获取日志失败: ${err.message}"
+                    }
+                if (loadingLogRunId == targetId) loadingLogRunId = null
             }
         }
 
@@ -1447,12 +1493,13 @@ fun PushGitScreen(
                         }
                     } else {
                         LazyColumn(
+                            state = historyListState,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(historyRuns, key = { it.id }) { run ->
+                            itemsIndexed(historyRuns, key = { _, it -> it.id }) { _, run ->
                                 val (stateLabel, stateColor) = when {
                                     run.status == "queued" || run.status == "waiting" -> "排队中" to Color(0xFFD97706)
                                     run.status != "completed" -> "构建中" to Color(0xFF2563EB)
@@ -1479,11 +1526,12 @@ fun PushGitScreen(
                                     "${run.branch} · 开始: $startLocalStr · 结束: $endLocalStr"
                                 }
 
+                                val highlightAlpha = if (flashingRunId == run.id) flashAlpha.value else 0f
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(stateColor.copy(alpha = 0.08f))
+                                        .background(stateColor.copy(alpha = (0.08f + highlightAlpha).coerceAtMost(0.45f)))
                                 ) {
                                     Row(
                                         modifier = Modifier

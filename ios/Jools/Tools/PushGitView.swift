@@ -50,6 +50,7 @@ final class IosBuildMonitorManager {
                         if oldKey != nil || r.status != "completed" {
                             sendNotification(
                                 id: "build_\(r.id)_\(newKey)",
+                                runId: r.id,
                                 title: "#\(r.runNumber) · \(r.name)",
                                 body: Self.formatStatusBody(newKey, branch: r.branch)
                             )
@@ -120,12 +121,12 @@ final class IosBuildMonitorManager {
         }
     }
 
-    private func sendNotification(id: String, title: String, body: String) {
+    private func sendNotification(id: String, runId: Int64, title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        content.userInfo = ["route": "pushgit"]
+        content.userInfo = ["route": "pushgit", "runId": runId]
         let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
     }
@@ -179,6 +180,8 @@ struct PushGitView: View {
     @State private var pendingCancelRun: WorkflowRunInfo?
 
     @State private var showHistorySheet = false
+    @State private var focusHistoryRunId: Int64? = nil
+    @State private var focusHistoryTrigger = UUID()
     @State private var toastMsg: String?
 
     var body: some View {
@@ -217,8 +220,10 @@ struct PushGitView: View {
             }
         }
         .onAppear(perform: handleOnAppear)
-        .onReceive(NotificationCenter.default.publisher(for: .joolsOpenPushGitHistory)) { _ in
-            openHistoryFromNotification()
+        .onReceive(NotificationCenter.default.publisher(for: .joolsOpenPushGitHistory)) { note in
+            let runId = (note.userInfo?["runId"] as? NSNumber)?.int64Value
+                ?? (note.userInfo?["runId"] as? Int64)
+            openHistoryFromNotification(runId: runId)
         }
         .sheet(item: $activePickMode) { mode in
             PushGitDocumentPicker(mode: mode) { urls in
@@ -235,7 +240,14 @@ struct PushGitView: View {
             RepoBrowserEditorSheet(engine: engine, pat: pat, repo: targetRepo, branch: branch)
         }
         .sheet(isPresented: $showHistorySheet) {
-            BuildHistorySheet(engine: engine, pat: pat, repo: targetRepo, initialRuns: workflowRuns)
+            BuildHistorySheet(
+                engine: engine,
+                pat: pat,
+                repo: targetRepo,
+                initialRuns: workflowRuns,
+                targetRunId: focusHistoryRunId,
+                focusTrigger: focusHistoryTrigger
+            )
         }
         .alert("确认取消构建", isPresented: Binding(get: { pendingCancelRun != nil }, set: { if !$0 { pendingCancelRun = nil } })) {
             Button("确认取消", role: .destructive) {
@@ -270,15 +282,26 @@ struct PushGitView: View {
             Task { await refreshMeta(token: pat) }
         }
         if UserDefaults.standard.bool(forKey: "pushgit_open_history_pending") {
-            openHistoryFromNotification()
+            let pendingId = (UserDefaults.standard.object(forKey: "pushgit_open_history_run_id") as? NSNumber)?.int64Value
+            openHistoryFromNotification(runId: pendingId)
         }
         if let incomingUrl = IncomingFileRouter.shared.consumeFile(for: .pushGit) {
             importPickedURLs([incomingUrl], mode: incomingUrl.pathExtension.lowercased() == "zip" ? .zip : .files)
         }
     }
 
-    private func openHistoryFromNotification() {
+    private func openHistoryFromNotification(runId: Int64?) {
+        let fallbackId = (UserDefaults.standard.object(forKey: "pushgit_open_history_run_id") as? NSNumber)?.int64Value
+        let resolvedId: Int64?
+        if let id = runId ?? fallbackId, id > 0 {
+            resolvedId = id
+        } else {
+            resolvedId = nil
+        }
         UserDefaults.standard.set(false, forKey: "pushgit_open_history_pending")
+        UserDefaults.standard.removeObject(forKey: "pushgit_open_history_run_id")
+        focusHistoryRunId = resolvedId
+        focusHistoryTrigger = UUID()
         showHistorySheet = true
         if !pat.isEmpty {
             Task {
@@ -511,6 +534,7 @@ struct PushGitView: View {
                         if let runs = try? await engine.listWorkflowRuns(pat, repo: targetRepo, page: 1, perPage: 15) {
                             workflowRuns = runs
                         }
+                        focusHistoryRunId = nil
                         showHistorySheet = true
                     }
                 } label: {
@@ -1012,6 +1036,8 @@ struct BuildHistorySheet: View {
     let pat: String
     let repo: String
     let initialRuns: [WorkflowRunInfo]
+    let targetRunId: Int64?
+    let focusTrigger: UUID
     @Environment(\.dismiss) private var dismiss
 
     @State private var runs: [WorkflowRunInfo] = []
@@ -1025,32 +1051,23 @@ struct BuildHistorySheet: View {
     @State private var customLogFolderUrl: URL?
     @State private var showLogDirPicker = false
     @State private var nowDate = Date()
+    @State private var pendingFocusRunId: Int64?
+    @State private var flashingRunId: Int64?
+    @State private var flashOpacity: Double = 0
 
     var body: some View {
         NavigationStack {
-            List {
-                ForEach(runs) { run in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button {
-                            if expandedRunId == run.id {
-                                expandedRunId = nil
-                            } else {
-                                expandedRunId = run.id
-                                if let existing = logsCache[run.id] {
-                                    if existing.components(separatedBy: .newlines).count > 500 {
-                                        pendingOversizedLog = (run, existing)
-                                    }
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(runs) { run in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button {
+                                if expandedRunId == run.id {
+                                    expandedRunId = nil
                                 } else {
-                                    Task {
-                                        let fetched = (try? await engine.fetchRunLog(pat, repo: repo, runId: run.id)) ?? "获取日志失败"
-                                        logsCache[run.id] = fetched
-                                        if expandedRunId == run.id && fetched.components(separatedBy: .newlines).count > 500 {
-                                            pendingOversizedLog = (run, fetched)
-                                        }
-                                    }
+                                    expandAndFetchLog(for: run)
                                 }
-                            }
-                        } label: {
+                            } label: {
                             let isActiveRun = run.status != "completed"
                             let isQueued = run.status == "queued" || run.status == "waiting"
                             let statusText = isActiveRun ? (isQueued ? "排队中" : "构建中") : (run.conclusion == "success" ? "成功" : "失败")
@@ -1145,6 +1162,12 @@ struct BuildHistorySheet: View {
                             .cornerRadius(8)
                         }
                     }
+                    .id(run.id)
+                    .listRowBackground(
+                        flashingRunId == run.id
+                            ? Color.accentColor.opacity(flashOpacity)
+                            : Color.clear
+                    )
                 }
 
                 if hasMore {
@@ -1180,14 +1203,26 @@ struct BuildHistorySheet: View {
             .onAppear {
                 runs = initialRuns
                 hasMore = initialRuns.count >= 15
-                if runs.isEmpty && !pat.isEmpty {
+                pendingFocusRunId = targetRunId
+                triggerFocusIfNeeded(proxy: proxy)
+                let needsTargetFetch = targetRunId.map { tid in !runs.contains(where: { $0.id == tid }) } ?? false
+                if (runs.isEmpty || needsTargetFetch) && !pat.isEmpty {
                     Task {
                         if let fresh = try? await engine.listWorkflowRuns(pat, repo: repo, page: 1, perPage: 15) {
                             runs = fresh
                             hasMore = fresh.count >= 15
+                            triggerFocusIfNeeded(proxy: proxy)
                         }
                     }
                 }
+            }
+            .onChange(of: runs.map { $0.id }) { _, _ in
+                triggerFocusIfNeeded(proxy: proxy)
+            }
+            .onChange(of: focusTrigger) { _, _ in
+                pendingFocusRunId = targetRunId
+                triggerFocusIfNeeded(proxy: proxy)
+            }
             }
             .task(id: runs.contains(where: { $0.status != "completed" })) {
                 var tick = 0
@@ -1341,6 +1376,51 @@ struct BuildHistorySheet: View {
         p.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
         p.timeZone = TimeZone(abbreviation: "UTC")
         return p.date(from: iso)
+    }
+
+    private func expandAndFetchLog(for run: WorkflowRunInfo, forceRefresh: Bool = false) {
+        expandedRunId = run.id
+        if !forceRefresh, let existing = logsCache[run.id] {
+            if existing.components(separatedBy: .newlines).count > 500 {
+                pendingOversizedLog = (run, existing)
+            }
+            return
+        }
+        Task {
+            let fetched = (try? await engine.fetchRunLog(pat, repo: repo, runId: run.id)) ?? "获取日志失败"
+            logsCache[run.id] = fetched
+            if expandedRunId == run.id && fetched.components(separatedBy: .newlines).count > 500 {
+                pendingOversizedLog = (run, fetched)
+            }
+        }
+    }
+
+    private func triggerFocusIfNeeded(proxy: ScrollViewProxy) {
+        guard let targetId = pendingFocusRunId,
+              let targetRun = runs.first(where: { $0.id == targetId }) else { return }
+        pendingFocusRunId = nil
+        expandAndFetchLog(for: targetRun, forceRefresh: true)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            withAnimation(.easeInOut(duration: 0.35)) {
+                proxy.scrollTo(targetId, anchor: .top)
+            }
+            flashingRunId = targetId
+            flashOpacity = 0
+            for _ in 0..<2 {
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    flashOpacity = 0.24
+                }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    flashOpacity = 0
+                }
+                try? await Task.sleep(nanoseconds: 260_000_000)
+            }
+            if flashingRunId == targetId {
+                flashingRunId = nil
+            }
+        }
     }
 
     private func formatLocalTime(_ iso: String, includeDate: Bool = true) -> String {

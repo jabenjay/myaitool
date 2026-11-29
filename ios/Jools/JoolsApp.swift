@@ -226,12 +226,24 @@ final class JoolsAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if let route = response.notification.request.content.userInfo["route"] as? String,
-           route == "pushgit" {
+        let userInfo = response.notification.request.content.userInfo
+        if let route = userInfo["route"] as? String, route == "pushgit" {
+            let runId = (userInfo["runId"] as? NSNumber)?.int64Value
+                ?? (userInfo["runId"] as? Int64)
+                ?? 0
             UserDefaults.standard.set(true, forKey: "pushgit_open_history_pending")
+            if runId > 0 {
+                UserDefaults.standard.set(runId, forKey: "pushgit_open_history_run_id")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "pushgit_open_history_run_id")
+            }
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .joolsOpenPushGit, object: nil)
-                NotificationCenter.default.post(name: .joolsOpenPushGitHistory, object: nil)
+                NotificationCenter.default.post(
+                    name: .joolsOpenPushGitHistory,
+                    object: nil,
+                    userInfo: runId > 0 ? ["runId": runId] : nil
+                )
             }
         }
         completionHandler()
