@@ -764,12 +764,12 @@ struct FormatFactoryView: View {
                 let fileSize = (try? Data(contentsOf: outUrl).count) ?? 0
                 let w = renderedFrames.first?.width ?? 0
                 let h = renderedFrames.first?.height ?? 0
-                let frameCount = renderedFrames.count
+                let actualFrameCount = renderedFrames.count
                 await MainActor.run {
                     isProcessing = false
                     progressValue = 1.0
                     exportedFileURL = outUrl
-                    statusMsg = "GIF 生成成功 (\(w)×\(h) · \(frameCount)帧 · \(fileSize / 1024) KB)"
+                    statusMsg = "GIF 生成成功 (\(w)×\(h) · \(actualFrameCount)帧 · \(fileSize / 1024) KB)"
                 }
             } catch {
                 await MainActor.run {
