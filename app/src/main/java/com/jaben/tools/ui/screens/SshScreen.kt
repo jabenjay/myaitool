@@ -524,14 +524,17 @@ fun SshScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { handleBackNavigation() }) {
+            IconButton(
+                onClick = { handleBackNavigation() },
+                modifier = Modifier.size(38.dp)
+            ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onSurface)
             }
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
                 Text(
                     text = when (page) {
                         SshPage.SERVER_LIST -> "SSH 工具"
@@ -551,15 +554,17 @@ fun SshScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFF1B8E3E))
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = "${activeProfile!!.username}@${activeProfile!!.host}:${activeProfile!!.port}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -584,16 +589,25 @@ fun SshScreen(
                     }
                 }
                 SshPage.TERMINAL -> {
-                    IconButton(onClick = {
-                        page = SshPage.SFTP_FILES
-                        refreshDirectory(currentPath)
-                    }) {
+                    IconButton(
+                        onClick = {
+                            page = SshPage.SFTP_FILES
+                            refreshDirectory(currentPath)
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
                         Icon(Icons.Rounded.Folder, contentDescription = "文件管理", tint = MaterialTheme.colorScheme.primary)
                     }
-                    IconButton(onClick = { refreshStatus() }) {
+                    IconButton(
+                        onClick = { refreshStatus() },
+                        modifier = Modifier.size(38.dp)
+                    ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = MaterialTheme.colorScheme.onSurface)
                     }
-                    IconButton(onClick = { disconnect() }) {
+                    IconButton(
+                        onClick = { disconnect() },
+                        modifier = Modifier.size(38.dp)
+                    ) {
                         Icon(Icons.Rounded.LinkOff, contentDescription = "断开", tint = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -1092,7 +1106,17 @@ fun SshScreen(
                                     refreshStatus()
                                 }
                         ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            val shortUptime = remember(serverStatus.uptime) {
+                                serverStatus.uptime
+                                    .replace(" weeks", "周").replace(" week", "周")
+                                    .replace(" days", "天").replace(" day", "天")
+                                    .replace(" hours", "时").replace(" hour", "时")
+                                    .replace(" minutes", "分").replace(" minute", "分")
+                                    .replace(", ", "")
+                                    .replace(",", "")
+                                    .trim()
+                            }
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         "${serverStatus.osInfo} (${serverStatus.arch})",
@@ -1101,11 +1125,28 @@ fun SshScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Text("运行: ${serverStatus.uptime} ›", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("运行 $shortUptime ›", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                                 }
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        "CPU: ${String.format(java.util.Locale.US, "%.0f", serverStatus.cpuPercent)}% (${serverStatus.cpuCores}核) · 负载 ${serverStatus.loadAvg}",
+                                        "CPU ${String.format(java.util.Locale.US, "%.0f", serverStatus.cpuPercent)}% (${serverStatus.cpuCores}核)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        "负载 ${serverStatus.loadAvg}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "内存 ${serverStatus.memoryInfo}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -1113,12 +1154,12 @@ fun SshScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("IP: ${serverStatus.ipAddress}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                }
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("内存: ${serverStatus.memoryInfo}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("磁盘: ${serverStatus.diskInfo}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    Text(
+                                        "磁盘 ${serverStatus.diskInfo}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }
