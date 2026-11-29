@@ -497,7 +497,16 @@ enum JoolsAdBlockSelectorStore {
     static func selectors(for host: String) -> [String] {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !h.isEmpty else { return [] }
-        return all()[h] ?? []
+        let dict = all()
+        let bare = h.hasPrefix("www.") ? String(h.dropFirst(4)) : h
+        let withWww = "www.\(bare)"
+        var merged: [String] = []
+        for k in [h, bare, withWww] {
+            for s in (dict[k] ?? []) where !merged.contains(s) {
+                merged.append(s)
+            }
+        }
+        return merged
     }
 
     static func add(host: String, selector: String) {
@@ -517,20 +526,59 @@ enum JoolsAdBlockSelectorStore {
     static func applyScript(for host: String) -> String? {
         let sels = selectors(for: host)
         guard !sels.isEmpty else { return nil }
-        let css = sels.map { "\($0) { display: none !important; visibility: hidden !important; height: 0 !important; pointer-events: none !important; }" }.joined(separator: " ")
-        guard let data = try? JSONEncoder().encode(css),
+        guard let data = try? JSONEncoder().encode(sels),
               let jsonStr = String(data: data, encoding: .utf8) else { return nil }
         return #"""
         (function(){
           try {
-            var id = 'jools-user-blocked-style';
-            var s = document.getElementById(id);
-            if (!s) {
-              s = document.createElement('style');
-              s.id = id;
-              (document.head || document.documentElement).appendChild(s);
+            var sels = __JSON_STR__;
+            window.__joolsBlockedSelectors = sels;
+            var applyAll = function() {
+              try {
+                var list = window.__joolsBlockedSelectors || [];
+                var styleEl = document.getElementById('jools-user-blocked-style');
+                if (!styleEl) {
+                  styleEl = document.createElement('style');
+                  styleEl.id = 'jools-user-blocked-style';
+                  (document.head || document.documentElement).appendChild(styleEl);
+                }
+                var cssParts = [];
+                for (var i = 0; i < list.length; i++) {
+                  var sel = list[i];
+                  try {
+                    var nodes = document.querySelectorAll(sel);
+                    for (var j = 0; j < nodes.length; j++) {
+                      var n = nodes[j];
+                      n.style.setProperty('display', 'none', 'important');
+                      n.style.setProperty('visibility', 'hidden', 'important');
+                      n.style.setProperty('height', '0', 'important');
+                      n.style.setProperty('max-height', '0', 'important');
+                      n.style.setProperty('overflow', 'hidden', 'important');
+                      n.style.setProperty('pointer-events', 'none', 'important');
+                    }
+                    cssParts.push(sel + ' { display:none!important;visibility:hidden!important;height:0!important;max-height:0!important;overflow:hidden!important;pointer-events:none!important; }');
+                  } catch(err) {}
+                }
+                styleEl.textContent = cssParts.join('\n');
+              } catch(e) {}
+            };
+            applyAll();
+            if (!window.__joolsBlockedObserver && window.MutationObserver && document.documentElement) {
+              var scheduled = false;
+              var obs = new MutationObserver(function() {
+                if (scheduled) return;
+                scheduled = true;
+                setTimeout(function() {
+                  scheduled = false;
+                  applyAll();
+                }, 120);
+              });
+              obs.observe(document.documentElement, { childList: true, subtree: true });
+              window.__joolsBlockedObserver = obs;
             }
-            s.textContent = __JSON_STR__;
+            setTimeout(applyAll, 350);
+            setTimeout(applyAll, 1200);
+            setTimeout(applyAll, 2500);
           } catch(e) {}
         })();
         """#.replacingOccurrences(of: "__JSON_STR__", with: jsonStr)
@@ -629,34 +677,48 @@ final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
               }
               p = p.parentElement;
             }
+            function isStableId(id) {
+              if (!id || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(id)) return false;
+              if (/\d{4,}/.test(id) || /[0-9a-f]{8,}/i.test(id)) return false;
+              return true;
+            }
+            function attrSelector(tag, attr, val) {
+              if (!val) return '';
+              var qIdx = val.indexOf('?');
+              var clean = (qIdx > 0 ? val.slice(0, qIdx) : val).replace(/[\r\n]/g, '');
+              if (!clean || clean.length >= 180) return '';
+              var esc = clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+              return tag + '[' + attr + (qIdx > 0 ? '^="' : '="') + esc + '"]';
+            }
             function buildSelector(node) {
               if (!node || node.tagName === 'BODY' || node.tagName === 'HTML') return '';
-              if (node.id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(node.id)) {
+              if (isStableId(node.id)) {
                 return '#' + node.id;
               }
               if (node.tagName === 'IMG') {
-                var rawSrc = node.getAttribute('src') || '';
-                if (rawSrc && rawSrc.length < 180 && rawSrc.indexOf('data:') !== 0) {
-                  return 'img[src="' + rawSrc.replace(/"/g, '\"') + '"]';
+                var rawSrc = node.getAttribute('src') || node.getAttribute('data-src') || '';
+                if (rawSrc && rawSrc.indexOf('data:') !== 0) {
+                  var s1 = attrSelector('img', 'src', rawSrc);
+                  if (s1) return s1;
                 }
               }
               if (node.tagName === 'IFRAME') {
                 var fSrc = node.getAttribute('src') || '';
-                if (fSrc && fSrc.length < 180) {
-                  return 'iframe[src="' + fSrc.replace(/"/g, '\"') + '"]';
-                }
+                var s2 = attrSelector('iframe', 'src', fSrc);
+                if (s2) return s2;
               }
               if (node.tagName === 'A') {
                 var aHref = node.getAttribute('href') || '';
-                if (aHref && aHref !== '#' && aHref.length < 180 && aHref.indexOf('javascript:') !== 0) {
-                  return 'a[href="' + aHref.replace(/"/g, '\"') + '"]';
+                if (aHref && aHref !== '#' && aHref.indexOf('javascript:') !== 0) {
+                  var s3 = attrSelector('a', 'href', aHref);
+                  if (s3) return s3;
                 }
               }
               var parts = [];
               var n = node;
               for (var depth = 0; depth < 6 && n && n.nodeType === 1 && n.tagName !== 'HTML'; depth++) {
                 var seg = n.tagName.toLowerCase();
-                if (n.id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(n.id)) {
+                if (isStableId(n.id)) {
                   parts.unshift('#' + n.id);
                   break;
                 }
@@ -732,13 +794,16 @@ final class BrowserWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
         onStateChange(tabId, webView.url?.absoluteString, webView.title, true, webView.canGoBack, webView.canGoForward)
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if let host = webView.url?.host,
+           let blockedJs = JoolsAdBlockSelectorStore.applyScript(for: host) {
+            webView.evaluateJavaScript(blockedJs, completionHandler: nil)
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         onStateChange(tabId, webView.url?.absoluteString, webView.title, false, webView.canGoBack, webView.canGoForward)
-        let adBlockOn = UserDefaults.standard.object(forKey: "adblock_enabled") == nil
-            ? true
-            : UserDefaults.standard.bool(forKey: "adblock_enabled")
-        if adBlockOn || UserDefaults.standard.bool(forKey: "clean_mode_enabled"),
-           let host = webView.url?.host,
+        if let host = webView.url?.host,
            let blockedJs = JoolsAdBlockSelectorStore.applyScript(for: host) {
             webView.evaluateJavaScript(blockedJs, completionHandler: nil)
         }
@@ -2169,9 +2234,11 @@ struct BrowserView: View {
     private func blockAdElement(_ target: BrowserLongPressTarget) {
         if !target.host.isEmpty {
             JoolsAdBlockSelectorStore.add(host: target.host, selector: target.adSelector)
-        }
-        if let data = try? JSONEncoder().encode(target.adSelector),
-           let escapedSel = String(data: data, encoding: .utf8) {
+            if let applyJs = JoolsAdBlockSelectorStore.applyScript(for: target.host) {
+                webViewMap[activeTabId]?.evaluateJavaScript(applyJs, completionHandler: nil)
+            }
+        } else if let data = try? JSONEncoder().encode(target.adSelector),
+                  let escapedSel = String(data: data, encoding: .utf8) {
             let hideJs = "(function(){try{document.querySelectorAll(\(escapedSel)).forEach(function(e){e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('height','0','important');e.style.setProperty('pointer-events','none','important');});}catch(err){}})();"
             webViewMap[activeTabId]?.evaluateJavaScript(hideJs, completionHandler: nil)
         }

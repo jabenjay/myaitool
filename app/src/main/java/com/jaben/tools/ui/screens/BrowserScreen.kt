@@ -1058,12 +1058,10 @@ fun BrowserScreen(
                                 if (currentAdBlockEnabled || currentCleanModeEnabled) {
                                     view?.evaluateJavascript(AdBlockManager.COSMETIC_JS, null)
                                 }
-                                if (currentAdBlockEnabled || currentCleanModeEnabled) {
-                                    val host = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
-                                    val blockedJs = adBlockManager.buildApplyBlockedSelectorsJs(host)
-                                    if (blockedJs.isNotEmpty()) {
-                                        view?.evaluateJavascript(blockedJs, null)
-                                    }
+                                val duvhHost = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
+                                val duvhBlockedJs = adBlockManager.buildApplyBlockedSelectorsJs(duvhHost)
+                                if (duvhBlockedJs.isNotEmpty()) {
+                                    view?.evaluateJavascript(duvhBlockedJs, null)
                                 }
                                 if (currentCleanModeEnabled) {
                                     view?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_GUARD_JS, null)
@@ -1073,6 +1071,11 @@ fun BrowserScreen(
 
                             override fun onPageCommitVisible(view: WebView?, url: String?) {
                                 showLoadingOverlay = false
+                                val host = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
+                                val blockedJs = adBlockManager.buildApplyBlockedSelectorsJs(host)
+                                if (blockedJs.isNotEmpty()) {
+                                    view?.evaluateJavascript(blockedJs, null)
+                                }
                                 view?.evaluateJavascript(VIDEO_DETECTOR_JS, null)
                             }
 
@@ -1088,6 +1091,11 @@ fun BrowserScreen(
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
+                                val finishedHost = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
+                                val finishedBlockedJs = adBlockManager.buildApplyBlockedSelectorsJs(finishedHost)
+                                if (finishedBlockedJs.isNotEmpty()) {
+                                    view?.evaluateJavascript(finishedBlockedJs, null)
+                                }
                                 if (currentCleanModeEnabled) {
                                     view?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_GUARD_JS, null)
                                     view?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_JS, null)
@@ -2987,12 +2995,17 @@ fun BrowserScreen(
                                 longPressTarget = null
                                 if (host.isNotBlank()) {
                                     adBlockManager.addBlockedSelector(host, sel)
+                                    val applyJs = adBlockManager.buildApplyBlockedSelectorsJs(host)
+                                    if (applyJs.isNotEmpty()) {
+                                        webViewRef?.evaluateJavascript(applyJs, null)
+                                    }
+                                } else {
+                                    val escapedSel = JSONObject.quote(sel)
+                                    webViewRef?.evaluateJavascript(
+                                        "(function(){try{document.querySelectorAll($escapedSel).forEach(function(e){e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('height','0','important');e.style.setProperty('pointer-events','none','important');});}catch(err){}})();",
+                                        null
+                                    )
                                 }
-                                val escapedSel = JSONObject.quote(sel)
-                                webViewRef?.evaluateJavascript(
-                                    "(function(){try{document.querySelectorAll($escapedSel).forEach(function(e){e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('height','0','important');e.style.setProperty('pointer-events','none','important');});}catch(err){}})();",
-                                    null
-                                )
                                 Toast.makeText(context, "已屏蔽该则广告", Toast.LENGTH_SHORT).show()
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -3596,34 +3609,48 @@ private fun buildInspectElementJs(xRatio: Float, yRatio: Float): String {
               p = p.parentElement;
             }
 
+            function isStableId(id) {
+              if (!id || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(id)) return false;
+              if (/\d{4,}/.test(id) || /[0-9a-f]{8,}/i.test(id)) return false;
+              return true;
+            }
+            function attrSelector(tag, attr, val) {
+              if (!val) return '';
+              var qIdx = val.indexOf('?');
+              var clean = (qIdx > 0 ? val.slice(0, qIdx) : val).replace(/[\r\n]/g, '');
+              if (!clean || clean.length >= 180) return '';
+              var esc = clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+              return tag + '[' + attr + (qIdx > 0 ? '^="' : '="') + esc + '"]';
+            }
             function buildSelector(node) {
               if (!node || node.tagName === 'BODY' || node.tagName === 'HTML') return '';
-              if (node.id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(node.id)) {
+              if (isStableId(node.id)) {
                 return '#' + node.id;
               }
               if (node.tagName === 'IMG') {
-                var rawSrc = node.getAttribute('src') || '';
-                if (rawSrc && rawSrc.length < 180 && rawSrc.indexOf('data:') !== 0) {
-                  return 'img[src="' + rawSrc.replace(/"/g, '\\"') + '"]';
+                var rawSrc = node.getAttribute('src') || node.getAttribute('data-src') || '';
+                if (rawSrc && rawSrc.indexOf('data:') !== 0) {
+                  var s1 = attrSelector('img', 'src', rawSrc);
+                  if (s1) return s1;
                 }
               }
               if (node.tagName === 'IFRAME') {
                 var fSrc = node.getAttribute('src') || '';
-                if (fSrc && fSrc.length < 180) {
-                  return 'iframe[src="' + fSrc.replace(/"/g, '\\"') + '"]';
-                }
+                var s2 = attrSelector('iframe', 'src', fSrc);
+                if (s2) return s2;
               }
               if (node.tagName === 'A') {
                 var aHref = node.getAttribute('href') || '';
-                if (aHref && aHref !== '#' && aHref.length < 180 && aHref.indexOf('javascript:') !== 0) {
-                  return 'a[href="' + aHref.replace(/"/g, '\\"') + '"]';
+                if (aHref && aHref !== '#' && aHref.indexOf('javascript:') !== 0) {
+                  var s3 = attrSelector('a', 'href', aHref);
+                  if (s3) return s3;
                 }
               }
               var parts = [];
               var n = node;
               for (var depth = 0; depth < 6 && n && n.nodeType === 1 && n.tagName !== 'HTML'; depth++) {
                 var seg = n.tagName.toLowerCase();
-                if (n.id && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(n.id)) {
+                if (isStableId(n.id)) {
                   parts.unshift('#' + n.id);
                   break;
                 }

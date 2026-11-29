@@ -168,7 +168,10 @@ class AdBlockManager(private val context: Context) {
     fun getBlockedSelectors(host: String): List<String> {
         val cleanHost = host.trim().lowercase()
         if (cleanHost.isEmpty()) return emptyList()
-        return getAllBlockedSelectors()[cleanHost].orEmpty()
+        val all = getAllBlockedSelectors()
+        val bare = cleanHost.removePrefix("www.")
+        val withWww = "www.$bare"
+        return (all[cleanHost].orEmpty() + all[bare].orEmpty() + all[withWww].orEmpty()).distinct()
     }
 
     fun getAllBlockedSelectors(): Map<String, List<String>> {
@@ -229,21 +232,60 @@ class AdBlockManager(private val context: Context) {
     fun buildApplyBlockedSelectorsJs(host: String): String {
         val selectors = getBlockedSelectors(host)
         if (selectors.isEmpty()) return ""
-        val cssRules = selectors.joinToString(" ") { sel ->
-            "$sel { display: none !important; visibility: hidden !important; height: 0 !important; pointer-events: none !important; }"
-        }
-        val escapedCss = JSONObject.quote(cssRules)
+        val arr = JSONArray()
+        selectors.forEach { arr.put(it) }
+        val selectorsJson = arr.toString()
         return """
             (function(){
               try {
-                var id = 'jools-user-blocked-style';
-                var s = document.getElementById(id);
-                if (!s) {
-                  s = document.createElement('style');
-                  s.id = id;
-                  (document.head || document.documentElement).appendChild(s);
+                var sels = $selectorsJson;
+                window.__joolsBlockedSelectors = sels;
+                var applyAll = function() {
+                  try {
+                    var list = window.__joolsBlockedSelectors || [];
+                    var styleEl = document.getElementById('jools-user-blocked-style');
+                    if (!styleEl) {
+                      styleEl = document.createElement('style');
+                      styleEl.id = 'jools-user-blocked-style';
+                      (document.head || document.documentElement).appendChild(styleEl);
+                    }
+                    var cssParts = [];
+                    for (var i = 0; i < list.length; i++) {
+                      var sel = list[i];
+                      try {
+                        var nodes = document.querySelectorAll(sel);
+                        for (var j = 0; j < nodes.length; j++) {
+                          var n = nodes[j];
+                          n.style.setProperty('display', 'none', 'important');
+                          n.style.setProperty('visibility', 'hidden', 'important');
+                          n.style.setProperty('height', '0', 'important');
+                          n.style.setProperty('max-height', '0', 'important');
+                          n.style.setProperty('overflow', 'hidden', 'important');
+                          n.style.setProperty('pointer-events', 'none', 'important');
+                        }
+                        cssParts.push(sel + ' { display:none!important;visibility:hidden!important;height:0!important;max-height:0!important;overflow:hidden!important;pointer-events:none!important; }');
+                      } catch(err) {}
+                    }
+                    styleEl.textContent = cssParts.join('\n');
+                  } catch(e) {}
+                };
+                applyAll();
+                if (!window.__joolsBlockedObserver && window.MutationObserver && document.documentElement) {
+                  var scheduled = false;
+                  var obs = new MutationObserver(function() {
+                    if (scheduled) return;
+                    scheduled = true;
+                    setTimeout(function() {
+                      scheduled = false;
+                      applyAll();
+                    }, 120);
+                  });
+                  obs.observe(document.documentElement, { childList: true, subtree: true });
+                  window.__joolsBlockedObserver = obs;
                 }
-                s.textContent = $escapedCss;
+                setTimeout(applyAll, 350);
+                setTimeout(applyAll, 1200);
+                setTimeout(applyAll, 2500);
               } catch(e) {}
             })();
         """.trimIndent()
