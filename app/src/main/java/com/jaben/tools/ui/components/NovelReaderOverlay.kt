@@ -147,6 +147,22 @@ fun NovelReaderOverlay(
         NovelReaderManager.updateReadingProgress(context, bookTitle, chapter)
     }
 
+    fun enrichFromIntroPageIfNeeded(currentBookId: String) {
+        val tocUrl = chapter.tocUrl ?: return
+        scope.launch {
+            val (realTitle, realCover) = LegadoBookSourceManager.fetchBookIntroMeta(tocUrl)
+            val isChapterLike = Regex("^第?\\s*[\\d零一二三四五六七八九十百千万两]+\\s*[章节回话]").containsMatchIn(realTitle)
+            val validTitle = realTitle.takeIf { it.isNotBlank() && !isChapterLike }
+            if (validTitle != null) bookTitle = validTitle
+            val finalCover = realCover.ifBlank {
+                validTitle?.let { LegadoBookSourceManager.scrapeCoverUrlByTitle(it) }.orEmpty()
+            }
+            if (validTitle != null || finalCover.isNotBlank()) {
+                NovelReaderManager.updateBookMeta(context, currentBookId, newTitle = validTitle, newCover = finalCover)
+            }
+        }
+    }
+
     fun ensureTocLoaded() {
         if (tocList.isNotEmpty() || isLoadingToc) return
         val tocUrl = chapter.tocUrl ?: return
@@ -645,6 +661,9 @@ fun NovelReaderOverlay(
                     }
                     IconButton(onClick = {
                         isFavorite = NovelReaderManager.toggleFavorite(context, bookTitle, chapter)
+                        if (isFavorite) {
+                            enrichFromIntroPageIfNeeded(NovelReaderManager.makeBookId(bookTitle, chapter.url))
+                        }
                         Toast.makeText(
                             context,
                             if (isFavorite) "已加入书架" else "已移出书架",

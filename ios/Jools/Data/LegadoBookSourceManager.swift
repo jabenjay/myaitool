@@ -776,6 +776,23 @@ final class LegadoBookSourceManager {
         return ""
     }
 
+    func fetchBookIntroMeta(bookUrl: String) async -> (title: String, cover: String) {
+        let (cleanUrl, _) = splitUrlAndOptions(bookUrl)
+        guard cleanUrl.hasPrefix("http"),
+              let html = try? await httpFetch(urlStr: cleanUrl, method: "GET", body: nil, headersJson: "") else {
+            return ("", "")
+        }
+        let rawTitle = extractMetaContent(html, key: "og:novel:book_name")
+            ?? extractMetaContent(html, key: "og:title")
+            ?? extractFirstTagText(html, tag: "h1")
+        let title = (rawTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawImg = extractMetaContent(html, key: "og:image")
+            ?? firstMatch(in: html, pattern: #"<div[^>]+(?:id=["']fmimg["']|class=["'][^"']*book-img[^"']*["'])[^>]*>[\s\S]*?<img[^>]+(?:data-original|data-src|src)=["']([^"']+)["']"#)
+            ?? ""
+        let cover = resolveUrl(base: cleanUrl, rel: rawImg)
+        return (title, cover.hasPrefix("http") ? cover : "")
+    }
+
     func fetchCoverFallback(source: LegadoBookSource?, bookUrl: String) async -> String {
         let (cleanUrl, _) = splitUrlAndOptions(bookUrl)
         guard cleanUrl.hasPrefix("http"),

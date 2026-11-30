@@ -114,6 +114,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun LegadoReaderScreen(
+    initialTab: Int = 0,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -122,7 +123,7 @@ fun LegadoReaderScreen(
     val visuals = LocalAppThemeVisuals.current
 
     // 0 = 书城 (左侧), 1 = 书架 (右侧)
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(initialTab) }
     var sources by remember { mutableStateOf(LegadoBookSourceManager.loadSources(context)) }
     var subscriptionUrl by remember { mutableStateOf(LegadoBookSourceManager.getSubscriptionUrl(context)) }
     var activeSourceName by remember { mutableStateOf(LegadoBookSourceManager.getActiveSourceName(context)) }
@@ -474,7 +475,7 @@ fun LegadoReaderScreen(
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = { Text("搜索书名或作者（聚合 $enabledCount 个书源）", fontSize = 13.sp) },
+                                placeholder = { Text("搜索书名或作者", fontSize = 13.sp) },
                                 singleLine = true,
                                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                                 trailingIcon = {
@@ -493,8 +494,12 @@ fun LegadoReaderScreen(
                                                 focusManager.clearFocus()
                                                 scope.launch {
                                                     isSearching = true
-                                                    searchResults = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery)
+                                                    val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery)
+                                                    searchResults = res
                                                     isSearching = false
+                                                    if (res.isEmpty()) {
+                                                        Toast.makeText(context, "未搜到相关书籍，可尝试切换书源后重试", Toast.LENGTH_SHORT).show()
+                                                    }
                                                 }
                                             }
                                         ) {
@@ -509,8 +514,12 @@ fun LegadoReaderScreen(
                                         if (searchQuery.isNotBlank()) {
                                             scope.launch {
                                                 isSearching = true
-                                                searchResults = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery)
+                                                val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery)
+                                                searchResults = res
                                                 isSearching = false
+                                                if (res.isEmpty()) {
+                                                    Toast.makeText(context, "未搜到相关书籍，可尝试切换书源后重试", Toast.LENGTH_SHORT).show()
+                                                }
                                             }
                                         }
                                     }
@@ -525,7 +534,7 @@ fun LegadoReaderScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (isSyncingSources) "正在同步 XIU2 阅读 3.0 书源..." else "已订阅 $enabledCount/${sources.size} 个阅读 3.0 书源",
+                                    text = if (isSyncingSources) "正在同步书源..." else "已订阅 $enabledCount/${sources.size} 个书源",
                                     fontSize = 11.5.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -546,7 +555,7 @@ fun LegadoReaderScreen(
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 CircularProgressIndicator()
-                                Text(if (isSyncingSources) "正在拉取阅读 3.0 书源订阅..." else "正在搜索各书源...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(if (isSyncingSources) "正在拉取书源订阅..." else "正在搜索各书源...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     } else if (searchResults.isEmpty()) {
@@ -684,8 +693,12 @@ fun LegadoReaderScreen(
                                                 searchQuery = item.title
                                                 scope.launch {
                                                     isSearching = true
-                                                    searchResults = LegadoBookSourceManager.searchAllEnabled(sources, item.title)
+                                                    val res = LegadoBookSourceManager.searchAllEnabled(sources, item.title)
+                                                    searchResults = res
                                                     isSearching = false
+                                                    if (res.isEmpty()) {
+                                                        Toast.makeText(context, "未搜到相关书籍，可尝试切换书源后重试", Toast.LENGTH_SHORT).show()
+                                                    }
                                                 }
                                             }
                                     ) {
@@ -1412,7 +1425,7 @@ fun LegadoReaderScreen(
     if (showPasteJsonDialog) {
         AlertDialog(
             onDismissRequest = { showPasteJsonDialog = false },
-            title = { Text("导入阅读 3.0 书源 JSON") },
+            title = { Text("导入书源 JSON") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
@@ -1552,8 +1565,8 @@ private fun BookSpineCover(title: String, modifier: Modifier = Modifier) {
             .clip(RoundedCornerShape(8.dp))
             .background(Brush.linearGradient(listOf(palette.first, palette.second)))
             .border(0.6.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-            .padding(5.dp),
-        contentAlignment = Alignment.Center
+            .padding(6.dp),
+        contentAlignment = Alignment.TopStart
     ) {
         Text(
             text = title,
@@ -1561,7 +1574,7 @@ private fun BookSpineCover(title: String, modifier: Modifier = Modifier) {
             fontSize = 11.sp,
             lineHeight = 14.sp,
             fontWeight = FontWeight.Bold,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Start,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis
         )
@@ -1597,7 +1610,7 @@ private fun HotBookCoverThumb(
                 return null
             }
             var decoded = tryDecode(coverUrl)
-            if (decoded == null && title.isNotBlank()) {
+            if (decoded == null && title.isNotBlank() && !Regex("^第?\\s*[\\d零一二三四五六七八九十百千万两]+\\s*[章节回话]").containsMatchIn(title)) {
                 val scraped = LegadoBookSourceManager.scrapeCoverUrlByTitle(title)
                 if (scraped.isNotBlank() && scraped != coverUrl) {
                     decoded = tryDecode(scraped)

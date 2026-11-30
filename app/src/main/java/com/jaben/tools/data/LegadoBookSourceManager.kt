@@ -916,6 +916,25 @@ object LegadoBookSourceManager {
         ""
     }
 
+    suspend fun fetchBookIntroMeta(bookUrl: String): Pair<String, String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (cleanUrl, _) = splitUrlAndOptions(bookUrl)
+            if (!cleanUrl.startsWith("http")) return@runCatching "" to ""
+            val html = httpGet(cleanUrl, "")
+            val title = extractMetaContent(html, "og:novel:book_name")
+                .ifBlank { extractMetaContent(html, "og:title") }
+                .ifBlank { extractFirstTagText(html, "h1") }
+                .trim()
+            val rawImg = extractMetaContent(html, "og:image")
+                .ifBlank {
+                    Regex("<div[^>]+(?:id=["']fmimg["']|class=["'][^"']*book-img[^"']*["'])[^>]*>[\\s\\S]*?<img[^>]+(?:data-original|data-src|src)=["']([^"']+)["']", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.getOrNull(1).orEmpty()
+                }
+            val cover = resolveUrl(cleanUrl, rawImg)
+            title to (if (cover.startsWith("http")) cover else "")
+        }.getOrElse { "" to "" }
+    }
+
     suspend fun fetchCoverFallback(source: LegadoBookSource?, bookUrl: String): String = withContext(Dispatchers.IO) {
         runCatching {
             val (cleanUrl, _) = splitUrlAndOptions(bookUrl)

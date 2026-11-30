@@ -605,6 +605,7 @@ struct BrowserView: View {
     @ObservedObject private var proxyManager = ProxyManager.shared
     @ObservedObject private var downloadManager = BrowserDownloadManager.shared
     let initialUrl: String
+    var onOpenNovelBookshelf: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var tabs: [BrowserTabModel] = []
@@ -794,7 +795,7 @@ struct BrowserView: View {
                 initialBookTitle: activeNovelBookTitle,
                 initialChapter: ch,
                 onClose: { activeNovelChapter = nil },
-                onOpenBookshelf: { showNovelBookshelf = true }
+                onOpenBookshelf: { activeNovelChapter = nil; onOpenNovelBookshelf?() }
             )
         }
         .sheet(isPresented: $showNovelBookshelf) {
@@ -1804,7 +1805,7 @@ struct BrowserView: View {
                         }
                         .onLongPressGesture(minimumDuration: 0.45) {
                             showMenuSheet = false
-                            showNovelBookshelf = true
+                            activeNovelChapter = nil; onOpenNovelBookshelf?()
                         }
 
                         menuQuickTile(
@@ -1813,7 +1814,7 @@ struct BrowserView: View {
                             tint: .purple
                         ) {
                             showMenuSheet = false
-                            showNovelBookshelf = true
+                            activeNovelChapter = nil; onOpenNovelBookshelf?()
                         }
 
                         menuQuickTile(

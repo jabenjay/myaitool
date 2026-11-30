@@ -252,6 +252,7 @@ private fun formatVideoDuration(sec: Double): String {
 @Composable
 fun BrowserScreen(
     initialUrl: String = DEFAULT_HOME_URL,
+    onOpenNovelBookshelf: () -> Unit = {},
     homeUrl: String = DEFAULT_HOME_URL,
     bookmarks: List<BookmarkItem>,
     proxyState: ProxyState,
@@ -2554,7 +2555,7 @@ fun BrowserScreen(
                                 },
                                 onLongClick = {
                                     showMenuSheet = false
-                                    showNovelBookshelf = true
+                                    activeNovelChapter = null; onOpenNovelBookshelf()
                                 }
                             )
                             .padding(vertical = 10.dp)
@@ -3360,7 +3361,7 @@ fun BrowserScreen(
             initialBookTitle = activeNovelBookTitle,
             initialChapter = ch,
             onClose = { activeNovelChapter = null },
-            onOpenBookshelf = { showNovelBookshelf = true }
+            onOpenBookshelf = { activeNovelChapter = null; onOpenNovelBookshelf() }
         )
     }
 

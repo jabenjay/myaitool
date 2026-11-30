@@ -379,7 +379,27 @@ struct NovelReaderView: View {
                 }
                 Spacer()
                 Button {
-                    isFavorite = NovelReaderManager.shared.toggleFavorite(bookTitle: bookTitle, chapter: chapter)
+                    let oldTitle = bookTitle
+                    isFavorite = NovelReaderManager.shared.toggleFavorite(bookTitle: oldTitle, chapter: chapter)
+                    if isFavorite, let tocUrl = chapter.tocUrl, !tocUrl.isEmpty {
+                        Task {
+                            let meta = await LegadoBookSourceManager.shared.fetchBookIntroMeta(bookUrl: tocUrl)
+                            let isChap = meta.title.range(of: "^第?\s*[\d零一二三四五六七八九十百千万两]+\s*[章节回话]", options: .regularExpression) != nil
+                            let validTitle = (!meta.title.isEmpty && !isChap) ? meta.title : nil
+                            if let vt = validTitle { bookTitle = vt }
+                            var finalCover = meta.cover
+                            if finalCover.isEmpty, let vt = validTitle {
+                                finalCover = await LegadoBookSourceManager.shared.scrapeCoverUrlByTitle(title: vt)
+                            }
+                            NovelReaderManager.shared.updateBookMeta(
+                                bookTitle: oldTitle,
+                                url: chapter.url,
+                                coverUrl: finalCover,
+                                sourceUrl: "",
+                                newTitle: validTitle
+                            )
+                        }
+                    }
                     toastText = isFavorite ? "已加入书架" : "已移出书架"
                 } label: {
                     Image(systemName: isFavorite ? "bookmark.fill" : "bookmark")

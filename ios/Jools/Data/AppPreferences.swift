@@ -33,7 +33,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .browser: return "Safari 风格多标签、书签与浮窗播放"
-        case .novelReader: return "阅读 3.0 书城订阅与互通书架"
+        case .novelReader: return "书城订阅与互通书架"
         case .downloader: return "多平台解析、1DM风格多线程与磁力"
         case .base64: return "文本与文件编解码、长文本定位"
         case .qrGenerator: return "自定义样式生成与相册保存"

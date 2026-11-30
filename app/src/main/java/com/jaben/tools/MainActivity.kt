@@ -485,6 +485,7 @@ fun PocketToolboxApp(
                     val argUrl = entry.arguments?.getString("url").orEmpty()
                     val decodedUrl = if (argUrl.isNotEmpty()) Uri.decode(argUrl) else ""
                     BrowserScreen(
+                        onOpenNovelBookshelf = { navController.navigate("tool/novel_reader_shelf") },
                         initialUrl = decodedUrl,
                         homeUrl = browserHomeUrl,
                         bookmarks = bookmarks,
@@ -563,6 +564,9 @@ fun PocketToolboxApp(
                 }
                 composable("tool/novel_reader") {
                     LegadoReaderScreen(onBack = { navController.popBackStack() })
+                }
+                composable("tool/novel_reader_shelf") {
+                    LegadoReaderScreen(initialTab = 1, onBack = { navController.popBackStack() })
                 }
                 composable("tool/ssh") {
                     SshScreen(onBack = { navController.popBackStack() })

@@ -2,6 +2,7 @@ import SwiftUI
 
 enum JoolsRoute: Hashable {
     case tool(JoolsToolId)
+    case novelBookshelf
     case browserWithUrl(String)
     case proxy
     case storage
@@ -58,14 +59,16 @@ struct MainTabView: View {
                         case .fileCompressor: FileCompressorView(prefs: prefs)
                         case .qrGenerator: QrToolView(prefs: prefs)
                         case .qrScanner: QrScannerView { url in path.append(.browserWithUrl(url)) }
-                        case .browser: BrowserView(prefs: prefs, initialUrl: "")
+                        case .browser: BrowserView(prefs: prefs, initialUrl: "", onOpenNovelBookshelf: { path.append(.novelBookshelf) })
                         case .novelReader: LegadoReaderView(prefs: prefs)
                         case .downloader: DownloaderView(prefs: prefs) { url in path.append(.browserWithUrl(url)) }
                         case .pushGit: PushGitView(prefs: prefs)
                         case .ssh: SshView(prefs: prefs)
                         }
                     case .browserWithUrl(let u):
-                        BrowserView(prefs: prefs, initialUrl: u)
+                        BrowserView(prefs: prefs, initialUrl: u, onOpenNovelBookshelf: { path.append(.novelBookshelf) })
+                    case .novelBookshelf:
+                        LegadoReaderView(prefs: prefs, initialTab: 1)
                     case .proxy:
                         ProxySettingsView(prefs: prefs, proxyManager: proxyManager)
                     case .storage:

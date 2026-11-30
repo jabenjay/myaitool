@@ -139,12 +139,33 @@ object NovelReaderManager {
 
                 var h1 = document.querySelector('h1, .bookname h1, .chapter-title, .title');
                 var chapterTitle = cleanText(h1 ? h1.innerText : '') || cleanText(document.title);
-                var ogBook = document.querySelector('meta[property="og:novel:book_name"], meta[property="og:title"]');
+                var isChapRe = /^第?\s*[\d零一二三四五六七八九十百千万两]+\s*[章节回话]/;
+                var isSiteRe = /(笔趣阁|小说网|免费阅读|最新章节|顶点|文学网|中文网|全本|无弹窗|手机版)/;
+                var ogBook = document.querySelector('meta[property="og:novel:book_name"]');
                 var bookTitle = cleanText(ogBook ? ogBook.getAttribute('content') : '');
+                if (!bookTitle || isChapRe.test(bookTitle)) {
+                    var ogTitle = document.querySelector('meta[property="og:title"]');
+                    var cand = cleanText(ogTitle ? ogTitle.getAttribute('content') : '');
+                    if (cand && !isChapRe.test(cand)) bookTitle = cand; else bookTitle = '';
+                }
+                if (!bookTitle) {
+                    var crumbs = document.querySelectorAll('.breadcrumb a, .path a, .con_top a, .crumbs a, .bookname a');
+                    for (var c = crumbs.length - 1; c >= 0; c--) {
+                        var ct = cleanText(crumbs[c].innerText);
+                        if (ct && ct.length >= 2 && ct.length <= 30 && !/^(首页|主页|书架|目录|返回)/.test(ct) && !isChapRe.test(ct) && !isSiteRe.test(ct)) {
+                            bookTitle = ct;
+                            break;
+                        }
+                    }
+                }
                 if (!bookTitle) {
                     var parts = (document.title || '').split(/[-_|—]/);
-                    bookTitle = cleanText(parts.length > 1 ? parts[1] : parts[0]) || chapterTitle;
+                    for (var p = 0; p < parts.length; p++) {
+                        var pt = cleanText(parts[p]);
+                        if (pt && !isChapRe.test(pt) && !isSiteRe.test(pt)) { bookTitle = pt; break; }
+                    }
                 }
+                if (!bookTitle) bookTitle = chapterTitle;
                 if (bookTitle.length > 36) bookTitle = bookTitle.slice(0, 36);
 
                 var prevUrl = null, nextUrl = null, tocUrl = null;
@@ -428,6 +449,20 @@ object NovelReaderManager {
         if (idx >= 0 && list[idx].coverUrl != coverUrl) {
             list[idx] = list[idx].copy(coverUrl = coverUrl)
             saveBookshelf(context, list)
+        }
+    }
+
+    fun updateBookMeta(context: Context, bookId: String, newTitle: String? = null, newCover: String? = null) {
+        val list = getBookshelf(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == bookId }
+        if (idx >= 0) {
+            val cur = list[idx]
+            val t = newTitle?.trim().takeIf { !it.isNullOrBlank() } ?: cur.bookTitle
+            val c = newCover?.trim().takeIf { !it.isNullOrBlank() } ?: cur.coverUrl
+            if (t != cur.bookTitle || c != cur.coverUrl) {
+                list[idx] = cur.copy(bookTitle = t, coverUrl = c)
+                saveBookshelf(context, list)
+            }
         }
     }
 

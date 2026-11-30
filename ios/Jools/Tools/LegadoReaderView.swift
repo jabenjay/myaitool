@@ -3,9 +3,16 @@ import UniformTypeIdentifiers
 
 struct LegadoReaderView: View {
     @ObservedObject var prefs: AppPreferences
+    let initialTab: Int
 
     // 0 = 书城 (左侧), 1 = 书架 (右侧)
-    @State private var selectedTab: Int = 0
+    @State private var selectedTab: Int
+
+    init(prefs: AppPreferences, initialTab: Int = 0) {
+        self.prefs = prefs
+        self.initialTab = initialTab
+        _selectedTab = State(initialValue: initialTab)
+    }
     @State private var sources: [LegadoBookSource] = []
     @State private var subscriptionUrl: String = LegadoBookSourceManager.shared.subscriptionUrl
     @State private var isSyncingSources = false
@@ -148,7 +155,7 @@ struct LegadoReaderView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundColor(.secondary)
-                    TextField("搜索书名或作者（\(enabledCount) 个书源）", text: $searchQuery)
+                    TextField("搜索书名或作者", text: $searchQuery)
                         .submitLabel(.search)
                         .onSubmit { runSearch() }
                     if !searchQuery.isEmpty {
@@ -170,7 +177,7 @@ struct LegadoReaderView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 HStack {
-                    Text(isSyncingSources ? "正在同步 XIU2 阅读 3.0 书源..." : "已订阅 \(enabledCount)/\(sources.count) 个阅读 3.0 书源")
+                    Text(isSyncingSources ? "正在同步书源..." : "已订阅 \(enabledCount)/\(sources.count) 个书源")
                         .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                     Spacer()
@@ -184,7 +191,7 @@ struct LegadoReaderView: View {
 
             if isSearching || isSyncingSources {
                 Spacer()
-                ProgressView(isSyncingSources ? "正在同步阅读 3.0 书源..." : "正在搜索书源...")
+                ProgressView(isSyncingSources ? "正在同步书源..." : "正在搜索书源...")
                 Spacer()
             } else if searchResults.isEmpty {
                 hotRankSection
@@ -849,7 +856,7 @@ struct LegadoReaderView: View {
                         }
                     }
                     .padding(16)
-                    .navigationTitle("导入阅读 3.0 书源 JSON")
+                    .navigationTitle("导入书源 JSON")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
@@ -947,8 +954,12 @@ struct LegadoReaderView: View {
         guard !q.isEmpty else { return }
         Task {
             isSearching = true
-            searchResults = await LegadoBookSourceManager.shared.searchAllEnabled(sources: sources, keyword: q)
+            let res = await LegadoBookSourceManager.shared.searchAllEnabled(sources: sources, keyword: q)
+            searchResults = res
             isSearching = false
+            if res.isEmpty {
+                toastMsg = "未搜到相关书籍，可尝试切换书源后重试"
+            }
         }
     }
 
@@ -1078,16 +1089,17 @@ struct LegadoReaderView: View {
             (.blue, .indigo), (.cyan, .blue), (.mint, .teal), (.purple, .indigo), (.orange, .red)
         ]
         let pair = colors[idx]
-        return ZStack {
+        return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(LinearGradient(colors: [pair.0, pair.1], startPoint: .topLeading, endPoint: .bottomTrailing))
             Text(title)
                 .font(.system(size: 11, weight: .bold))
                 .foregroundColor(.white)
-                .multilineTextAlignment(.center)
+                .multilineTextAlignment(.leading)
                 .lineLimit(3)
                 .truncationMode(.tail)
-                .padding(5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(6)
         }
         .frame(width: width, height: height)
     }
@@ -1120,7 +1132,8 @@ private struct SmartCoverThumbView: View {
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .task(id: "\(title)|\(coverUrl)") {
-            if coverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let isChap = title.range(of: "^第?\\s*[\\d零一二三四五六七八九十百千万两]+\\s*[章节回话]", options: .regularExpression) != nil
+            if coverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isChap {
                 let scraped = await LegadoBookSourceManager.shared.scrapeCoverUrlByTitle(title: title)
                 if !scraped.isEmpty { resolvedUrl = scraped }
             }
@@ -1133,16 +1146,17 @@ private struct SmartCoverThumbView: View {
             (.blue, .indigo), (.cyan, .blue), (.mint, .teal), (.purple, .indigo), (.orange, .red)
         ]
         let pair = colors[idx]
-        return ZStack {
+        return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(LinearGradient(colors: [pair.0, pair.1], startPoint: .topLeading, endPoint: .bottomTrailing))
             Text(title)
                 .font(.system(size: 11, weight: .bold))
                 .foregroundColor(.white)
-                .multilineTextAlignment(.center)
+                .multilineTextAlignment(.leading)
                 .lineLimit(3)
                 .truncationMode(.tail)
-                .padding(5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(6)
         }
     }
 }
