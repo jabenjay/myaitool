@@ -253,16 +253,21 @@ object LegadoBookSourceManager {
         return prefs.getLong(KEY_LAST_SYNC, 0L)
     }
 
+    @Volatile
+    private var cachedSources: List<LegadoBookSource>? = null
+
     fun loadSources(context: Context): List<LegadoBookSource> {
+        cachedSources?.let { return it }
         return runCatching {
             val file = File(context.applicationContext.filesDir, SOURCES_FILE)
             if (!file.exists()) return emptyList()
             val raw = file.readText()
-            parseSourcesJson(raw)
+            parseSourcesJson(raw).also { cachedSources = it }
         }.getOrElse { emptyList() }
     }
 
     fun saveSources(context: Context, sources: List<LegadoBookSource>) {
+        cachedSources = sources
         runCatching {
             val arr = JSONArray()
             sources.forEach { s ->

@@ -134,7 +134,7 @@ fun LegadoReaderScreen(
 
     // 0 = 书城 (左侧), 1 = 书架 (右侧)
     var selectedTab by remember { mutableIntStateOf(initialTab) }
-    var sources by remember { mutableStateOf(LegadoBookSourceManager.loadSources(context)) }
+    var sources by remember { mutableStateOf<List<LegadoBookSource>>(emptyList()) }
     var subscriptionUrl by remember { mutableStateOf(LegadoBookSourceManager.getSubscriptionUrl(context)) }
     var activeSourceName by remember { mutableStateOf(LegadoBookSourceManager.getActiveSourceName(context)) }
     var showSourcePickerDialog by remember { mutableStateOf(false) }
@@ -148,7 +148,7 @@ fun LegadoReaderScreen(
     var hotBooks by remember { mutableStateOf<List<LegadoHotRankBook>>(emptyList()) }
     var isLoadingHotRank by remember { mutableStateOf(false) }
 
-    var bookshelf by remember { mutableStateOf(NovelReaderManager.getBookshelf(context)) }
+    var bookshelf by remember { mutableStateOf<List<NovelBookEntry>>(emptyList()) }
     var shelfMenuBook by remember { mutableStateOf<NovelBookEntry?>(null) }
 
     BackHandler(enabled = selectedTab == 0 && (searchResults.isNotEmpty() || searchQuery.isNotEmpty())) {
@@ -159,8 +159,8 @@ fun LegadoReaderScreen(
     var showAddSubMenuDialog by remember { mutableStateOf(false) }
     var showAddSubUrlDialog by remember { mutableStateOf(false) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
-    var savedImports by remember { mutableStateOf(LegadoBookSourceManager.loadSavedImports(context)) }
-    var orderedSubscriptions by remember { mutableStateOf(LegadoBookSourceManager.getOrderedSubscriptions(context)) }
+    var savedImports by remember { mutableStateOf<List<LegadoSavedImport>>(emptyList()) }
+    var orderedSubscriptions by remember { mutableStateOf<List<LegadoBookSourceManager.LegadoSubscriptionItem>>(emptyList()) }
     var pasteImportName by remember { mutableStateOf("") }
     var pasteSubUrl by remember { mutableStateOf("") }
     var isImportingSubUrl by remember { mutableStateOf(false) }
@@ -181,33 +181,29 @@ fun LegadoReaderScreen(
                 .ifBlank { uri.lastPathSegment.orEmpty().substringAfterLast('/') }
                 .replace(Regex("\\.(json|txt)$", RegexOption.IGNORE_CASE), "")
                 .trim()
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-            }.onSuccess { text ->
-                if (text.isBlank()) {
-                    Toast.makeText(context, "所选文件内容为空", Toast.LENGTH_SHORT).show()
-                } else {
-                    LegadoBookSourceManager.importSourcesFromText(context, text, fileDisplayName.ifBlank { null })
-                        .onSuccess {
-                            sources = it
-                            savedImports = LegadoBookSourceManager.loadSavedImports(context)
-                                    orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context)
-                            savedImports.firstOrNull()?.let { LegadoBookSourceManager.setActiveSourceName(context, it.name); activeSourceName = it.name }
-                            showPasteJsonDialog = false
-                            pasteJsonText = ""
-                            pasteImportName = ""
-                            Toast.makeText(context, "已从文件导入 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
-                        }
-                        .onFailure { err ->
-                            pasteJsonText = text
-                            if (pasteImportName.isBlank() && fileDisplayName.isNotBlank()) {
-                                pasteImportName = fileDisplayName
-                            }
-                            Toast.makeText(context, "解析失败: ${err.message}", Toast.LENGTH_SHORT).show()
-                        }
+            scope.launch {
+                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        require(text.isNotBlank()) { "所选文件内容为空" }
+                        text to LegadoBookSourceManager.importSourcesFromText(context, text, fileDisplayName.ifBlank { null }).getOrThrow()
+                    }
                 }
-            }.onFailure { err ->
-                Toast.makeText(context, "读取文件失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                res.onSuccess { (_, parsed) ->
+                    sources = parsed
+                    val (imp, ord) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        LegadoBookSourceManager.loadSavedImports(context) to LegadoBookSourceManager.getOrderedSubscriptions(context)
+                    }
+                    savedImports = imp
+                    orderedSubscriptions = ord
+                    imp.firstOrNull()?.let { LegadoBookSourceManager.setActiveSourceName(context, it.name); activeSourceName = it.name }
+                    showPasteJsonDialog = false
+                    pasteJsonText = ""
+                    pasteImportName = ""
+                    Toast.makeText(context, "已从文件导入 ${parsed.size} 条书源", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, "导入失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -255,6 +251,22 @@ fun LegadoReaderScreen(
     }
 
     LaunchedEffect(Unit) {
+        val (initSources, initShelf, initImports, initOrdered) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            listOf(
+                LegadoBookSourceManager.loadSources(context),
+                NovelReaderManager.getBookshelf(context),
+                LegadoBookSourceManager.loadSavedImports(context),
+                LegadoBookSourceManager.getOrderedSubscriptions(context)
+            )
+        }
+        @Suppress("UNCHECKED_CAST")
+        sources = initSources as List<LegadoBookSource>
+        @Suppress("UNCHECKED_CAST")
+        bookshelf = initShelf as List<NovelBookEntry>
+        @Suppress("UNCHECKED_CAST")
+        savedImports = initImports as List<LegadoSavedImport>
+        @Suppress("UNCHECKED_CAST")
+        orderedSubscriptions = initOrdered as List<LegadoBookSourceManager.LegadoSubscriptionItem>
         if (sources.isEmpty()) {
             isSyncingSources = true
             LegadoBookSourceManager.syncAllPresets(context)

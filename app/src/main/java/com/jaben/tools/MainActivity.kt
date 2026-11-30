@@ -255,6 +255,19 @@ fun PocketToolboxApp(
     onShortcutHandled: () -> Unit = {}
 ) {
     val navController = rememberNavController()
+    var lastSafeNavAtMs by remember { mutableStateOf(0L) }
+    val safeNavigate: (String) -> Unit = remember(navController) {
+        { route ->
+            val now = android.os.SystemClock.elapsedRealtime()
+            val curRoute = navController.currentBackStackEntry?.destination?.route
+            if (curRoute != route && now - lastSafeNavAtMs >= 450L) {
+                lastSafeNavAtMs = now
+                navController.navigate(route) {
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
     val settings by themePreferences.settings.collectAsState()
     val proxyState by proxyManager.state.collectAsState()
     val gfwRuleState by gfwRuleManager.state.collectAsState()
@@ -431,18 +444,18 @@ fun PocketToolboxApp(
                                 bottomExtraPadding = dockExtraPadding,
                                 onMoveTool = { from, to -> themePreferences.moveTool(from, to) },
                                 onDragActiveChange = { active -> isHomeDragging = active },
-                                onOpenScanner = { navController.navigate("tool/qr_scanner") },
+                                onOpenScanner = { safeNavigate("tool/qr_scanner") },
                                 onOpenTool = { toolId ->
                                     when (toolId) {
-                                        "base64" -> navController.navigate("tool/base64")
-                                        "browser" -> navController.navigate("tool/browser")
-                                        "novel_reader" -> navController.navigate("tool/novel_reader")
-                                        "downloader" -> navController.navigate("tool/downloader")
-                                        "qr" -> navController.navigate("tool/qr")
-                                        "format_factory" -> navController.navigate("tool/format_factory")
-                                        "compressor" -> navController.navigate("tool/compressor")
-                                        "pushgit" -> navController.navigate("tool/pushgit")
-                                        "ssh" -> navController.navigate("tool/ssh")
+                                        "base64" -> safeNavigate("tool/base64")
+                                        "browser" -> safeNavigate("tool/browser")
+                                        "novel_reader" -> safeNavigate("tool/novel_reader")
+                                        "downloader" -> safeNavigate("tool/downloader")
+                                        "qr" -> safeNavigate("tool/qr")
+                                        "format_factory" -> safeNavigate("tool/format_factory")
+                                        "compressor" -> safeNavigate("tool/compressor")
+                                        "pushgit" -> safeNavigate("tool/pushgit")
+                                        "ssh" -> safeNavigate("tool/ssh")
                                     }
                                 }
                             )
@@ -450,13 +463,13 @@ fun PocketToolboxApp(
                                 settings = settings,
                                 proxyState = proxyState,
                                 bottomExtraPadding = dockExtraPadding,
-                                onOpenThemeSettings = { navController.navigate("settings/theme") },
-                                onOpenLayoutSettings = { navController.navigate("settings/layout") },
-                                onOpenProxySettings = { navController.navigate("settings/proxy") },
-                                onOpenStorageSettings = { navController.navigate("settings/storage") },
-                                onOpenNotificationSettings = { navController.navigate("settings/notifications") },
-                                onOpenRootInstallSettings = { navController.navigate("settings/root_install") },
-                                onOpenAbout = { navController.navigate("settings/about") },
+                                onOpenThemeSettings = { safeNavigate("settings/theme") },
+                                onOpenLayoutSettings = { safeNavigate("settings/layout") },
+                                onOpenProxySettings = { safeNavigate("settings/proxy") },
+                                onOpenStorageSettings = { safeNavigate("settings/storage") },
+                                onOpenNotificationSettings = { safeNavigate("settings/notifications") },
+                                onOpenRootInstallSettings = { safeNavigate("settings/root_install") },
+                                onOpenAbout = { safeNavigate("settings/about") },
                                 onOpenUpdateUrl = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") },
                                 activeJavaProxy = { proxyManager.activeJavaProxy() }
                             )

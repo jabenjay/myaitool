@@ -88,16 +88,17 @@ struct LegadoReaderView: View {
         .navigationTitle("阅读")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            sources = LegadoBookSourceManager.shared.loadSources()
-            savedImports = LegadoBookSourceManager.shared.loadSavedImports()
-            orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
             activeSourceName = LegadoBookSourceManager.shared.activeSourceName
             reloadBookshelf()
-            if sources.isEmpty {
-                Task {
+            Task {
+                let loadedSources = await LegadoBookSourceManager.shared.loadSourcesAsync()
+                sources = loadedSources
+                savedImports = await LegadoBookSourceManager.shared.loadSavedImportsAsync()
+                orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
+                if loadedSources.isEmpty {
                     isSyncingSources = true
-                    if let loaded = try? await LegadoBookSourceManager.shared.syncAllPresets() {
-                        sources = loaded
+                    if let synced = try? await LegadoBookSourceManager.shared.syncAllPresets() {
+                        sources = synced
                     }
                     isSyncingSources = false
                 }

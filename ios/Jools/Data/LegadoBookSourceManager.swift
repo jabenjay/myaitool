@@ -246,7 +246,35 @@ final class LegadoBookSourceManager {
         return parseSourcesJson(raw)
     }
 
+    private var cachedSources: [LegadoBookSource]? = nil
+
+    func loadSourcesAsync() async -> [LegadoBookSource] {
+        if let cached = cachedSources { return cached }
+        let url = sourcesFileURL
+        let loaded = await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: url),
+                  let list = try? JSONDecoder().decode([LegadoBookSource].self, from: data) else {
+                return [LegadoBookSource]()
+            }
+            return list
+        }.value
+        cachedSources = loaded
+        return loaded
+    }
+
+    func loadSavedImportsAsync() async -> [LegadoSavedImport] {
+        let url = savedImportsFileURL
+        return await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: url),
+                  let list = try? JSONDecoder().decode([LegadoSavedImport].self, from: data) else {
+                return [LegadoSavedImport]()
+            }
+            return list.sorted { $0.updatedAt > $1.updatedAt }
+        }.value
+    }
+
     func saveSources(_ sources: [LegadoBookSource]) {
+        cachedSources = sources
         if let data = try? JSONEncoder().encode(sources) {
             try? data.write(to: sourcesFileURL, options: .atomic)
         }
