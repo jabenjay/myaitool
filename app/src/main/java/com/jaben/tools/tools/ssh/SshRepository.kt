@@ -36,7 +36,9 @@ data class SshServerProfile(
     val keyId: String = "",
     val privateKey: String = "",
     val keyPassphrase: String = "",
-    val lastConnectedAtMs: Long = 0L
+    val lastConnectedAtMs: Long = 0L,
+    val groupName: String = "",
+    val tags: List<String> = emptyList()
 )
 
 class SshRepository(context: Context) {
@@ -127,7 +129,17 @@ class SshRepository(context: Context) {
                             keyId = o.optString("keyId"),
                             privateKey = o.optString("privateKey"),
                             keyPassphrase = o.optString("keyPassphrase"),
-                            lastConnectedAtMs = o.optLong("lastConnectedAtMs", 0L)
+                            lastConnectedAtMs = o.optLong("lastConnectedAtMs", 0L),
+                            groupName = o.optString("groupName", "").trim(),
+                            tags = buildList {
+                                val tArr = o.optJSONArray("tags")
+                                if (tArr != null) {
+                                    for (j in 0 until tArr.length()) {
+                                        val t = tArr.optString(j, "").trim()
+                                        if (t.isNotBlank() && !contains(t)) add(t)
+                                    }
+                                }
+                            }
                         )
                     )
                 }
@@ -151,6 +163,8 @@ class SshRepository(context: Context) {
                     put("privateKey", s.privateKey)
                     put("keyPassphrase", s.keyPassphrase)
                     put("lastConnectedAtMs", s.lastConnectedAtMs)
+                    put("groupName", s.groupName)
+                    put("tags", JSONArray().apply { s.tags.forEach { put(it) } })
                 }
             )
         }
@@ -232,7 +246,105 @@ class SshRepository(context: Context) {
         return updated
     }
 
+    fun loadGroups(): List<String> {
+        val raw = prefs.getString(KEY_GROUPS, null)
+        val saved = if (!raw.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+            }.getOrDefault(emptyList())
+        } else emptyList()
+        val fromServers = loadServers().mapNotNull { it.groupName.trim().takeIf { g -> g.isNotBlank() } }
+        return (saved + fromServers).distinct()
+    }
+
+    fun saveGroups(groups: List<String>) {
+        val arr = JSONArray()
+        groups.map { it.trim() }.filter { it.isNotBlank() }.distinct().forEach { arr.put(it) }
+        prefs.edit().putString(KEY_GROUPS, arr.toString()).apply()
+    }
+
+    fun addGroup(name: String): List<String> {
+        val clean = name.trim()
+        if (clean.isBlank()) return loadGroups()
+        val updated = (loadGroups() + clean).distinct()
+        saveGroups(updated)
+        return updated
+    }
+
+    fun renameGroup(oldName: String, newName: String): Pair<List<String>, List<SshServerProfile>> {
+        val cleanNew = newName.trim()
+        if (cleanNew.isBlank() || oldName == cleanNew) return loadGroups() to loadServers()
+        val updatedGroups = loadGroups().map { if (it == oldName) cleanNew else it }.distinct()
+        saveGroups(updatedGroups)
+        val updatedServers = loadServers().map { s ->
+            if (s.groupName == oldName) s.copy(groupName = cleanNew) else s
+        }
+        saveServers(updatedServers)
+        return updatedGroups to updatedServers
+    }
+
+    fun deleteGroup(name: String): Pair<List<String>, List<SshServerProfile>> {
+        val updatedGroups = loadGroups().filterNot { it == name }
+        saveGroups(updatedGroups)
+        val updatedServers = loadServers().map { s ->
+            if (s.groupName == name) s.copy(groupName = "") else s
+        }
+        saveServers(updatedServers)
+        return updatedGroups to updatedServers
+    }
+
+    fun loadTags(): List<String> {
+        val raw = prefs.getString(KEY_TAGS, null)
+        val saved = if (!raw.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+            }.getOrDefault(emptyList())
+        } else emptyList()
+        val fromServers = loadServers().flatMap { it.tags }.map { it.trim() }.filter { it.isNotBlank() }
+        return (saved + fromServers).distinct()
+    }
+
+    fun saveTags(tags: List<String>) {
+        val arr = JSONArray()
+        tags.map { it.trim() }.filter { it.isNotBlank() }.distinct().forEach { arr.put(it) }
+        prefs.edit().putString(KEY_TAGS, arr.toString()).apply()
+    }
+
+    fun addTag(name: String): List<String> {
+        val clean = name.trim()
+        if (clean.isBlank()) return loadTags()
+        val updated = (loadTags() + clean).distinct()
+        saveTags(updated)
+        return updated
+    }
+
+    fun renameTag(oldName: String, newName: String): Pair<List<String>, List<SshServerProfile>> {
+        val cleanNew = newName.trim()
+        if (cleanNew.isBlank() || oldName == cleanNew) return loadTags() to loadServers()
+        val updatedTags = loadTags().map { if (it == oldName) cleanNew else it }.distinct()
+        saveTags(updatedTags)
+        val updatedServers = loadServers().map { s ->
+            if (oldName in s.tags) s.copy(tags = s.tags.map { if (it == oldName) cleanNew else it }.distinct()) else s
+        }
+        saveServers(updatedServers)
+        return updatedTags to updatedServers
+    }
+
+    fun deleteTag(name: String): Pair<List<String>, List<SshServerProfile>> {
+        val updatedTags = loadTags().filterNot { it == name }
+        saveTags(updatedTags)
+        val updatedServers = loadServers().map { s ->
+            if (name in s.tags) s.copy(tags = s.tags.filterNot { it == name }) else s
+        }
+        saveServers(updatedServers)
+        return updatedTags to updatedServers
+    }
+
     private companion object {
+        const val KEY_GROUPS = "ssh_groups_json"
+        const val KEY_TAGS = "ssh_tags_json"
         const val KEY_SERVERS = "ssh_servers_json"
         const val KEY_SSH_KEYS = "ssh_keys_json"
         const val KEY_QUICK_CMDS = "ssh_quick_cmds_json"

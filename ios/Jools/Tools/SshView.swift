@@ -64,6 +64,7 @@ private enum SshIosPage {
     case serverEditor
     case keyManager
     case keyEditor
+    case groupTagManager
     case terminal
     case sftpFiles
 }
@@ -87,6 +88,18 @@ struct SshView: View {
     @State private var draftExistingPassphrase = ""
     @State private var draftPassphraseInput = ""
     @State private var draftLastConnected: TimeInterval = 0
+    @State private var draftGroupName = ""
+    @State private var draftTags: [String] = []
+    @State private var editorNewGroupInput = ""
+    @State private var editorNewTagInput = ""
+
+    @State private var selectedGroupFilter: String? = nil
+    @State private var selectedTagFilter: String? = nil
+    @State private var mgrGroupInput = ""
+    @State private var mgrTagInput = ""
+    @State private var renamingGroupOld: String? = nil
+    @State private var renamingTagOld: String? = nil
+    @State private var groupTagRenameDraft = ""
 
     // Key editor state
     @State private var keyReturnToServerEditor = false
@@ -166,6 +179,7 @@ struct SshView: View {
                 case .serverEditor: serverEditorView
                 case .keyManager: keyManagerView
                 case .keyEditor: keyEditorView
+                case .groupTagManager: groupTagManagerView
                 case .terminal: terminalView
                 case .sftpFiles: sftpFilesView
                 }
@@ -318,6 +332,7 @@ struct SshView: View {
         case .serverList: return "SSH 工具"
         case .serverEditor: return editingServerId == nil ? "添加主机" : "编辑主机"
         case .keyManager: return "私钥管理"
+        case .groupTagManager: return "分组与标签"
         case .keyEditor: return "添加新密钥"
         case .terminal: return activeProfile?.name ?? "SSH 终端"
         case .sftpFiles: return "文件管理"
@@ -328,6 +343,7 @@ struct SshView: View {
     private var toolbarActions: some View {
         switch page {
         case .serverList:
+            Button { page = .groupTagManager } label: { Image(systemName: "tag") }
             Button { page = .keyManager } label: { Image(systemName: "key.fill") }
             Button { openServerEditor(nil) } label: { Image(systemName: "plus") }
         case .keyManager:
@@ -361,6 +377,7 @@ struct SshView: View {
         case .serverList: dismiss()
         case .serverEditor: page = .serverList
         case .keyManager: page = .serverList
+        case .groupTagManager: page = .serverList
         case .keyEditor: page = keyReturnToServerEditor ? .serverEditor : .keyManager
         case .sftpFiles:
             if currentPath != "/" && !currentPath.isEmpty {
@@ -394,7 +411,52 @@ struct SshView: View {
                     .padding(28)
                     .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 22)
                 } else {
-                    ForEach(repo.servers) { server in
+                    if !repo.groups.isEmpty || !repo.tags.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !repo.groups.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        sshFilterPill("全部分组", selected: selectedGroupFilter == nil) {
+                                            selectedGroupFilter = nil
+                                        }
+                                        ForEach(repo.groups, id: \.self) { g in
+                                            sshFilterPill(g, selected: selectedGroupFilter == g) {
+                                                selectedGroupFilter = (selectedGroupFilter == g) ? nil : g
+                                            }
+                                        }
+                                        if repo.servers.contains(where: { $0.groupName.isEmpty }) {
+                                            sshFilterPill("未分组", selected: selectedGroupFilter == "__UNGROUPED__") {
+                                                selectedGroupFilter = (selectedGroupFilter == "__UNGROUPED__") ? nil : "__UNGROUPED__"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !repo.tags.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(repo.tags, id: \.self) { t in
+                                            sshFilterPill("#\(t)", selected: selectedTagFilter == t) {
+                                                selectedTagFilter = (selectedTagFilter == t) ? nil : t
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let filteredServers = repo.servers.filter { s in
+                        let groupOk: Bool = {
+                            switch selectedGroupFilter {
+                            case nil: return true
+                            case "__UNGROUPED__": return s.groupName.isEmpty
+                            default: return s.groupName == selectedGroupFilter
+                            }
+                        }()
+                        let tagOk = selectedTagFilter == nil || s.tags.contains(selectedTagFilter!)
+                        return groupOk && tagOk
+                    }
+                    ForEach(filteredServers) { server in
                         Button { connect(server) } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "terminal.fill")
@@ -412,6 +474,32 @@ struct SshView: View {
                                     Text(server.authType.label)
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundColor(.accentColor)
+                                    if !server.groupName.isEmpty || !server.tags.isEmpty {
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 6) {
+                                                if !server.groupName.isEmpty {
+                                                    Text(server.groupName)
+                                                        .font(.system(size: 10.5, weight: .semibold))
+                                                        .foregroundColor(.primary)
+                                                        .padding(.horizontal, 7)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color.secondary.opacity(0.16))
+                                                        .clipShape(Capsule())
+                                                        .lineLimit(1)
+                                                }
+                                                ForEach(server.tags, id: \.self) { t in
+                                                    Text("#\(t)")
+                                                        .font(.system(size: 10.5, weight: .medium))
+                                                        .foregroundColor(.accentColor)
+                                                        .padding(.horizontal, 7)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color.accentColor.opacity(0.14))
+                                                        .clipShape(Capsule())
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 Spacer(minLength: 4)
                                 Button { openServerEditor(server) } label: {
@@ -500,6 +588,68 @@ struct SshView: View {
                 }
             }
 
+            Section("分组与标签") {
+                Picker("所属分组", selection: $draftGroupName) {
+                    Text("未分组").tag("")
+                    ForEach(repo.groups, id: \.self) { g in
+                        Text(g).tag(g)
+                    }
+                }
+                HStack(spacing: 8) {
+                    TextField("新建分组名称", text: $editorNewGroupInput)
+                    Button("添加") {
+                        let clean = editorNewGroupInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !clean.isEmpty else { return }
+                        repo.addGroup(clean)
+                        draftGroupName = clean
+                        editorNewGroupInput = ""
+                    }
+                    .disabled(editorNewGroupInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if !repo.tags.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(repo.tags, id: \.self) { t in
+                                let selected = draftTags.contains(t)
+                                Button {
+                                    if selected {
+                                        draftTags.removeAll { $0 == t }
+                                    } else {
+                                        draftTags.append(t)
+                                    }
+                                } label: {
+                                    Text("#\(t)")
+                                        .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(selected ? Color.accentColor : Color.secondary.opacity(0.15))
+                                        .foregroundColor(selected ? .white : .primary)
+                                        .clipShape(Capsule())
+                                        .lineLimit(1)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("新建标签（如 Linux）", text: $editorNewTagInput)
+                    Button("添加") {
+                        let clean = editorNewTagInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !clean.isEmpty else { return }
+                        repo.addTag(clean)
+                        if !draftTags.contains(clean) {
+                            draftTags.append(clean)
+                        }
+                        editorNewTagInput = ""
+                    }
+                    .disabled(editorNewTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+
             Section {
                 Button("保存主机配置") {
                     let p = min(65535, max(1, Int(draftPort) ?? 22))
@@ -514,7 +664,9 @@ struct SshView: View {
                         password: draftPassword,
                         keyId: draftKeyId,
                         keyPassphrase: finalPass,
-                        lastConnectedAt: draftLastConnected
+                        lastConnectedAt: draftLastConnected,
+                        groupName: draftGroupName.trimmingCharacters(in: .whitespacesAndNewlines),
+                        tags: draftTags
                     )
                     repo.upsertServer(item)
                     page = .serverList
@@ -526,6 +678,131 @@ struct SshView: View {
                     (draftAuthType == .privateKey && draftKeyId.isEmpty)
                 )
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sshFilterPill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(selected ? Color.accentColor : Color.secondary.opacity(0.14))
+                .foregroundColor(selected ? .white : .primary)
+                .clipShape(Capsule())
+                .lineLimit(1)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Group & Tag Manager
+    private var groupTagManagerView: some View {
+        List {
+            Section("分组管理（\(repo.groups.count)）") {
+                HStack(spacing: 8) {
+                    TextField("输入新分组名称", text: $mgrGroupInput)
+                    Button("添加") {
+                        repo.addGroup(mgrGroupInput)
+                        mgrGroupInput = ""
+                    }
+                    .disabled(mgrGroupInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if repo.groups.isEmpty {
+                    Text("暂无分组").font(.system(size: 13)).foregroundColor(.secondary)
+                } else {
+                    ForEach(repo.groups, id: \.self) { g in
+                        let count = repo.servers.filter { $0.groupName == g }.count
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(g).font(.system(size: 15, weight: .semibold))
+                                Text("\(count) 台主机").font(.system(size: 11.5)).foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Button {
+                                groupTagRenameDraft = g
+                                renamingGroupOld = g
+                            } label: {
+                                Image(systemName: "pencil").font(.system(size: 14))
+                            }
+                            .buttonStyle(.borderless)
+                            Button(role: .destructive) {
+                                repo.deleteGroup(g)
+                                if selectedGroupFilter == g { selectedGroupFilter = nil }
+                            } label: {
+                                Image(systemName: "trash").font(.system(size: 14)).foregroundColor(.red)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+
+            Section("标签管理（\(repo.tags.count)）") {
+                HStack(spacing: 8) {
+                    TextField("输入新标签名称", text: $mgrTagInput)
+                    Button("添加") {
+                        repo.addTag(mgrTagInput)
+                        mgrTagInput = ""
+                    }
+                    .disabled(mgrTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if repo.tags.isEmpty {
+                    Text("暂无标签").font(.system(size: 13)).foregroundColor(.secondary)
+                } else {
+                    ForEach(repo.tags, id: \.self) { t in
+                        let count = repo.servers.filter { $0.tags.contains(t) }.count
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("#\(t)").font(.system(size: 15, weight: .semibold)).foregroundColor(.accentColor)
+                                Text("\(count) 台主机").font(.system(size: 11.5)).foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Button {
+                                groupTagRenameDraft = t
+                                renamingTagOld = t
+                            } label: {
+                                Image(systemName: "pencil").font(.system(size: 14))
+                            }
+                            .buttonStyle(.borderless)
+                            Button(role: .destructive) {
+                                repo.deleteTag(t)
+                                if selectedTagFilter == t { selectedTagFilter = nil }
+                            } label: {
+                                Image(systemName: "trash").font(.system(size: 14)).foregroundColor(.red)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .alert("重命名分组", isPresented: Binding(get: { renamingGroupOld != nil }, set: { if !$0 { renamingGroupOld = nil } })) {
+            TextField("分组名称", text: $groupTagRenameDraft)
+            Button("保存") {
+                if let old = renamingGroupOld {
+                    repo.renameGroup(from: old, to: groupTagRenameDraft)
+                    if selectedGroupFilter == old {
+                        selectedGroupFilter = groupTagRenameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+                renamingGroupOld = nil
+            }
+            Button("取消", role: .cancel) { renamingGroupOld = nil }
+        }
+        .alert("重命名标签", isPresented: Binding(get: { renamingTagOld != nil }, set: { if !$0 { renamingTagOld = nil } })) {
+            TextField("标签名称", text: $groupTagRenameDraft)
+            Button("保存") {
+                if let old = renamingTagOld {
+                    repo.renameTag(from: old, to: groupTagRenameDraft)
+                    if selectedTagFilter == old {
+                        selectedTagFilter = groupTagRenameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+                renamingTagOld = nil
+            }
+            Button("取消", role: .cancel) { renamingTagOld = nil }
         }
     }
 
@@ -1068,6 +1345,10 @@ struct SshView: View {
         draftExistingPassphrase = profile?.keyPassphrase ?? ""
         draftPassphraseInput = ""
         draftLastConnected = profile?.lastConnectedAt ?? 0
+        draftGroupName = profile?.groupName ?? ""
+        draftTags = profile?.tags ?? []
+        editorNewGroupInput = ""
+        editorNewTagInput = ""
         page = .serverEditor
     }
 

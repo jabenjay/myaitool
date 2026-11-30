@@ -25,6 +25,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
@@ -154,11 +157,12 @@ private enum class SshPage {
     SERVER_EDITOR,
     KEY_MANAGER,
     KEY_EDITOR,
+    GROUP_TAG_MANAGER,
     TERMINAL,
     SFTP_FILES
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SshScreen(
     onBack: () -> Unit,
@@ -173,6 +177,21 @@ fun SshScreen(
     var page by remember { mutableStateOf(SshPage.SERVER_LIST) }
     var servers by remember { mutableStateOf(repo.loadServers()) }
     var sshKeys by remember { mutableStateOf(repo.loadKeys()) }
+    var sshGroups by remember { mutableStateOf(repo.loadGroups()) }
+    var sshTags by remember { mutableStateOf(repo.loadTags()) }
+    var selectedGroupFilter by remember { mutableStateOf<String?>(null) }
+    var selectedTagFilter by remember { mutableStateOf<String?>(null) }
+
+    var draftGroupName by remember { mutableStateOf("") }
+    var draftTags by remember { mutableStateOf<List<String>>(emptyList()) }
+    var editorNewGroupInput by remember { mutableStateOf("") }
+    var editorNewTagInput by remember { mutableStateOf("") }
+
+    var mgrGroupInput by remember { mutableStateOf("") }
+    var mgrTagInput by remember { mutableStateOf("") }
+    var renamingGroupTarget by remember { mutableStateOf<String?>(null) }
+    var renamingTagTarget by remember { mutableStateOf<String?>(null) }
+    var groupTagRenameDraft by remember { mutableStateOf("") }
 
     // Server editor draft state (persisted across jump to KEY_EDITOR and back!)
     var editingServerId by remember { mutableStateOf<String?>(null) }
@@ -365,6 +384,10 @@ fun SshScreen(
         draftExistingPassphrase = profile?.keyPassphrase ?: ""
         draftPassphraseInput = ""
         draftLastConnected = profile?.lastConnectedAtMs ?: 0L
+        draftGroupName = profile?.groupName ?: ""
+        draftTags = profile?.tags ?: emptyList()
+        editorNewGroupInput = ""
+        editorNewTagInput = ""
         page = SshPage.SERVER_EDITOR
     }
 
@@ -454,6 +477,7 @@ fun SshScreen(
             SshPage.SERVER_LIST -> onBack()
             SshPage.SERVER_EDITOR -> page = SshPage.SERVER_LIST
             SshPage.KEY_MANAGER -> page = SshPage.SERVER_LIST
+            SshPage.GROUP_TAG_MANAGER -> page = SshPage.SERVER_LIST
             SshPage.KEY_EDITOR -> page = if (keyReturnToServerEditor) SshPage.SERVER_EDITOR else SshPage.KEY_MANAGER
             SshPage.SFTP_FILES -> {
                 if (currentPath != "/" && currentPath.isNotBlank()) {
@@ -559,6 +583,7 @@ fun SshScreen(
                         SshPage.SERVER_LIST -> "SSH 工具"
                         SshPage.SERVER_EDITOR -> if (editingServerId == null) "添加主机" else "编辑主机"
                         SshPage.KEY_MANAGER -> "私钥管理"
+                        SshPage.GROUP_TAG_MANAGER -> "分组与标签"
                         SshPage.KEY_EDITOR -> "添加新密钥"
                         SshPage.TERMINAL -> activeProfile?.name ?: "SSH 终端"
                         SshPage.SFTP_FILES -> "文件管理 · ${activeProfile?.name ?: ""}"
@@ -591,6 +616,13 @@ fun SshScreen(
 
             when (page) {
                 SshPage.SERVER_LIST -> {
+                    IconButton(onClick = {
+                        sshGroups = repo.loadGroups()
+                        sshTags = repo.loadTags()
+                        page = SshPage.GROUP_TAG_MANAGER
+                    }) {
+                        Icon(Icons.Rounded.Label, contentDescription = "分组与标签", tint = MaterialTheme.colorScheme.onSurface)
+                    }
                     IconButton(onClick = { page = SshPage.KEY_MANAGER }) {
                         Icon(Icons.Rounded.Key, contentDescription = "私钥管理", tint = MaterialTheme.colorScheme.onSurface)
                     }
@@ -600,6 +632,144 @@ fun SshScreen(
                         Text("添加")
                     }
                 }
+                SshPage.GROUP_TAG_MANAGER -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // 分组管理
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = visuals.cardContainerColor),
+                            modifier = Modifier.fillMaxWidth().liquidGlassSurface(20.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("分组管理 (${sshGroups.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = mgrGroupInput,
+                                        onValueChange = { mgrGroupInput = it },
+                                        label = { Text("输入新分组名称") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        enabled = mgrGroupInput.isNotBlank(),
+                                        onClick = {
+                                            sshGroups = repo.addGroup(mgrGroupInput)
+                                            mgrGroupInput = ""
+                                        }
+                                    ) { Text("添加", maxLines = 1) }
+                                }
+                                if (sshGroups.isEmpty()) {
+                                    Text("暂无分组", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    sshGroups.forEach { g ->
+                                        val count = servers.count { it.groupName == g }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(g, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                                                Text("$count 台主机", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            IconButton(onClick = {
+                                                groupTagRenameDraft = g
+                                                renamingGroupTarget = g
+                                            }) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = "重命名", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(onClick = {
+                                                val (ng, ns) = repo.deleteGroup(g)
+                                                sshGroups = ng
+                                                servers = ns
+                                                if (selectedGroupFilter == g) selectedGroupFilter = null
+                                            }) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    }
+                                }
+                            }
+                        }
+
+                        // 标签管理
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = visuals.cardContainerColor),
+                            modifier = Modifier.fillMaxWidth().liquidGlassSurface(20.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("标签管理 (${sshTags.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = mgrTagInput,
+                                        onValueChange = { mgrTagInput = it },
+                                        label = { Text("输入新标签名称") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        enabled = mgrTagInput.isNotBlank(),
+                                        onClick = {
+                                            sshTags = repo.addTag(mgrTagInput)
+                                            mgrTagInput = ""
+                                        }
+                                    ) { Text("添加", maxLines = 1) }
+                                }
+                                if (sshTags.isEmpty()) {
+                                    Text("暂无标签", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    sshTags.forEach { t ->
+                                        val count = servers.count { t in it.tags }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("#$t", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                                                Text("$count 台主机", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            IconButton(onClick = {
+                                                groupTagRenameDraft = t
+                                                renamingTagTarget = t
+                                            }) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = "重命名", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(onClick = {
+                                                val (nt, ns) = repo.deleteTag(t)
+                                                sshTags = nt
+                                                servers = ns
+                                                if (selectedTagFilter == t) selectedTagFilter = null
+                                            }) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 SshPage.KEY_MANAGER -> {
                     FilledTonalButton(onClick = { openKeyEditor(returnToServer = false) }) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -688,12 +858,79 @@ fun SshScreen(
                             }
                         }
                     } else {
+                        val filteredServers = remember(servers, selectedGroupFilter, selectedTagFilter) {
+                            servers.filter { s ->
+                                val groupOk = when (selectedGroupFilter) {
+                                    null -> true
+                                    "__UNGROUPED__" -> s.groupName.isBlank()
+                                    else -> s.groupName == selectedGroupFilter
+                                }
+                                val tagOk = selectedTagFilter == null || selectedTagFilter in s.tags
+                                groupOk && tagOk
+                            }
+                        }
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (sshGroups.isNotEmpty() || sshTags.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (sshGroups.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            FilterChip(
+                                                selected = selectedGroupFilter == null,
+                                                onClick = { selectedGroupFilter = null },
+                                                label = { Text("全部分组", maxLines = 1) }
+                                            )
+                                            sshGroups.forEach { g ->
+                                                FilterChip(
+                                                    selected = selectedGroupFilter == g,
+                                                    onClick = { selectedGroupFilter = if (selectedGroupFilter == g) null else g },
+                                                    label = { Text(g, maxLines = 1) }
+                                                )
+                                            }
+                                            if (servers.any { it.groupName.isBlank() }) {
+                                                FilterChip(
+                                                    selected = selectedGroupFilter == "__UNGROUPED__",
+                                                    onClick = {
+                                                        selectedGroupFilter = if (selectedGroupFilter == "__UNGROUPED__") null else "__UNGROUPED__"
+                                                    },
+                                                    label = { Text("未分组", maxLines = 1) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (sshTags.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            sshTags.forEach { t ->
+                                                FilterChip(
+                                                    selected = selectedTagFilter == t,
+                                                    onClick = { selectedTagFilter = if (selectedTagFilter == t) null else t },
+                                                    label = { Text("#$t", maxLines = 1) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         LazyColumn(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(servers, key = { it.id }) { server ->
+                            items(filteredServers, key = { it.id }) { server ->
                                 Card(
                                     onClick = { connectToServer(server) },
                                     shape = RoundedCornerShape(22.dp),
@@ -749,6 +986,43 @@ fun SshScreen(
                                                 )
                                             }
                                         }
+                                        if (server.groupName.isNotBlank() || server.tags.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                if (server.groupName.isNotBlank()) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                                    ) {
+                                                        Text(
+                                                            text = server.groupName,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                        )
+                                                    }
+                                                }
+                                                server.tags.forEach { t ->
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                                    ) {
+                                                        Text(
+                                                            text = "#$t",
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                         Spacer(modifier = Modifier.height(10.dp))
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -769,6 +1043,7 @@ fun SshScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -907,6 +1182,104 @@ fun SshScreen(
                             )
                         }
 
+                        // 分组与标签选择
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = visuals.cardContainerColor),
+                            modifier = Modifier.fillMaxWidth().liquidGlassSurface(18.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("所属分组", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = draftGroupName.isBlank(),
+                                        onClick = { draftGroupName = "" },
+                                        label = { Text("未分组", maxLines = 1) }
+                                    )
+                                    sshGroups.forEach { g ->
+                                        FilterChip(
+                                            selected = draftGroupName == g,
+                                            onClick = { draftGroupName = if (draftGroupName == g) "" else g },
+                                            label = { Text(g, maxLines = 1) }
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = editorNewGroupInput,
+                                        onValueChange = { editorNewGroupInput = it },
+                                        label = { Text("新建分组") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    FilledTonalButton(
+                                        enabled = editorNewGroupInput.isNotBlank(),
+                                        onClick = {
+                                            val clean = editorNewGroupInput.trim()
+                                            sshGroups = repo.addGroup(clean)
+                                            draftGroupName = clean
+                                            editorNewGroupInput = ""
+                                        }
+                                    ) {
+                                        Text("添加", maxLines = 1)
+                                    }
+                                }
+
+                                HorizontalDivider()
+
+                                Text("主机标签（可多选）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                if (sshTags.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        sshTags.forEach { t ->
+                                            val selected = t in draftTags
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = {
+                                                    draftTags = if (selected) draftTags - t else draftTags + t
+                                                },
+                                                label = { Text("#$t", maxLines = 1) }
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = editorNewTagInput,
+                                        onValueChange = { editorNewTagInput = it },
+                                        label = { Text("新建标签") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    FilledTonalButton(
+                                        enabled = editorNewTagInput.isNotBlank(),
+                                        onClick = {
+                                            val clean = editorNewTagInput.trim()
+                                            sshTags = repo.addTag(clean)
+                                            if (clean !in draftTags) draftTags = draftTags + clean
+                                            editorNewTagInput = ""
+                                        }
+                                    ) {
+                                        Text("添加", maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(6.dp))
                         Button(
                             enabled = draftHost.isNotBlank() && draftUsername.isNotBlank() &&
@@ -929,7 +1302,9 @@ fun SshScreen(
                                     keyId = draftKeyId,
                                     privateKey = "",
                                     keyPassphrase = finalPassphrase,
-                                    lastConnectedAtMs = draftLastConnected
+                                    lastConnectedAtMs = draftLastConnected,
+                                    groupName = draftGroupName.trim(),
+                                    tags = draftTags
                                 )
                                 servers = repo.upsertServer(saved)
                                 page = SshPage.SERVER_LIST
@@ -1716,6 +2091,68 @@ fun SshScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showSudoPasswordDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    renamingGroupTarget?.let { oldGroup ->
+        AlertDialog(
+            onDismissRequest = { renamingGroupTarget = null },
+            title = { Text("重命名分组") },
+            text = {
+                OutlinedTextField(
+                    value = groupTagRenameDraft,
+                    onValueChange = { groupTagRenameDraft = it },
+                    label = { Text("分组名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = groupTagRenameDraft.isNotBlank(),
+                    onClick = {
+                        val (ng, ns) = repo.renameGroup(oldGroup, groupTagRenameDraft)
+                        sshGroups = ng
+                        servers = ns
+                        if (selectedGroupFilter == oldGroup) selectedGroupFilter = groupTagRenameDraft.trim()
+                        renamingGroupTarget = null
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingGroupTarget = null }) { Text("取消") }
+            }
+        )
+    }
+
+    renamingTagTarget?.let { oldTag ->
+        AlertDialog(
+            onDismissRequest = { renamingTagTarget = null },
+            title = { Text("重命名标签") },
+            text = {
+                OutlinedTextField(
+                    value = groupTagRenameDraft,
+                    onValueChange = { groupTagRenameDraft = it },
+                    label = { Text("标签名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = groupTagRenameDraft.isNotBlank(),
+                    onClick = {
+                        val (nt, ns) = repo.renameTag(oldTag, groupTagRenameDraft)
+                        sshTags = nt
+                        servers = ns
+                        if (selectedTagFilter == oldTag) selectedTagFilter = groupTagRenameDraft.trim()
+                        renamingTagTarget = null
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingTagTarget = null }) { Text("取消") }
             }
         )
     }

@@ -59,6 +59,56 @@ struct SshServerProfile: Identifiable, Codable, Equatable {
     var keyId: String = ""
     var keyPassphrase: String = ""
     var lastConnectedAt: TimeInterval = 0
+    var groupName: String = ""
+    var tags: [String] = []
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, host, port, username, authType, password, keyId, keyPassphrase, lastConnectedAt, groupName, tags
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        name: String,
+        host: String,
+        port: Int = 22,
+        username: String = "root",
+        authType: SshAuthType = .password,
+        password: String = "",
+        keyId: String = "",
+        keyPassphrase: String = "",
+        lastConnectedAt: TimeInterval = 0,
+        groupName: String = "",
+        tags: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.host = host
+        self.port = port
+        self.username = username
+        self.authType = authType
+        self.password = password
+        self.keyId = keyId
+        self.keyPassphrase = keyPassphrase
+        self.lastConnectedAt = lastConnectedAt
+        self.groupName = groupName
+        self.tags = tags
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try c.decode(String.self, forKey: .name)
+        host = try c.decode(String.self, forKey: .host)
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? "root"
+        authType = try c.decodeIfPresent(SshAuthType.self, forKey: .authType) ?? .password
+        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+        keyId = try c.decodeIfPresent(String.self, forKey: .keyId) ?? ""
+        keyPassphrase = try c.decodeIfPresent(String.self, forKey: .keyPassphrase) ?? ""
+        lastConnectedAt = try c.decodeIfPresent(TimeInterval.self, forKey: .lastConnectedAt) ?? 0
+        groupName = try c.decodeIfPresent(String.self, forKey: .groupName) ?? ""
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+    }
 }
 
 @MainActor
@@ -68,14 +118,19 @@ final class SshRepository: ObservableObject {
     private let serversKey = "ssh_servers_json"
     private let keysKey = "ssh_keys_json"
     private let quickCmdsKey = "ssh_quick_commands_json"
+    private let groupsKey = "ssh_groups_list_v1"
+    private let tagsKey = "ssh_tags_list_v1"
 
     @Published var servers: [SshServerProfile] = []
     @Published var keys: [SshKeyItem] = []
     @Published var quickCommands: [SshQuickCommand] = []
+    @Published var groups: [String] = []
+    @Published var tags: [String] = []
 
     private init() {
         loadAll()
         loadQuickCommands()
+        loadGroupsAndTags()
     }
 
     private func loadAll() {
@@ -168,6 +223,108 @@ final class SshRepository: ObservableObject {
     func deleteQuickCommand(id: String) {
         quickCommands.removeAll { $0.id == id }
         saveQuickCommands()
+    }
+
+    private func loadGroupsAndTags() {
+        let savedGroups = defaults.stringArray(forKey: groupsKey) ?? []
+        let serverGroups = servers.map { $0.groupName.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        var gOut: [String] = []
+        for g in savedGroups + serverGroups where !g.isEmpty && !gOut.contains(g) {
+            gOut.append(g)
+        }
+        groups = gOut
+
+        let savedTags = defaults.stringArray(forKey: tagsKey) ?? []
+        let serverTags = servers.flatMap { $0.tags }.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        var tOut: [String] = []
+        for t in savedTags + serverTags where !t.isEmpty && !tOut.contains(t) {
+            tOut.append(t)
+        }
+        tags = tOut
+    }
+
+    private func saveGroups() {
+        defaults.set(groups, forKey: groupsKey)
+    }
+
+    private func saveTags() {
+        defaults.set(tags, forKey: tagsKey)
+    }
+
+    func addGroup(_ name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !groups.contains(clean) else { return }
+        groups.append(clean)
+        saveGroups()
+    }
+
+    func renameGroup(from oldName: String, to newName: String) {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, oldName != clean else { return }
+        var out: [String] = []
+        for g in groups.map({ $0 == oldName ? clean : $0 }) where !out.contains(g) {
+            out.append(g)
+        }
+        groups = out
+        saveGroups()
+        servers = servers.map { s in
+            var copy = s
+            if copy.groupName == oldName { copy.groupName = clean }
+            return copy
+        }
+        saveServers()
+    }
+
+    func deleteGroup(_ name: String) {
+        groups.removeAll { $0 == name }
+        saveGroups()
+        servers = servers.map { s in
+            var copy = s
+            if copy.groupName == name { copy.groupName = "" }
+            return copy
+        }
+        saveServers()
+    }
+
+    func addTag(_ name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !tags.contains(clean) else { return }
+        tags.append(clean)
+        saveTags()
+    }
+
+    func renameTag(from oldName: String, to newName: String) {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, oldName != clean else { return }
+        var out: [String] = []
+        for t in tags.map({ $0 == oldName ? clean : $0 }) where !out.contains(t) {
+            out.append(t)
+        }
+        tags = out
+        saveTags()
+        servers = servers.map { s in
+            var copy = s
+            if copy.tags.contains(oldName) {
+                var newTags: [String] = []
+                for t in copy.tags.map({ $0 == oldName ? clean : $0 }) where !newTags.contains(t) {
+                    newTags.append(t)
+                }
+                copy.tags = newTags
+            }
+            return copy
+        }
+        saveServers()
+    }
+
+    func deleteTag(_ name: String) {
+        tags.removeAll { $0 == name }
+        saveTags()
+        servers = servers.map { s in
+            var copy = s
+            copy.tags.removeAll { $0 == name }
+            return copy
+        }
+        saveServers()
     }
 
     func resolvePrivateKey(for profile: SshServerProfile) -> String {
