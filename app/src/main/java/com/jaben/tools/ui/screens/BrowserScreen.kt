@@ -2537,7 +2537,8 @@ fun BrowserScreen(
                                 onClick = {
                                     showMenuSheet = false
                                     val wv = webViewRef
-                                    if (wv == null || isBlankPage) {
+                                    val isBlankTab = tabs.firstOrNull { it.id == activeTabId }?.url == BLANK_TAB_URL
+                                    if (wv == null || isBlankTab) {
                                         Toast.makeText(context, "请先打开小说章节网页", Toast.LENGTH_SHORT).show()
                                         return@combinedClickable
                                     }
