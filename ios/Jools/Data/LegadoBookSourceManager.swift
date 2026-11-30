@@ -351,7 +351,7 @@ final class LegadoBookSourceManager {
                 }
             }
         }
-        if let fallback = await NovelReaderManager.shared.fetchChapter(from: chapterUrl) {
+        if let fallback = await NovelReaderManager.shared.fetchChapter(urlStr: chapterUrl) {
             return NovelChapterData(
                 url: fallback.url,
                 title: chapterTitleHint.isEmpty ? fallback.title : chapterTitleHint,
@@ -437,8 +437,9 @@ final class LegadoBookSourceManager {
         if let utf8 = String(data: data, encoding: .utf8), !utf8.lowercased().contains("charset=gb") {
             return utf8
         }
-        let cfEnc = CFStringConvertNSStringEncodingToEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
-        if let gbk = String(data: data, encoding: String.Encoding(rawValue: cfEnc)) {
+        let cfEnc = CFStringEncodings.GB_18030_2000
+        let nsEnc = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(cfEnc.rawValue))
+        if let gbk = String(data: data, encoding: String.Encoding(rawValue: nsEnc)) {
             return gbk
         }
         return String(data: data, encoding: .utf8) ?? ""

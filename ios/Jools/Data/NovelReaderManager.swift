@@ -333,6 +333,61 @@ final class NovelReaderManager {
         return nil
     }
 
+    @discardableResult
+    func toggleFavorite(id: String) -> Bool {
+        var list = getBookshelf()
+        guard let idx = list.firstIndex(where: { $0.id == id }) else { return false }
+        let newFav = !list[idx].isFavorite
+        if !newFav && list[idx].cachedChapters.isEmpty {
+            list.remove(at: idx)
+        } else {
+            list[idx].isFavorite = newFav
+            list[idx].updatedAt = Date().timeIntervalSince1970
+        }
+        saveBookshelf(list)
+        return newFav
+    }
+
+    func saveBookProgress(
+        bookTitle: String,
+        sourceHost: String,
+        chapter: NovelChapterData,
+        setFavorite: Bool
+    ) {
+        let id = makeBookId(bookTitle: bookTitle, url: chapter.url)
+        var list = getBookshelf()
+        let now = Date().timeIntervalSince1970
+        if let idx = list.firstIndex(where: { $0.id == id }) {
+            list[idx].currentChapterUrl = chapter.url
+            list[idx].currentChapterTitle = chapter.title
+            if let toc = chapter.tocUrl, !toc.isEmpty {
+                list[idx].tocUrl = toc
+            }
+            if setFavorite {
+                list[idx].isFavorite = true
+            }
+            if !chapter.paragraphs.isEmpty,
+               !list[idx].cachedChapters.contains(where: { $0.url == chapter.url }) {
+                list[idx].cachedChapters.append(chapter)
+            }
+            list[idx].updatedAt = now
+        } else {
+            let entry = NovelBookEntry(
+                id: id,
+                bookTitle: bookTitle,
+                sourceHost: sourceHost,
+                tocUrl: chapter.tocUrl,
+                currentChapterUrl: chapter.url,
+                currentChapterTitle: chapter.title,
+                isFavorite: setFavorite,
+                cachedChapters: chapter.paragraphs.isEmpty ? [] : [chapter],
+                updatedAt: now
+            )
+            list.insert(entry, at: 0)
+        }
+        saveBookshelf(list)
+    }
+
     func deleteBook(bookId: String) {
         let list = getBookshelf().filter { $0.id != bookId }
         saveBookshelf(list)

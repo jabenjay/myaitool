@@ -85,29 +85,15 @@ struct LegadoReaderView: View {
         }
         .fullScreenCover(item: $activeReaderChapter) { ch in
             NovelReaderView(
-                bookTitle: activeReaderBookTitle,
+                initialBookTitle: activeReaderBookTitle,
                 initialChapter: ch,
-                onFetchChapter: { url in
-                    if let idx = activeReaderToc.firstIndex(where: { $0.url == url }) {
-                        let prev = idx > 0 ? activeReaderToc[idx - 1].url : nil
-                        let next = idx + 1 < activeReaderToc.count ? activeReaderToc[idx + 1].url : nil
-                        return await LegadoBookSourceManager.shared.fetchChapter(
-                            source: activeReaderSource,
-                            chapterUrl: url,
-                            chapterTitleHint: activeReaderToc[idx].title,
-                            prevUrl: prev,
-                            nextUrl: next,
-                            tocUrl: ch.tocUrl
-                        )
-                    }
-                    return await NovelReaderManager.shared.fetchChapter(from: url)
-                },
-                onOpenToc: { _ in
-                    toastMsg = "请在书城详情页切换章节"
-                },
-                onBookshelfChanged: { reloadBookshelf() },
                 onClose: {
                     activeReaderChapter = nil
+                    reloadBookshelf()
+                },
+                onOpenBookshelf: {
+                    activeReaderChapter = nil
+                    selectedTab = 1
                     reloadBookshelf()
                 }
             )
@@ -326,56 +312,7 @@ struct LegadoReaderView: View {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                         ForEach(bookshelf) { item in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(alignment: .top) {
-                                    bookSpine(title: item.bookTitle, width: 42, height: 56)
-                                    Spacer()
-                                    HStack(spacing: 6) {
-                                        Button {
-                                            NovelReaderManager.shared.toggleFavorite(id: item.id)
-                                            reloadBookshelf()
-                                        } label: {
-                                            Image(systemName: item.isFavorite ? "star.fill" : "star")
-                                                .font(.system(size: 14))
-                                                .foregroundColor(item.isFavorite ? .orange : .secondary)
-                                        }
-                                        Button {
-                                            NovelReaderManager.shared.removeBook(id: item.id)
-                                            reloadBookshelf()
-                                        } label: {
-                                            Image(systemName: "trash")
-                                                .font(.system(size: 13.5))
-                                                .foregroundColor(.secondary)
-                                        }
-                                    }
-                                }
-                                Text(item.bookTitle)
-                                    .font(.system(size: 14, weight: .bold))
-                                    .lineLimit(1)
-                                Text(item.currentChapterTitle.isEmpty ? "点击继续阅读" : item.currentChapterTitle)
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                                HStack {
-                                    Text(item.sourceHost)
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    if !item.cachedChapters.isEmpty {
-                                        Text("缓存\(item.cachedChapters.count)章")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundColor(.accentColor)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(Color.accentColor.opacity(0.12))
-                                            .clipShape(RoundedRectangle(cornerRadius: 5))
-                                    }
-                                }
-                            }
-                            .padding(12)
-                            .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
-                            .onTapGesture { openShelfEntry(item) }
+                            bookshelfCard(item: item)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -383,6 +320,60 @@ struct LegadoReaderView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func bookshelfCard(item: NovelBookEntry) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                bookSpine(title: item.bookTitle, width: 42, height: 56)
+                Spacer()
+                HStack(spacing: 6) {
+                    Button {
+                        NovelReaderManager.shared.toggleFavorite(id: item.id)
+                        reloadBookshelf()
+                    } label: {
+                        Image(systemName: item.isFavorite ? "star.fill" : "star")
+                            .font(.system(size: 14))
+                            .foregroundColor(item.isFavorite ? .orange : .secondary)
+                    }
+                    Button {
+                        NovelReaderManager.shared.deleteBook(bookId: item.id)
+                        reloadBookshelf()
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13.5))
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            Text(item.bookTitle)
+                .font(.system(size: 14, weight: .bold))
+                .lineLimit(1)
+            Text(item.currentChapterTitle.isEmpty ? "点击继续阅读" : item.currentChapterTitle)
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            HStack {
+                Text(item.sourceHost)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                if !item.cachedChapters.isEmpty {
+                    Text("缓存\(item.cachedChapters.count)章")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.accentColor.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
+            }
+        }
+        .padding(12)
+        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+        .onTapGesture { openShelfEntry(item) }
     }
 
     // MARK: - 书城详情与目录 Sheet
@@ -517,7 +508,7 @@ struct LegadoReaderView: View {
     }
 
     private func reloadBookshelf() {
-        bookshelf = NovelReaderManager.shared.loadBookshelf()
+        bookshelf = NovelReaderManager.shared.getBookshelf()
     }
 
     private func runSearch() {
@@ -601,7 +592,7 @@ struct LegadoReaderView: View {
         }
         Task {
             toastMsg = "正在加载章节..."
-            if let fetched = await NovelReaderManager.shared.fetchChapter(from: entry.currentChapterUrl) {
+            if let fetched = await NovelReaderManager.shared.fetchChapter(urlStr: entry.currentChapterUrl) {
                 activeReaderSource = nil
                 activeReaderToc = []
                 activeReaderBookTitle = entry.bookTitle
