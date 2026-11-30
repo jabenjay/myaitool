@@ -927,7 +927,7 @@ object LegadoBookSourceManager {
                 .trim()
             val rawImg = extractMetaContent(html, "og:image")
                 .ifBlank {
-                    Regex("<div[^>]+(?:id=["']fmimg["']|class=["'][^"']*book-img[^"']*["'])[^>]*>[\\s\\S]*?<img[^>]+(?:data-original|data-src|src)=["']([^"']+)["']", RegexOption.IGNORE_CASE)
+                    Regex("""<div[^>]+(?:id=["']fmimg["']|class=["'][^"']*book-img[^"']*["'])[^>]*>[\s\S]*?<img[^>]+(?:data-original|data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                         .find(html)?.groupValues?.getOrNull(1).orEmpty()
                 }
             val cover = resolveUrl(cleanUrl, rawImg)
