@@ -1438,19 +1438,24 @@ fun PushGitScreen(
                 }
             }
             if (pat.isNotBlank() && targetRepo.isNotBlank()) {
-                loadingLogRunId = targetId
-                engine.fetchFailedRunLog(pat, targetRepo, targetId)
-                    .onSuccess { logText ->
-                        historyLogsCache[targetId] = logText
-                        val targetRun = historyRuns.firstOrNull { it.id == targetId }
-                        if (targetRun != null && expandedHistoryRunId == targetId && logText.lines().size > 500) {
-                            pendingSaveOversizedRun = targetRun to logText
-                        }
+                scope.launch {
+                    loadingLogRunId = targetId
+                    try {
+                        engine.fetchFailedRunLog(pat, targetRepo, targetId)
+                            .onSuccess { logText ->
+                                historyLogsCache[targetId] = logText
+                                val targetRun = historyRuns.firstOrNull { it.id == targetId }
+                                if (targetRun != null && expandedHistoryRunId == targetId && logText.lines().size > 500) {
+                                    pendingSaveOversizedRun = targetRun to logText
+                                }
+                            }
+                            .onFailure { err ->
+                                historyLogsCache[targetId] = "获取日志失败: ${err.message}"
+                            }
+                    } finally {
+                        if (loadingLogRunId == targetId) loadingLogRunId = null
                     }
-                    .onFailure { err ->
-                        historyLogsCache[targetId] = "获取日志失败: ${err.message}"
-                    }
-                if (loadingLogRunId == targetId) loadingLogRunId = null
+                }
             }
         }
 

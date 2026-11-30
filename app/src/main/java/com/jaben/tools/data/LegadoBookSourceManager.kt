@@ -442,7 +442,7 @@ object LegadoBookSourceManager {
                 }
             }
             if (paragraphs.size < 2) {
-                val fallback = NovelReaderManager.fetchChapterFromUrl(chapterUrl)
+                val fallback = NovelReaderManager.fetchChapter(chapterUrl)
                 if (fallback != null && fallback.paragraphs.isNotEmpty()) {
                     return@runCatching fallback.copy(
                         title = chapterTitleHint.ifBlank { fallback.title },

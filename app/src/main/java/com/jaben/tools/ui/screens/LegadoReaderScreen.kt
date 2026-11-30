@@ -115,7 +115,7 @@ fun LegadoReaderScreen(
     var searchResults by remember { mutableStateOf<List<LegadoSearchBook>>(emptyList()) }
     var selectedExploreSourceIdx by remember { mutableIntStateOf(0) }
 
-    var bookshelf by remember { mutableStateOf(NovelReaderManager.loadBookshelf(context)) }
+    var bookshelf by remember { mutableStateOf(NovelReaderManager.getBookshelf(context)) }
     var showSourcesSheet by remember { mutableStateOf(false) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
     var pasteJsonText by remember { mutableStateOf("") }
@@ -130,7 +130,7 @@ fun LegadoReaderScreen(
     var activeReaderToc by remember { mutableStateOf<List<LegadoTocChapter>>(emptyList()) }
 
     fun reloadBookshelf() {
-        bookshelf = NovelReaderManager.loadBookshelf(context)
+        bookshelf = NovelReaderManager.getBookshelf(context)
     }
 
     LaunchedEffect(Unit) {
@@ -159,20 +159,18 @@ fun LegadoReaderScreen(
     }
 
     fun addBookToShelf(book: LegadoSearchBook, chapter: NovelChapterData?) {
-        val host = runCatching { Uri.parse(book.bookUrl).host.orEmpty() }.getOrDefault(book.sourceName)
         val ch = chapter ?: NovelChapterData(
             url = book.bookUrl,
             title = book.lastChapter.ifBlank { "目录" },
             paragraphs = emptyList(),
             tocUrl = book.bookUrl
         )
-        NovelReaderManager.saveBookProgress(
-            context = context,
-            bookTitle = book.name,
-            sourceHost = host.ifBlank { book.sourceName },
-            chapter = ch,
-            setFavorite = true
-        )
+        val bookId = NovelReaderManager.makeBookId(book.name, ch.url)
+        if (!NovelReaderManager.isFavorite(context, bookId)) {
+            NovelReaderManager.toggleFavorite(context, book.name, ch)
+        } else {
+            NovelReaderManager.updateReadingProgress(context, book.name, ch)
+        }
         reloadBookshelf()
     }
 
@@ -216,7 +214,7 @@ fun LegadoReaderScreen(
         }
         scope.launch {
             Toast.makeText(context, "正在加载章节...", Toast.LENGTH_SHORT).show()
-            val fetched = NovelReaderManager.fetchChapterFromUrl(entry.currentChapterUrl)
+            val fetched = NovelReaderManager.fetchChapter(entry.currentChapterUrl)
             if (fetched != null) {
                 activeReaderSource = null
                 activeReaderToc = emptyList()
@@ -623,7 +621,15 @@ fun LegadoReaderScreen(
                                             Row {
                                                 IconButton(
                                                     onClick = {
-                                                        NovelReaderManager.toggleFavorite(context, item.id)
+                                                        val ch = item.cachedChapters.firstOrNull { it.url == item.currentChapterUrl }
+                                                            ?: item.cachedChapters.firstOrNull()
+                                                            ?: NovelChapterData(
+                                                                url = item.currentChapterUrl,
+                                                                title = item.currentChapterTitle,
+                                                                paragraphs = emptyList(),
+                                                                tocUrl = item.tocUrl
+                                                            )
+                                                        NovelReaderManager.toggleFavorite(context, item.bookTitle, ch)
                                                         reloadBookshelf()
                                                     },
                                                     modifier = Modifier.size(28.dp)
@@ -637,7 +643,7 @@ fun LegadoReaderScreen(
                                                 }
                                                 IconButton(
                                                     onClick = {
-                                                        NovelReaderManager.removeBook(context, item.id)
+                                                        NovelReaderManager.deleteBook(context, item.id)
                                                         reloadBookshelf()
                                                     },
                                                     modifier = Modifier.size(28.dp)
@@ -913,31 +919,15 @@ fun LegadoReaderScreen(
     // 全屏沉浸阅读器（复用 NovelReaderOverlay，书架进度完全互通）
     activeReaderChapter?.let { ch ->
         NovelReaderOverlay(
-            bookTitle = activeReaderBookTitle,
+            initialBookTitle = activeReaderBookTitle,
             initialChapter = ch,
-            onFetchChapter = { url ->
-                val idx = activeReaderToc.indexOfFirst { it.url == url }
-                if (idx >= 0) {
-                    LegadoBookSourceManager.fetchChapter(
-                        source = activeReaderSource,
-                        chapterUrl = url,
-                        chapterTitleHint = activeReaderToc[idx].title,
-                        prevUrl = activeReaderToc.getOrNull(idx - 1)?.url,
-                        nextUrl = activeReaderToc.getOrNull(idx + 1)?.url,
-                        tocUrl = ch.tocUrl
-                    )
-                } else {
-                    NovelReaderManager.fetchChapterFromUrl(url)
-                }
-            },
-            onOpenToc = { _ ->
-                if (activeReaderToc.isEmpty() && ch.tocUrl != null) {
-                    Toast.makeText(context, "请在书城详情页切换章节", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onBookshelfChanged = { reloadBookshelf() },
             onClose = {
                 activeReaderChapter = null
+                reloadBookshelf()
+            },
+            onOpenBookshelf = {
+                activeReaderChapter = null
+                selectedTab = 1
                 reloadBookshelf()
             }
         )
