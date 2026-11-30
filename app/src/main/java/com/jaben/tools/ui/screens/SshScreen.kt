@@ -86,6 +86,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
@@ -632,144 +633,6 @@ fun SshScreen(
                         Text("添加")
                     }
                 }
-                SshPage.GROUP_TAG_MANAGER -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        // 分组管理
-                        Card(
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = visuals.cardContainerColor),
-                            modifier = Modifier.fillMaxWidth().liquidGlassSurface(20.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text("分组管理 (${sshGroups.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = mgrGroupInput,
-                                        onValueChange = { mgrGroupInput = it },
-                                        label = { Text("输入新分组名称") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(
-                                        enabled = mgrGroupInput.isNotBlank(),
-                                        onClick = {
-                                            sshGroups = repo.addGroup(mgrGroupInput)
-                                            mgrGroupInput = ""
-                                        }
-                                    ) { Text("添加", maxLines = 1) }
-                                }
-                                if (sshGroups.isEmpty()) {
-                                    Text("暂无分组", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                } else {
-                                    sshGroups.forEach { g ->
-                                        val count = servers.count { it.groupName == g }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(g, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                                                Text("$count 台主机", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                            IconButton(onClick = {
-                                                groupTagRenameDraft = g
-                                                renamingGroupTarget = g
-                                            }) {
-                                                Icon(Icons.Rounded.Edit, contentDescription = "重命名", modifier = Modifier.size(18.dp))
-                                            }
-                                            IconButton(onClick = {
-                                                val (ng, ns) = repo.deleteGroup(g)
-                                                sshGroups = ng
-                                                servers = ns
-                                                if (selectedGroupFilter == g) selectedGroupFilter = null
-                                            }) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                            }
-                                        }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                    }
-                                }
-                            }
-                        }
-
-                        // 标签管理
-                        Card(
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = visuals.cardContainerColor),
-                            modifier = Modifier.fillMaxWidth().liquidGlassSurface(20.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text("标签管理 (${sshTags.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = mgrTagInput,
-                                        onValueChange = { mgrTagInput = it },
-                                        label = { Text("输入新标签名称") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(
-                                        enabled = mgrTagInput.isNotBlank(),
-                                        onClick = {
-                                            sshTags = repo.addTag(mgrTagInput)
-                                            mgrTagInput = ""
-                                        }
-                                    ) { Text("添加", maxLines = 1) }
-                                }
-                                if (sshTags.isEmpty()) {
-                                    Text("暂无标签", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                } else {
-                                    sshTags.forEach { t ->
-                                        val count = servers.count { t in it.tags }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("#$t", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                                                Text("$count 台主机", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                            IconButton(onClick = {
-                                                groupTagRenameDraft = t
-                                                renamingTagTarget = t
-                                            }) {
-                                                Icon(Icons.Rounded.Edit, contentDescription = "重命名", modifier = Modifier.size(18.dp))
-                                            }
-                                            IconButton(onClick = {
-                                                val (nt, ns) = repo.deleteTag(t)
-                                                sshTags = nt
-                                                servers = ns
-                                                if (selectedTagFilter == t) selectedTagFilter = null
-                                            }) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                            }
-                                        }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 SshPage.KEY_MANAGER -> {
                     FilledTonalButton(onClick = { openKeyEditor(returnToServer = false) }) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1312,6 +1175,144 @@ fun SshScreen(
                             modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) {
                             Text("保存主机配置", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                SshPage.GROUP_TAG_MANAGER -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // 分组管理
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = visuals.cardContainerColor),
+                            modifier = Modifier.fillMaxWidth().liquidGlassSurface(20.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("分组管理 (${sshGroups.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = mgrGroupInput,
+                                        onValueChange = { mgrGroupInput = it },
+                                        label = { Text("输入新分组名称") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        enabled = mgrGroupInput.isNotBlank(),
+                                        onClick = {
+                                            sshGroups = repo.addGroup(mgrGroupInput)
+                                            mgrGroupInput = ""
+                                        }
+                                    ) { Text("添加", maxLines = 1) }
+                                }
+                                if (sshGroups.isEmpty()) {
+                                    Text("暂无分组", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    sshGroups.forEach { g ->
+                                        val count = servers.count { it.groupName == g }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(g, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                                                Text("$count 台主机", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            IconButton(onClick = {
+                                                groupTagRenameDraft = g
+                                                renamingGroupTarget = g
+                                            }) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = "重命名", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(onClick = {
+                                                val (ng, ns) = repo.deleteGroup(g)
+                                                sshGroups = ng
+                                                servers = ns
+                                                if (selectedGroupFilter == g) selectedGroupFilter = null
+                                            }) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    }
+                                }
+                            }
+                        }
+
+                        // 标签管理
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = visuals.cardContainerColor),
+                            modifier = Modifier.fillMaxWidth().liquidGlassSurface(20.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("标签管理 (${sshTags.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = mgrTagInput,
+                                        onValueChange = { mgrTagInput = it },
+                                        label = { Text("输入新标签名称") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        enabled = mgrTagInput.isNotBlank(),
+                                        onClick = {
+                                            sshTags = repo.addTag(mgrTagInput)
+                                            mgrTagInput = ""
+                                        }
+                                    ) { Text("添加", maxLines = 1) }
+                                }
+                                if (sshTags.isEmpty()) {
+                                    Text("暂无标签", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    sshTags.forEach { t ->
+                                        val count = servers.count { t in it.tags }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("#$t", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                                                Text("$count 台主机", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            IconButton(onClick = {
+                                                groupTagRenameDraft = t
+                                                renamingTagTarget = t
+                                            }) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = "重命名", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(onClick = {
+                                                val (nt, ns) = repo.deleteTag(t)
+                                                sshTags = nt
+                                                servers = ns
+                                                if (selectedTagFilter == t) selectedTagFilter = null
+                                            }) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -266,6 +266,10 @@ final class LegadoBookSourceManager {
     }
 
     func parseSourcesJson(_ raw: String) -> [LegadoBookSource] {
+        Self.parseSourcesJsonStatic(raw)
+    }
+
+    nonisolated static func parseSourcesJsonStatic(_ raw: String) -> [LegadoBookSource] {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let data = trimmed.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) else {
@@ -493,10 +497,63 @@ final class LegadoBookSourceManager {
         guard cleanUrl.hasPrefix("http://") || cleanUrl.hasPrefix("https://") else {
             throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "请输入有效的 http/https 订阅链接"])
         }
-        let raw = try await httpFetch(urlStr: cleanUrl, method: "GET", body: nil, headersJson: "")
+        guard let url = URL(string: cleanUrl) else {
+            throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "订阅链接格式无效"])
+        }
         let trimmedName = importName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let fallbackName = !trimmedName.isEmpty ? trimmedName : (URL(string: cleanUrl)?.host?.replacingOccurrences(of: "www.", with: "") ?? "订阅链接")
-        return try importSourcesFromText(raw, importName: fallbackName)
+        let fallbackName = !trimmedName.isEmpty ? trimmedName : (url.host?.replacingOccurrences(of: "www.", with: "") ?? "订阅链接")
+
+        let (raw, parsed): (String, [LegadoBookSource]) = try await Task.detached(priority: .userInitiated) {
+            var req = URLRequest(url: url, timeoutInterval: 60)
+            req.httpMethod = "GET"
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
+            req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw NSError(domain: "Legado", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
+            }
+            var text = ""
+            if let utf8 = String(data: data, encoding: .utf8), !utf8.prefix(2048).lowercased().contains("charset=gb") {
+                text = utf8
+            } else {
+                let cfEnc = CFStringEncodings.GB_18030_2000
+                let nsEnc = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(cfEnc.rawValue))
+                text = String(data: data, encoding: String.Encoding(rawValue: nsEnc)) ?? String(data: data, encoding: .utf8) ?? ""
+            }
+            if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+            let list = Self.parseSourcesJsonStatic(text)
+            guard !list.isEmpty else {
+                throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "未解析到有效书源 JSON"])
+            }
+            return (text, list)
+        }.value
+
+        return try await commitImportedSources(rawText: raw, parsed: parsed, importName: fallbackName)
+    }
+
+    private func commitImportedSources(rawText: String, parsed: [LegadoBookSource], importName: String) async throws -> [LegadoBookSource] {
+        let sURL = sourcesFileURL
+        let iURL = savedImportsFileURL
+        let existingImports = loadSavedImports()
+        let now = Date().timeIntervalSince1970
+        let newImport = LegadoSavedImport(
+            id: UUID().uuidString,
+            name: importName,
+            jsonText: rawText,
+            sourceCount: parsed.count,
+            updatedAt: now
+        )
+        var updatedImports = existingImports
+        updatedImports.insert(newImport, at: 0)
+        try await Task.detached(priority: .userInitiated) {
+            if let sData = try? JSONEncoder().encode(parsed) {
+                try? sData.write(to: sURL, options: .atomic)
+            }
+            if let iData = try? JSONEncoder().encode(updatedImports) {
+                try? iData.write(to: iURL, options: .atomic)
+            }
+        }.value
+        return parsed
     }
 
     func importSourcesFromText(_ text: String, importName: String? = nil) throws -> [LegadoBookSource] {
@@ -1229,7 +1286,7 @@ final class LegadoBookSourceManager {
         guard let url = URL(string: urlStr) else {
             throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效链接"])
         }
-        var req = URLRequest(url: url, timeoutInterval: 14)
+        var req = URLRequest(url: url, timeoutInterval: 60)
         req.httpMethod = method
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
         if urlStr.contains("ixdzs8.com") {
@@ -1246,7 +1303,7 @@ final class LegadoBookSourceManager {
             }
         }
         let (data, _) = try await URLSession.shared.data(for: req)
-        if let utf8 = String(data: data, encoding: .utf8), !utf8.lowercased().contains("charset=gb") {
+        if let utf8 = String(data: data, encoding: .utf8), !utf8.prefix(2048).lowercased().contains("charset=gb") {
             return utf8
         }
         let cfEnc = CFStringEncodings.GB_18030_2000

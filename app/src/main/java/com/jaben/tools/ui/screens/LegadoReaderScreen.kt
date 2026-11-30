@@ -164,6 +164,8 @@ fun LegadoReaderScreen(
     var pasteImportName by remember { mutableStateOf("") }
     var pasteSubUrl by remember { mutableStateOf("") }
     var isImportingSubUrl by remember { mutableStateOf(false) }
+    var subImportStatusText by remember { mutableStateOf("") }
+    var subImportJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var pasteJsonText by remember { mutableStateOf("") }
     var renamingImport by remember { mutableStateOf<LegadoSavedImport?>(null) }
     var renameImportDraft by remember { mutableStateOf("") }
@@ -847,7 +849,7 @@ fun LegadoReaderScreen(
                                         OutlinedButton(
                                             onClick = {
                                                 addBookToShelf(book, null)
-                                                Toast.makeText(context, "已加入书架（与浏览器阅读模式互通）", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, "已加入书架", Toast.LENGTH_SHORT).show()
                                             },
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                         ) {
@@ -875,7 +877,7 @@ fun LegadoReaderScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "已收藏与离线缓存（与浏览器长按阅读模式互通）",
+                            text = "已收藏与离线缓存",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1596,6 +1598,13 @@ fun LegadoReaderScreen(
                     )
                     if (isImportingSubUrl) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        if (subImportStatusText.isNotBlank()) {
+                            Text(
+                                text = subImportStatusText,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             },
@@ -1605,22 +1614,37 @@ fun LegadoReaderScreen(
                     onClick = {
                         val subUrl = pasteSubUrl.trim()
                         isImportingSubUrl = true
-                        scope.launch {
-                            LegadoBookSourceManager.importSourcesFromUrl(context, subUrl, pasteImportName)
-                                .onSuccess {
-                                    sources = it
-                                    savedImports = LegadoBookSourceManager.loadSavedImports(context)
-                                    orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context)
-                                    savedImports.firstOrNull()?.let { LegadoBookSourceManager.setActiveSourceName(context, it.name); activeSourceName = it.name }
-                                    showAddSubUrlDialog = false
-                                    pasteImportName = ""
-                                    pasteSubUrl = ""
-                                    Toast.makeText(context, "已添加订阅 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
-                                }
-                                .onFailure {
-                                    Toast.makeText(context, "订阅添加失败: ${it.message}", Toast.LENGTH_SHORT).show()
-                                }
-                            isImportingSubUrl = false
+                        subImportStatusText = "准备下载..."
+                        subImportJob = scope.launch {
+                            try {
+                                LegadoBookSourceManager.importSourcesFromUrl(
+                                    context = context,
+                                    url = subUrl,
+                                    importName = pasteImportName,
+                                    onStatus = { status ->
+                                        scope.launch { subImportStatusText = status }
+                                    }
+                                )
+                                    .onSuccess {
+                                        sources = it
+                                        savedImports = LegadoBookSourceManager.loadSavedImports(context)
+                                        orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context)
+                                        savedImports.firstOrNull()?.let { LegadoBookSourceManager.setActiveSourceName(context, it.name); activeSourceName = it.name }
+                                        showAddSubUrlDialog = false
+                                        pasteImportName = ""
+                                        pasteSubUrl = ""
+                                        Toast.makeText(context, "已添加订阅 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { err ->
+                                        if (err !is kotlinx.coroutines.CancellationException) {
+                                            Toast.makeText(context, "订阅添加失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                            } finally {
+                                isImportingSubUrl = false
+                                subImportStatusText = ""
+                                subImportJob = null
+                            }
                         }
                     }
                 ) {
@@ -1628,9 +1652,16 @@ fun LegadoReaderScreen(
                 }
             },
             dismissButton = {
-                if (!isImportingSubUrl) {
-                    TextButton(onClick = { showAddSubUrlDialog = false }) { Text("取消") }
-                }
+                TextButton(onClick = {
+                    if (isImportingSubUrl) {
+                        subImportJob?.cancel()
+                        subImportJob = null
+                        isImportingSubUrl = false
+                        subImportStatusText = ""
+                    } else {
+                        showAddSubUrlDialog = false
+                    }
+                }) { Text("取消") }
             }
         )
     }

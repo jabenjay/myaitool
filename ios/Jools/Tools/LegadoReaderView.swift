@@ -269,7 +269,7 @@ struct LegadoReaderView: View {
                                 Spacer()
                                 Button {
                                     addBookToShelf(book, chapter: nil)
-                                    toastMsg = "已加入书架（与浏览器阅读模式互通）"
+                                    toastMsg = "已加入书架"
                                 } label: {
                                     Label("书架", systemImage: "plus")
                                         .font(.system(size: 12, weight: .semibold))
@@ -295,7 +295,7 @@ struct LegadoReaderView: View {
     private var bookshelfView: some View {
         VStack(spacing: 10) {
             HStack {
-                Text("已收藏与离线缓存（与浏览器长按阅读模式互通）")
+                Text("已收藏与离线缓存")
                     .font(.system(size: 12))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -925,7 +925,12 @@ struct LegadoReaderView: View {
                 }
 
                 if isImportingSubUrl {
-                    ProgressView("正在拉取订阅...")
+                    VStack(spacing: 6) {
+                        ProgressView("正在下载并解析书源...")
+                        Text("文件较大时可能需要几十秒，请勿关闭窗口")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                    }
                 }
                 Spacer()
             }
@@ -963,6 +968,7 @@ struct LegadoReaderView: View {
             }
         }
         .presentationDetents([.height(270)])
+        .interactiveDismissDisabled(isImportingSubUrl)
     }
 
     private var pasteJsonSheetContent: some View {

@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -572,17 +573,91 @@ object LegadoBookSourceManager {
     suspend fun importSourcesFromUrl(
         context: Context,
         url: String,
-        importName: String? = null
+        importName: String? = null,
+        onStatus: ((String) -> Unit)? = null
     ): Result<List<LegadoBookSource>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanUrl = url.trim()
             require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) { "请输入有效的 http/https 订阅链接" }
-            val raw = httpGet(cleanUrl, "")
+            onStatus?.invoke("正在连接订阅地址...")
+            val raw = httpGetSubscription(cleanUrl) { downloaded, total ->
+                ensureActive()
+                val dlMb = String.format(java.util.Locale.US, "%.2f MB", downloaded / (1024.0 * 1024.0))
+                if (total > 0L) {
+                    val totMb = String.format(java.util.Locale.US, "%.2f MB", total / (1024.0 * 1024.0))
+                    val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                    onStatus?.invoke("正在下载 $pct% ($dlMb / $totMb)")
+                } else {
+                    onStatus?.invoke("正在下载 ($dlMb)...")
+                }
+            }
+            ensureActive()
+            onStatus?.invoke("正在解析并保存书源...")
             val fallbackName = importName?.trim()?.takeIf { it.isNotBlank() }
                 ?: runCatching { URI(cleanUrl).host?.removePrefix("www.") }.getOrNull()?.takeIf { it.isNotBlank() }
                 ?: "订阅链接"
             importSourcesFromText(context, raw, fallbackName).getOrThrow()
         }
+    }
+
+    private fun httpGetSubscription(
+        urlStr: String,
+        onProgress: ((Long, Long) -> Unit)? = null
+    ): String {
+        var cur = urlStr
+        for (hop in 0 until 6) {
+            val conn = (URL(cur).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                    if (loc.isNotBlank()) {
+                        cur = URL(URL(cur), loc).toString()
+                        continue
+                    }
+                }
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code")
+                }
+                val total = conn.contentLengthLong
+                val baos = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(32 * 1024)
+                var downloaded = 0L
+                var lastNotifyMs = 0L
+                conn.inputStream.use { inp ->
+                    while (true) {
+                        val r = inp.read(buf)
+                        if (r <= 0) break
+                        baos.write(buf, 0, r)
+                        downloaded += r
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotifyMs >= 250L) {
+                            lastNotifyMs = now
+                            onProgress?.invoke(downloaded, total)
+                        }
+                    }
+                }
+                onProgress?.invoke(downloaded, total)
+                val bytes = baos.toByteArray()
+                val ct = conn.contentType.orEmpty()
+                val isGbk = ct.contains("gbk", ignoreCase = true) || ct.contains("gb2312", ignoreCase = true)
+                var text = String(bytes, if (isGbk) Charset.forName("GBK") else Charsets.UTF_8)
+                if (!isGbk && text.take(2048).contains("charset=gb", ignoreCase = true)) {
+                    text = String(bytes, Charset.forName("GBK"))
+                }
+                return text.removePrefix("﻿")
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+        }
+        throw IllegalStateException("重定向次数过多")
     }
 
     fun importSourcesFromText(
