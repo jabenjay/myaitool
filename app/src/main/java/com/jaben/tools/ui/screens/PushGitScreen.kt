@@ -2006,7 +2006,15 @@ fun PushGitScreen(
                                 }
                             }
                         }
-                        workflowInputs.forEach { field ->
+                        val sortedDisplayInputs = workflowInputs.sortedBy { f ->
+                            val k = f.key.lowercase()
+                            when {
+                                k.contains("runner") -> 0
+                                !k.contains("changelog") -> 1
+                                else -> 2
+                            }
+                        }
+                        sortedDisplayInputs.forEach { field ->
                             val fk = field.key.lowercase()
                             if (fk == "build_android" || fk == "build_ios") return@forEach
                             val isFieldVisible = when {
@@ -2088,8 +2096,8 @@ fun PushGitScreen(
                                         { Text(field.description, fontSize = 11.sp) }
                                     } else null,
                                     singleLine = !field.key.contains("changelog", ignoreCase = true),
-                                    minLines = if (field.key.contains("changelog", ignoreCase = true)) 3 else 1,
-                                    maxLines = if (field.key.contains("changelog", ignoreCase = true)) 6 else 1,
+                                    minLines = if (field.key.contains("changelog", ignoreCase = true)) 2 else 1,
+                                    maxLines = if (field.key.contains("changelog", ignoreCase = true)) 4 else 1,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }

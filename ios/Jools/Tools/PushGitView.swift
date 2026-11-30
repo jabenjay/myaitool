@@ -1028,6 +1028,14 @@ struct PushGitView: View {
                         if fk.contains("android") { return buildAndroidEnabled }
                         if fk.contains("ios") { return buildIosEnabled }
                         return true
+                    }.sorted { a, b in
+                        func rank(_ k: String) -> Int {
+                            let l = k.lowercased()
+                            if l.contains("runner") { return 0 }
+                            if !l.contains("changelog") { return 1 }
+                            return 2
+                        }
+                        return rank(a.key) < rank(b.key)
                     }) { field in
                         if !field.options.isEmpty {
                             Picker(field.key, selection: Binding(
@@ -1046,7 +1054,7 @@ struct PushGitView: View {
                                     set: { workflowInputValues[field.key] = $0 }
                                 ))
                                 .font(.system(size: 12))
-                                .frame(minHeight: 88, maxHeight: 150)
+                                .frame(minHeight: 56, maxHeight: 92)
                                 .padding(4)
                                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                                 .cornerRadius(8)
