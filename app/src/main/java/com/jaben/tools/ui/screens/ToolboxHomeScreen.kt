@@ -1,16 +1,33 @@
 package com.jaben.tools.ui.screens
 
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,28 +41,59 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.CloudUpload
-import androidx.compose.material.icons.rounded.Compress
-import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Transform
-import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,11 +103,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -68,13 +119,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
+import com.jaben.tools.data.HomeGridItem
+import com.jaben.tools.data.ToolCustomization
 import com.jaben.tools.ui.components.SmoothCollapsingHeader
 import com.jaben.tools.ui.components.rememberSmoothHeaderScrollState
 import com.jaben.tools.ui.theme.LocalAppThemeVisuals
 import com.jaben.tools.ui.theme.liquidGlassSurface
 import com.jaben.tools.ui.theme.liquidPress
+import java.io.File
 
 data class ToolboxModule(
     val id: String,
@@ -83,12 +140,50 @@ data class ToolboxModule(
     val icon: ImageVector
 )
 
+private val BUILTIN_SYMBOLS: List<Pair<String, ImageVector>> = listOf(
+    "star" to Icons.Rounded.Star,
+    "favorite" to Icons.Rounded.Favorite,
+    "rocket" to Icons.Rounded.RocketLaunch,
+    "bolt" to Icons.Rounded.Bolt,
+    "sparkles" to Icons.Rounded.AutoAwesome,
+    "bookmark" to Icons.Rounded.Bookmark,
+    "build" to Icons.Rounded.Build,
+    "code" to Icons.Rounded.Code,
+    "terminal" to Icons.Rounded.Terminal,
+    "cloud" to Icons.Rounded.Cloud,
+    "explore" to Icons.Rounded.Explore,
+    "home" to Icons.Rounded.Home,
+    "key" to Icons.Rounded.Key,
+    "music" to Icons.Rounded.MusicNote,
+    "video" to Icons.Rounded.Videocam,
+    "palette" to Icons.Rounded.Palette,
+    "settings" to Icons.Rounded.Settings,
+    "folder" to Icons.Rounded.Folder
+)
+
+private val PRESET_EMOJIS = listOf(
+    "🚀", "⭐", "⚡", "🔥", "📚", "🌐", "⬇️", "🛠️", "💻", "📦",
+    "🎬", "🎵", "🖼️", "🔑", "🧩", "❤️", "✨", "📁", "📱", "🎯"
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ToolboxHomeScreen(
     homeColumns: Int,
     toolOrder: List<String>,
+    homeItems: List<HomeGridItem> = emptyList(),
+    stashedTools: List<String> = emptyList(),
+    toolCustomizations: Map<String, ToolCustomization> = emptyMap(),
     bottomExtraPadding: Dp = 0.dp,
     onMoveTool: (Int, Int) -> Unit,
+    onMoveHomeItem: (Int, Int) -> Unit = onMoveTool,
+    onMergeHomeItems: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveFromFolder: (String, String) -> Unit = { _, _ -> },
+    onStashHomeItem: (String) -> Unit = {},
+    onStashToolFromFolder: (String, String) -> Unit = { _, _ -> },
+    onUnstashTool: (String) -> Unit = {},
+    onUpdateCustomization: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onSaveCustomIconImage: (String, Uri) -> String? = { _, _ -> null },
     onDragActiveChange: (Boolean) -> Unit = {},
     onOpenTool: (String) -> Unit,
     onOpenScanner: () -> Unit = {},
@@ -102,312 +197,906 @@ fun ToolboxHomeScreen(
 
     val catalog = remember {
         mapOf(
-            "downloader" to ToolboxModule(
-                id = "downloader",
-                title = "全能下载器",
-                subtitle = "多平台解析、1DM风格多线程与磁力",
-                icon = Icons.Rounded.Download
-            ),
-            "browser" to ToolboxModule(
-                id = "browser",
-                title = "轻量浏览器",
-                subtitle = "轻量网页浏览，支持应用内代理",
-                icon = Icons.Rounded.Public
-            ),
-            "novel_reader" to ToolboxModule(
-                id = "novel_reader",
-                title = "阅读",
-                subtitle = "书城订阅与书架",
-                icon = Icons.AutoMirrored.Rounded.MenuBook
-            ),
-            "base64" to ToolboxModule(
-                id = "base64",
-                title = "Base64编码",
-                subtitle = "长文本分段换行、行号定位与双指缩放",
-                icon = Icons.Rounded.Code
-            ),
-            "qr" to ToolboxModule(
-                id = "qr",
-                title = "二维码工具",
-                subtitle = "生成美化、保存相册与相册识别",
-                icon = Icons.Rounded.QrCode2
-            ),
-            "format_factory" to ToolboxModule(
-                id = "format_factory",
-                title = "格式工厂",
-                subtitle = "图片、视频、音频全能格式转换",
-                icon = Icons.Rounded.Transform
-            ),
-            "compressor" to ToolboxModule(
-                id = "compressor",
-                title = "文件压缩",
-                subtitle = "视频、图片、音频及文件压缩",
-                icon = Icons.Rounded.Compress
-            ),
-            "pushgit" to ToolboxModule(
-                id = "pushgit",
-                title = "PushGit",
-                subtitle = "上传压缩包、文件夹或文件至 GitHub",
-                icon = Icons.Rounded.CloudUpload
-            ),
-            "ssh" to ToolboxModule(
-                id = "ssh",
-                title = "SSH 工具",
-                subtitle = "服务器管理、SFTP 文件与终端",
-                icon = Icons.Rounded.Terminal
-            )
+            "downloader" to ToolboxModule("downloader", "全能下载器", "多平台解析、1DM风格多线程与磁力", Icons.Rounded.Download),
+            "browser" to ToolboxModule("browser", "轻量浏览器", "轻量网页浏览，支持应用内代理", Icons.Rounded.Public),
+            "novel_reader" to ToolboxModule("novel_reader", "阅读", "书城订阅与书架", Icons.AutoMirrored.Rounded.MenuBook),
+            "base64" to ToolboxModule("base64", "Base64编码", "长文本分段换行、行号定位与双指缩放", Icons.Rounded.Code),
+            "qr" to ToolboxModule("qr", "二维码工具", "生成美化、保存相册与相册识别", Icons.Rounded.QrCode2),
+            "format_factory" to ToolboxModule("format_factory", "格式工厂", "图片、视频、音频全能格式转换", Icons.Rounded.Transform),
+            "compressor" to ToolboxModule("compressor", "文件压缩", "视频、图片、音频及文件压缩", Icons.Rounded.Compress),
+            "pushgit" to ToolboxModule("pushgit", "PushGit", "上传压缩包、文件夹或文件至 GitHub", Icons.Rounded.CloudUpload),
+            "ssh" to ToolboxModule("ssh", "SSH 工具", "服务器管理、SFTP 文件与终端", Icons.Rounded.Terminal)
         )
     }
 
-    val orderedTools = remember(toolOrder) {
-        val list = toolOrder.mapNotNull { catalog[it] }.toMutableList()
-        catalog.values.forEach { item ->
-            if (list.none { it.id == item.id }) list.add(item)
+    val effectiveItems = remember(homeItems, toolOrder, stashedTools) {
+        if (homeItems.isNotEmpty() || stashedTools.isNotEmpty()) {
+            homeItems
+        } else {
+            val list = toolOrder.mapNotNull { catalog[it] }.toMutableList()
+            catalog.values.forEach { item ->
+                if (list.none { it.id == item.id }) list.add(item)
+            }
+            list.map { HomeGridItem(id = "tool:${it.id}", isFolder = false, toolId = it.id) }
         }
-        list.toList()
     }
 
+    var isEditMode by remember { mutableStateOf(false) }
     var draggedId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var mergeTargetId by remember { mutableStateOf<String?>(null) }
     var lastSwapTimeMs by remember { mutableLongStateOf(0L) }
 
-    val latestOnMove by rememberUpdatedState(onMoveTool)
+    var openedFolderId by remember { mutableStateOf<String?>(null) }
+    var showStashedSheet by remember { mutableStateOf(false) }
+    var editingItemKey by remember { mutableStateOf<String?>(null) }
+    var editNameDraft by remember { mutableStateOf("") }
+    var editIconType by remember { mutableStateOf("default") }
+    var editIconValue by remember { mutableStateOf("") }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .nestedScroll(headerState.nestedScrollConnection)
-    ) {
-        SmoothCollapsingHeader(
-            title = "主页",
-            collapseProgress = headerState.progress,
-            trailingAction = {
-                IconButton(onClick = onOpenScanner, modifier = Modifier.liquidPress()) {
+    val iconImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        val key = editingItemKey ?: return@rememberLauncherForActivityResult
+        if (uri != null) {
+            onSaveCustomIconImage(key, uri)?.let { savedPath ->
+                editIconType = "image"
+                editIconValue = savedPath
+            }
+        }
+    }
+
+    BackHandler(enabled = isEditMode) {
+        isEditMode = false
+        draggedId = null
+        mergeTargetId = null
+        onDragActiveChange(false)
+    }
+
+    val jiggleTransition = rememberInfiniteTransition(label = "homeJiggle")
+    val jiggleAngle by jiggleTransition.animateFloat(
+        initialValue = -1.7f,
+        targetValue = 1.7f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 135),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "jiggleAngle"
+    )
+
+    val latestOnMove by rememberUpdatedState(onMoveHomeItem)
+    val latestOnMerge by rememberUpdatedState(onMergeHomeItems)
+
+    fun openCustomizeFor(key: String, defaultTitle: String) {
+        val custom = toolCustomizations[key]
+        editingItemKey = key
+        editNameDraft = custom?.customName?.ifBlank { defaultTitle } ?: defaultTitle
+        editIconType = custom?.iconType ?: "default"
+        editIconValue = custom?.iconValue ?: ""
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(headerState.nestedScrollConnection)
+        ) {
+            SmoothCollapsingHeader(
+                title = if (isEditMode) "编辑主页" else "主页",
+                collapseProgress = headerState.progress,
+                trailingAction = {
+                    if (isEditMode) {
+                        FilledTonalButton(
+                            onClick = {
+                                isEditMode = false
+                                draggedId = null
+                                mergeTargetId = null
+                                onDragActiveChange(false)
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("完成", maxLines = 1)
+                        }
+                    } else {
+                        IconButton(onClick = onOpenScanner, modifier = Modifier.liquidPress()) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = "扫描二维码",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            )
+
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(columns),
+                userScrollEnabled = draggedId == null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 8.dp,
+                    bottom = (if (stashedTools.isNotEmpty()) 78.dp else 16.dp) + bottomExtraPadding
+                ),
+                horizontalArrangement = Arrangement.spacedBy(if (columns >= 3) 10.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (columns >= 3) 10.dp else 12.dp)
+            ) {
+                itemsIndexed(effectiveItems, key = { _, item -> item.id }) { idx, item ->
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val corner = if (columns >= 3) 20.dp else 26.dp
+                    val isDragging = draggedId == item.id
+                    val isMergeTarget = mergeTargetId == item.id
+
+                    val custom = toolCustomizations[item.id]
+                    val tool = if (!item.isFolder) catalog[item.toolId] else null
+                    val displayTitle = if (item.isFolder) {
+                        custom?.customName?.ifBlank { item.folderName } ?: item.folderName
+                    } else {
+                        custom?.customName?.ifBlank { tool?.title ?: item.toolId } ?: (tool?.title ?: item.toolId)
+                    }
+                    val displaySubtitle = if (item.isFolder) {
+                        "${item.toolIds.size} 个已合并工具"
+                    } else {
+                        tool?.subtitle ?: ""
+                    }
+
+                    val floatScale by animateFloatAsState(
+                        targetValue = when {
+                            isDragging -> 1.06f
+                            isMergeTarget -> 1.08f
+                            else -> 1f
+                        },
+                        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+                        label = "toolFloatScale"
+                    )
+
+                    val phaseSign = if (idx % 2 == 0) 1f else -1f
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (isDragging) 10f else 0f)
+                            .then(
+                                if (!isDragging) {
+                                    Modifier.animateItem(
+                                        placementSpec = spring(
+                                            dampingRatio = 0.76f,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                            visibilityThreshold = IntOffset(1, 1)
+                                        )
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            // 未进入编辑模式：长按只触发晃动（松手后再拖动才可移动）；点击直接打开
+                            .then(
+                                if (!isEditMode) {
+                                    Modifier.pointerInput(item.id) {
+                                        detectTapGestures(
+                                            onLongPress = {
+                                                isEditMode = true
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            },
+                                            onTap = {
+                                                if (item.isFolder) {
+                                                    openedFolderId = item.id
+                                                } else {
+                                                    onOpenTool(item.toolId)
+                                                }
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    // 已进入编辑模式：松手后再次按下拖动即可排序或拖到中心合并文件夹；点击编辑名称/图标或打开文件夹
+                                    Modifier
+                                        .pointerInput(item.id, effectiveItems.size) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    draggedId = item.id
+                                                    onDragActiveChange(true)
+                                                    dragOffset = Offset.Zero
+                                                    mergeTargetId = null
+                                                    lastSwapTimeMs = 0L
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                },
+                                                onDragEnd = {
+                                                    val targetM = mergeTargetId
+                                                    val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                                                    val dInfo = visibleItems.firstOrNull { it.key == item.id }
+                                                    val tInfo = targetM?.let { tid -> visibleItems.firstOrNull { it.key == tid } }
+                                                    if (dInfo != null && tInfo != null && dInfo.index != tInfo.index) {
+                                                        latestOnMerge(dInfo.index, tInfo.index)
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    }
+                                                    draggedId = null
+                                                    mergeTargetId = null
+                                                    onDragActiveChange(false)
+                                                    dragOffset = Offset.Zero
+                                                },
+                                                onDragCancel = {
+                                                    draggedId = null
+                                                    mergeTargetId = null
+                                                    onDragActiveChange(false)
+                                                    dragOffset = Offset.Zero
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragOffset += dragAmount
+
+                                                    val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                                                    val draggedInfo = visibleItems.firstOrNull { it.key == item.id } ?: return@detectDragGestures
+
+                                                    val draggedCenter = Offset(
+                                                        x = draggedInfo.offset.x + draggedInfo.size.width / 2f + dragOffset.x,
+                                                        y = draggedInfo.offset.y + draggedInfo.size.height / 2f + dragOffset.y
+                                                    )
+
+                                                    val targetInfo = visibleItems.firstOrNull { info ->
+                                                        info.key != item.id &&
+                                                            draggedCenter.x >= info.offset.x &&
+                                                            draggedCenter.x <= info.offset.x + info.size.width &&
+                                                            draggedCenter.y >= info.offset.y &&
+                                                            draggedCenter.y <= info.offset.y + info.size.height
+                                                    }
+
+                                                    if (targetInfo != null) {
+                                                        val cx = targetInfo.offset.x + targetInfo.size.width / 2f
+                                                        val cy = targetInfo.offset.y + targetInfo.size.height / 2f
+                                                        val inCenterMergeZone =
+                                                            kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.28f &&
+                                                            kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.28f
+
+                                                        if (inCenterMergeZone) {
+                                                            mergeTargetId = targetInfo.key as? String
+                                                        } else {
+                                                            mergeTargetId = null
+                                                            val now = SystemClock.elapsedRealtime()
+                                                            if (targetInfo.index != draggedInfo.index && now - lastSwapTimeMs > 220L) {
+                                                                lastSwapTimeMs = now
+                                                                latestOnMove(draggedInfo.index, targetInfo.index)
+                                                                dragOffset += Offset(
+                                                                    x = (draggedInfo.offset.x - targetInfo.offset.x).toFloat(),
+                                                                    y = (draggedInfo.offset.y - targetInfo.offset.y).toFloat()
+                                                                )
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            }
+                                                        }
+                                                    } else {
+                                                        mergeTargetId = null
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        .clickable(
+                                            interactionSource = interactionSource,
+                                            indication = null
+                                        ) {
+                                            if (draggedId == null) {
+                                                if (item.isFolder) {
+                                                    openedFolderId = item.id
+                                                } else {
+                                                    openCustomizeFor(item.id, displayTitle)
+                                                }
+                                            }
+                                        }
+                                }
+                            )
+                    ) {
+                        Card(
+                            shape = RoundedCornerShape(corner),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isMergeTarget) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f) else visuals.cardContainerColor,
+                                contentColor = visuals.cardContentColor
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    if (isDragging) {
+                                        translationX = dragOffset.x
+                                        translationY = dragOffset.y
+                                    }
+                                    if (isEditMode && !isDragging) {
+                                        rotationZ = jiggleAngle * phaseSign
+                                    }
+                                    scaleX = floatScale
+                                    scaleY = floatScale
+                                }
+                                .then(
+                                    if (isMergeTarget) {
+                                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(corner))
+                                    } else Modifier
+                                )
+                                .clip(RoundedCornerShape(corner))
+                                .liquidGlassSurface(corner)
+                        ) {
+                            if (columns == 1) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(18.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    HomeItemIconBox(
+                                        item = item,
+                                        catalog = catalog,
+                                        customization = custom,
+                                        size = 52.dp,
+                                        corner = 16.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(16.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = displayTitle,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = visuals.cardContentColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = displaySubtitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            horizontal = if (columns == 4) 8.dp else 14.dp,
+                                            vertical = if (columns == 4) 14.dp else 16.dp
+                                        ),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    HomeItemIconBox(
+                                        item = item,
+                                        catalog = catalog,
+                                        customization = custom,
+                                        size = if (columns == 4) 42.dp else 48.dp,
+                                        corner = if (columns >= 3) 14.dp else 16.dp
+                                    )
+                                    Spacer(modifier = Modifier.height(if (columns == 4) 8.dp else 10.dp))
+                                    SingleLineAutoScaleMarqueeText(
+                                        text = displayTitle,
+                                        baseStyle = if (columns >= 3) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
+                                        color = visuals.cardContentColor,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (columns == 2) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = displaySubtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 编辑模式下右上角显示「收纳」按钮
+                        if (isEditMode && !isDragging) {
+                            Surface(
+                                onClick = {
+                                    onStashHomeItem(item.id)
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shadowElevation = 3.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                            ) {
+                                Text(
+                                    text = "收纳",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 主页最下方正中央：已收纳工具药丸图标
+        if (stashedTools.isNotEmpty() || isEditMode) {
+            Surface(
+                onClick = {
+                    if (!isEditMode) {
+                        showStashedSheet = true
+                    }
+                },
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 14.dp + bottomExtraPadding)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.QrCodeScanner,
-                        contentDescription = "扫描二维码",
-                        tint = MaterialTheme.colorScheme.onSurface
+                        imageVector = Icons.Rounded.Inventory2,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (stashedTools.isEmpty()) "已收纳工具 (0)" else "已收纳工具 (${stashedTools.size})",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1
                     )
                 }
             }
-        )
+        }
+    }
 
-        LazyVerticalGrid(
-            state = gridState,
-            columns = GridCells.Fixed(columns),
-            userScrollEnabled = draggedId == null,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 8.dp,
-                bottom = 16.dp + bottomExtraPadding
-            ),
-            horizontalArrangement = Arrangement.spacedBy(if (columns >= 3) 10.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (columns >= 3) 10.dp else 12.dp)
-        ) {
-            itemsIndexed(orderedTools, key = { _, item -> item.id }) { _, tool ->
-                val interactionSource = remember { MutableInteractionSource() }
-                val corner = if (columns >= 3) 20.dp else 26.dp
-                val isDragging = draggedId == tool.id
+    // 文件夹展开弹窗（编辑模式下里面图标仍晃动，拖到弹窗边缘即可移出文件夹）
+    val activeFolder = effectiveItems.firstOrNull { it.id == openedFolderId && it.isFolder }
+    if (activeFolder != null) {
+        var folderBoxSize by remember { mutableStateOf(IntSize.Zero) }
+        var folderDraggedTool by remember { mutableStateOf<String?>(null) }
+        var folderDragOffset by remember { mutableStateOf(Offset.Zero) }
+        val folderCustom = toolCustomizations[activeFolder.id]
+        val folderDisplayTitle = folderCustom?.customName?.ifBlank { activeFolder.folderName } ?: activeFolder.folderName
 
-                val floatScale by animateFloatAsState(
-                    targetValue = if (isDragging) 1.04f else 1f,
-                    animationSpec = spring(
-                        dampingRatio = 0.68f,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "toolFloatScale"
-                )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .zIndex(if (isDragging) 10f else 0f)
-                        .then(
-                            if (!isDragging) {
-                                Modifier.animateItem(
-                                    placementSpec = spring(
-                                        dampingRatio = 0.76f,
-                                        stiffness = Spring.StiffnessMediumLow,
-                                        visibilityThreshold = IntOffset(1, 1)
-                                    )
-                                )
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .pointerInput(tool.id) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    draggedId = tool.id
-                                    onDragActiveChange(true)
-                                    dragOffset = Offset.Zero
-                                    lastSwapTimeMs = 0L
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                },
-                                onDragEnd = {
-                                    draggedId = null
-                                    onDragActiveChange(false)
-                                    dragOffset = Offset.Zero
-                                },
-                                onDragCancel = {
-                                    draggedId = null
-                                    onDragActiveChange(false)
-                                    dragOffset = Offset.Zero
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    dragOffset += dragAmount
-
-                                    val visibleItems = gridState.layoutInfo.visibleItemsInfo
-                                    val draggedInfo = visibleItems.firstOrNull { it.key == tool.id }
-                                        ?: return@detectDragGesturesAfterLongPress
-
-                                    val draggedCenter = Offset(
-                                        x = draggedInfo.offset.x + draggedInfo.size.width / 2f + dragOffset.x,
-                                        y = draggedInfo.offset.y + draggedInfo.size.height / 2f + dragOffset.y
-                                    )
-
-                                    val targetInfo = visibleItems.firstOrNull { info ->
-                                        info.key != tool.id &&
-                                            draggedCenter.x >= info.offset.x &&
-                                            draggedCenter.x <= info.offset.x + info.size.width &&
-                                            draggedCenter.y >= info.offset.y &&
-                                            draggedCenter.y <= info.offset.y + info.size.height
-                                    }
-
-                                    val now = SystemClock.elapsedRealtime()
-                                    if (targetInfo != null &&
-                                        targetInfo.index != draggedInfo.index &&
-                                        now - lastSwapTimeMs > 200L
-                                    ) {
-                                        lastSwapTimeMs = now
-                                        latestOnMove(draggedInfo.index, targetInfo.index)
-                                        dragOffset += Offset(
-                                            x = (draggedInfo.offset.x - targetInfo.offset.x).toFloat(),
-                                            y = (draggedInfo.offset.y - targetInfo.offset.y).toFloat()
-                                        )
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                }
-                            )
-                        }
+        Dialog(onDismissRequest = { openedFolderId = null }) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { folderBoxSize = it }
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Card(
-                        onClick = { if (draggedId == null) onOpenTool(tool.id) },
-                        interactionSource = interactionSource,
-                        shape = RoundedCornerShape(corner),
-                        colors = CardDefaults.cardColors(
-                            containerColor = visuals.cardContainerColor,
-                            contentColor = visuals.cardContentColor
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                if (isDragging) {
-                                    translationX = dragOffset.x
-                                    translationY = dragOffset.y
-                                }
-                                scaleX = floatScale
-                                scaleY = floatScale
-                            }
-                            .liquidPress(interactionSource, pressedScale = 0.96f)
-                            .clip(RoundedCornerShape(corner))
-                            .liquidGlassSurface(corner)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (columns == 1) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(18.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier.size(52.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = tool.icon,
-                                        contentDescription = tool.title,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(13.dp)
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(16.dp))
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = tool.title,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = visuals.cardContentColor
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = tool.subtitle,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
+                        Text(
+                            text = folderDisplayTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isEditMode) {
+                            TextButton(onClick = { openCustomizeFor(activeFolder.id, folderDisplayTitle) }) {
+                                Text("改名/图标", maxLines = 1)
                             }
-                        } else {
-                            Column(
+                        }
+                        IconButton(onClick = { openedFolderId = null }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    if (isEditMode) {
+                        Text(
+                            text = "拖动图标至窗口边缘即可移出文件夹",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        activeFolder.toolIds.forEachIndexed { fIdx, tid ->
+                            val t = catalog[tid] ?: return@forEachIndexed
+                            val tKey = "tool:$tid"
+                            val tCustom = toolCustomizations[tKey]
+                            val tTitle = tCustom?.customName?.ifBlank { t.title } ?: t.title
+                            val isFDragging = folderDraggedTool == tid
+                            val sign = if (fIdx % 2 == 0) 1f else -1f
+
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        horizontal = if (columns == 4) 8.dp else 14.dp,
-                                        vertical = if (columns == 4) 14.dp else 16.dp
-                                    ),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                    .width(82.dp)
+                                    .zIndex(if (isFDragging) 10f else 0f)
+                                    .graphicsLayer {
+                                        if (isFDragging) {
+                                            translationX = folderDragOffset.x
+                                            translationY = folderDragOffset.y
+                                        }
+                                        if (isEditMode && !isFDragging) {
+                                            rotationZ = jiggleAngle * sign
+                                        }
+                                    }
+                                    .then(
+                                        if (isEditMode) {
+                                            Modifier
+                                                .pointerInput(tid, activeFolder.id) {
+                                                    detectDragGestures(
+                                                        onDragStart = {
+                                                            folderDraggedTool = tid
+                                                            folderDragOffset = Offset.Zero
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        },
+                                                        onDragEnd = {
+                                                            val dist = kotlin.math.hypot(folderDragOffset.x.toDouble(), folderDragOffset.y.toDouble())
+                                                            val edgeThreshold = (folderBoxSize.width.coerceAtLeast(300) * 0.34)
+                                                            if (dist >= edgeThreshold) {
+                                                                onRemoveFromFolder(activeFolder.id, tid)
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                if (activeFolder.toolIds.size <= 2) {
+                                                                    openedFolderId = null
+                                                                }
+                                                            }
+                                                            folderDraggedTool = null
+                                                            folderDragOffset = Offset.Zero
+                                                        },
+                                                        onDragCancel = {
+                                                            folderDraggedTool = null
+                                                            folderDragOffset = Offset.Zero
+                                                        },
+                                                        onDrag = { change, amt ->
+                                                            change.consume()
+                                                            folderDragOffset += amt
+                                                        }
+                                                    )
+                                                }
+                                                .clickable {
+                                                    openCustomizeFor(tKey, tTitle)
+                                                }
+                                        } else {
+                                            Modifier.clickable {
+                                                openedFolderId = null
+                                                onOpenTool(tid)
+                                            }
+                                        }
+                                    )
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(if (columns >= 3) 14.dp else 16.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier.size(if (columns == 4) 42.dp else 48.dp)
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Icon(
-                                        imageVector = tool.icon,
-                                        contentDescription = tool.title,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(if (columns == 4) 10.dp else 12.dp)
+                                    HomeItemIconBox(
+                                        item = HomeGridItem(id = tKey, isFolder = false, toolId = tid),
+                                        catalog = catalog,
+                                        customization = tCustom,
+                                        size = 46.dp,
+                                        corner = 14.dp
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = tTitle,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
                                     )
                                 }
-
-                                Spacer(modifier = Modifier.height(if (columns == 4) 8.dp else 10.dp))
-
-                                SingleLineAutoScaleMarqueeText(
-                                    text = tool.title,
-                                    baseStyle = if (columns >= 3) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
-                                    color = visuals.cardContentColor,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-
-                                if (columns == 2) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = tool.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                if (isEditMode && !isFDragging) {
+                                    Surface(
+                                        onClick = {
+                                            onStashToolFromFolder(activeFolder.id, tid)
+                                            if (activeFolder.toolIds.size <= 2) openedFolderId = null
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        modifier = Modifier.align(Alignment.TopEnd)
+                                    ) {
+                                        Text(
+                                            text = "收纳",
+                                            fontSize = 9.sp,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // 取消编辑后点击底部药丸展开：已收纳工具列表
+    if (showStashedSheet) {
+        AlertDialog(
+            onDismissRequest = { showStashedSheet = false },
+            title = { Text("已收纳工具 (${stashedTools.size})") },
+            text = {
+                if (stashedTools.isEmpty()) {
+                    Text("暂无已收纳的工具", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        stashedTools.forEach { tid ->
+                            val t = catalog[tid] ?: return@forEach
+                            val tKey = "tool:$tid"
+                            val tCustom = toolCustomizations[tKey]
+                            val tTitle = tCustom?.customName?.ifBlank { t.title } ?: t.title
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showStashedSheet = false
+                                        onOpenTool(tid)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    HomeItemIconBox(
+                                        item = HomeGridItem(id = tKey, isFolder = false, toolId = tid),
+                                        catalog = catalog,
+                                        customization = tCustom,
+                                        size = 38.dp,
+                                        corner = 10.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = tTitle,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    TextButton(onClick = { onUnstashTool(tid) }) {
+                                        Text("移回主页", maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStashedSheet = false }) { Text("关闭") }
+            }
+        )
+    }
+
+    // 编辑模式下点击图标：重命名 & 更改图标（图片 / 符号 / Emoji / 默认）
+    editingItemKey?.let { key ->
+        AlertDialog(
+            onDismissRequest = { editingItemKey = null },
+            title = { Text("自定义图标与名称") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = editNameDraft,
+                        onValueChange = { editNameDraft = it },
+                        label = { Text("自定义名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text("图标类型", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "default" to "默认",
+                            "image" to "自定义图片",
+                            "symbol" to "符号",
+                            "emoji" to "Emoji"
+                        ).forEach { (type, label) ->
+                            FilterChip(
+                                selected = editIconType == type,
+                                onClick = {
+                                    editIconType = type
+                                    if (type == "default") editIconValue = ""
+                                    if (type == "image") iconImagePicker.launch("image/*")
+                                },
+                                label = { Text(label, maxLines = 1) }
+                            )
+                        }
+                    }
+
+                    when (editIconType) {
+                        "image" -> {
+                            OutlinedButton(
+                                onClick = { iconImagePicker.launch("image/*") },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (editIconValue.isNotBlank()) "重新选择图片" else "从相册/文件选择图片")
+                            }
+                        }
+                        "symbol" -> {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                BUILTIN_SYMBOLS.forEach { (symKey, symVec) ->
+                                    val sel = editIconValue == symKey
+                                    Surface(
+                                        onClick = { editIconValue = symKey },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = symVec,
+                                            contentDescription = symKey,
+                                            tint = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(9.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        "emoji" -> {
+                            OutlinedTextField(
+                                value = editIconValue,
+                                onValueChange = { editIconValue = it.take(4) },
+                                label = { Text("输入 Emoji") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PRESET_EMOJIS.forEach { em ->
+                                    Surface(
+                                        onClick = { editIconValue = em },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (editIconValue == em) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(em, fontSize = 18.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onUpdateCustomization(key, editNameDraft, editIconType, editIconValue)
+                    editingItemKey = null
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingItemKey = null }) { Text("取消") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun HomeItemIconBox(
+    item: HomeGridItem,
+    catalog: Map<String, ToolboxModule>,
+    customization: ToolCustomization?,
+    size: Dp,
+    corner: Dp
+) {
+    val iconType = customization?.iconType ?: "default"
+    val iconValue = customization?.iconValue ?: ""
+
+    Surface(
+        shape = RoundedCornerShape(corner),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.size(size)
+    ) {
+        when {
+            iconType == "image" && iconValue.isNotBlank() && File(iconValue).exists() -> {
+                val bmp = remember(iconValue) { BitmapFactory.decodeFile(iconValue) }
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.padding(10.dp))
+                }
+            }
+            iconType == "emoji" && iconValue.isNotBlank() -> {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Text(text = iconValue, fontSize = (size.value * 0.52f).sp)
+                }
+            }
+            iconType == "symbol" && iconValue.isNotBlank() -> {
+                val vec = BUILTIN_SYMBOLS.firstOrNull { it.first == iconValue }?.second ?: Icons.Rounded.Star
+                Icon(
+                    imageVector = vec,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(size * 0.24f)
+                )
+            }
+            item.isFolder -> {
+                // 文件夹默认显示内部前 4 个小图标网格预览
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(size * 0.16f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    val previewIds = item.toolIds.take(4)
+                    for (row in 0..1) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            for (col in 0..1) {
+                                val pIdx = row * 2 + col
+                                val tid = previewIds.getOrNull(pIdx)
+                                val mod = tid?.let { catalog[it] }
+                                Box(
+                                    modifier = Modifier.weight(1f).fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (mod != null) {
+                                        Icon(
+                                            imageVector = mod.icon,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(size * 0.28f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                val tool = catalog[item.toolId]
+                Icon(
+                    imageVector = tool?.icon ?: Icons.Rounded.Build,
+                    contentDescription = tool?.title,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(size * 0.24f)
+                )
             }
         }
     }

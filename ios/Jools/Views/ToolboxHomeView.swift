@@ -2,13 +2,64 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private struct HomeTileFramePrefKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private let builtinSfSymbols: [(id: String, sf: String)] = [
+    ("star", "star.fill"),
+    ("favorite", "heart.fill"),
+    ("rocket", "paperplane.fill"),
+    ("bolt", "bolt.fill"),
+    ("sparkles", "sparkles"),
+    ("bookmark", "bookmark.fill"),
+    ("build", "wrench.and.screwdriver.fill"),
+    ("code", "chevron.left.forwardslash.chevron.right"),
+    ("terminal", "terminal.fill"),
+    ("cloud", "cloud.fill"),
+    ("explore", "safari.fill"),
+    ("home", "house.fill"),
+    ("key", "key.fill"),
+    ("music", "music.note"),
+    ("video", "video.fill"),
+    ("palette", "paintpalette.fill"),
+    ("settings", "gearshape.fill"),
+    ("folder", "folder.fill")
+]
+
+private let presetHomeEmojis: [String] = [
+    "🚀", "⭐", "⚡", "🔥", "📚", "🌐", "⬇️", "🛠️", "💻", "📦",
+    "🎬", "🎵", "🖼️", "🔑", "🧩", "❤️", "✨", "📁", "📱", "🎯"
+]
+
 struct ToolboxHomeView: View {
     @ObservedObject var prefs: AppPreferences
     let onOpenTool: (JoolsToolId) -> Void
     let onOpenScanner: () -> Void
 
-    @State private var draggedTool: JoolsToolId?
-    @State private var isReorderMode: Bool = false
+    @State private var isEditMode: Bool = false
+    @State private var jigglePhase: Bool = false
+
+    @State private var tileFrames: [String: CGRect] = [:]
+    @State private var draggedItemId: String? = nil
+    @State private var dragTranslation: CGSize = .zero
+    @State private var mergeTargetId: String? = nil
+    @State private var lastSwapTime: Date = .distantPast
+
+    @State private var openedFolderId: String? = nil
+    @State private var folderDraggedToolId: String? = nil
+    @State private var folderDragOffset: CGSize = .zero
+
+    @State private var showStashedSheet: Bool = false
+
+    @State private var editingItemKey: String? = nil
+    @State private var editNameDraft: String = ""
+    @State private var editIconType: String = "default"
+    @State private var editIconValue: String = ""
+    @State private var showIconImageImporter: Bool = false
 
     var body: some View {
         let colsCount = max(1, min(4, prefs.homeColumns))
@@ -17,135 +68,323 @@ struct ToolboxHomeView: View {
             count: colsCount
         )
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // iOS 风格顶部栏
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Jools")
-                            .font(.system(size: 32, weight: .bold, design: .rounded))
-                        Text(isReorderMode ? "拖动卡片调整排列顺序" : "轻量、纯粹的个人工具箱")
-                            .font(.system(size: 13))
-                            .foregroundColor(isReorderMode ? .accentColor : .secondary)
-                    }
-
-                    Spacer()
-
-                    Button {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
-                            isReorderMode.toggle()
+        ZStack(alignment: .bottom) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // 顶部栏
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Jools")
+                                .font(.system(size: 32, weight: .bold, design: .rounded))
+                            Text(isEditMode ? "拖动重排或叠放合并文件夹，点击可改名换图标" : "轻量、纯粹的个人工具箱")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(isEditMode ? .accentColor : .secondary)
+                                .lineLimit(1)
                         }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: isReorderMode ? "checkmark" : "arrow.up.arrow.down")
-                                .font(.system(size: 12.5, weight: .semibold))
-                            Text(isReorderMode ? "完成" : "排序")
-                                .font(.system(size: 13, weight: .semibold))
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(isReorderMode ? Color.accentColor : Color.primary.opacity(0.07))
-                        .foregroundColor(isReorderMode ? .white : .primary)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
 
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onOpenScanner()
-                    } label: {
-                        Image(systemName: "qrcode.viewfinder")
-                            .font(.system(size: 17, weight: .semibold))
-                            .frame(width: 36, height: 36)
-                            .background(Color.primary.opacity(0.07))
-                            .foregroundColor(.primary)
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("扫一扫")
-                }
-                .padding(.horizontal, 4)
-                .padding(.top, 6)
+                        Spacer()
 
-                LazyVGrid(columns: columns, spacing: colsCount >= 3 ? 10 : 12) {
-                    ForEach(prefs.toolOrder) { tool in
-                        let corner: CGFloat = colsCount >= 3 ? 20 : 24
-                        toolTile(tool: tool, colsCount: colsCount)
-                            .contentShape(.dragPreview, RoundedRectangle(cornerRadius: corner, style: .continuous))
-                            .onDrag {
-                                draggedTool = tool
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                return NSItemProvider(object: tool.rawValue as NSString)
-                            } preview: {
-                                toolTileBody(tool: tool, colsCount: colsCount, showReorderBadge: false)
-                                    .frame(width: colsCount == 1 ? 300 : (colsCount == 4 ? 82 : 108))
-                                    .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+                        if isEditMode {
+                            Button {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                                    isEditMode = false
+                                    jigglePhase = false
+                                    draggedItemId = nil
+                                    mergeTargetId = nil
+                                }
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                    Text("完成")
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Color.accentColor)
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
                             }
-                            .onDrop(
-                                of: [UTType.text],
-                                delegate: ToolDropDelegate(
-                                    targetTool: tool,
-                                    prefs: prefs,
-                                    draggedTool: $draggedTool
-                                )
-                            )
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onOpenScanner()
+                            } label: {
+                                Image(systemName: "qrcode.viewfinder")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .frame(width: 36, height: 36)
+                                    .background(Color.primary.opacity(0.07))
+                                    .foregroundColor(.primary)
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("扫一扫")
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.top, 6)
+
+                    LazyVGrid(columns: columns, spacing: colsCount >= 3 ? 10 : 12) {
+                        ForEach(Array(prefs.homeItems.enumerated()), id: \.element.id) { idx, item in
+                            homeTileView(item: item, index: idx, colsCount: colsCount)
+                        }
+                    }
+                    .coordinateSpace(name: "HomeGridSpace")
+                    .onPreferenceChange(HomeTileFramePrefKey.self) { frames in
+                        tileFrames = frames
+                    }
+
+                    if !isEditMode {
+                        Text("提示：长按任意工具图标进入编辑（晃动后松手可拖动或合并）")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary.opacity(0.75))
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.top, 4)
                     }
                 }
-
-                if !isReorderMode {
-                    Text("提示：长按任意工具卡片可直接拖动排序")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.secondary.opacity(0.75))
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 4)
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, (prefs.stashedTools.isEmpty && !isEditMode) ? 20 : 80)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-        .onDrop(of: [UTType.text], isTargeted: nil) { _ in
-            draggedTool = nil
-            return true
+            .scrollDisabled(draggedItemId != nil)
+
+            // 主页最下方正中央：已收纳工具药丸图标
+            if !prefs.stashedTools.isEmpty || isEditMode {
+                Button {
+                    if !isEditMode {
+                        showStashedSheet = true
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "archivebox.fill")
+                            .font(.system(size: 13.5))
+                        Text("已收纳工具 (\(prefs.stashedTools.count))")
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(.ultraThinMaterial)
+                    .background(Color.accentColor.opacity(0.14))
+                    .foregroundColor(.primary)
+                    .clipShape(Capsule())
+                    .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 4)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 12)
+            }
         }
         .joolsPageBackground(prefs)
-    }
-
-    @ViewBuilder
-    private func toolTile(tool: JoolsToolId, colsCount: Int) -> some View {
-        let isDragging = draggedTool == tool
-
-        Button {
-            if !isReorderMode {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onOpenTool(tool)
+        .onChange(of: isEditMode) { _, active in
+            if active {
+                withAnimation(.easeInOut(duration: 0.14).repeatForever(autoreverses: true)) {
+                    jigglePhase = true
+                }
+            } else {
+                jigglePhase = false
             }
-        } label: {
-            toolTileBody(tool: tool, colsCount: colsCount, showReorderBadge: isReorderMode)
-                .opacity(isDragging ? 0.0 : 1.0)
-                .animation(.easeInOut(duration: 0.16), value: isDragging)
         }
-        .buttonStyle(JoolsScaleButtonStyle())
+        .sheet(isPresented: Binding(
+            get: { openedFolderId != nil },
+            set: { if !$0 { openedFolderId = nil } }
+        )) {
+            if let fid = openedFolderId,
+               let folder = prefs.homeItems.first(where: { $0.id == fid && $0.isFolder }) {
+                folderDetailSheet(folder)
+            }
+        }
+        .sheet(isPresented: $showStashedSheet) {
+            stashedToolsSheet
+        }
+        .sheet(isPresented: Binding(
+            get: { editingItemKey != nil },
+            set: { if !$0 { editingItemKey = nil } }
+        )) {
+            customizeItemSheet
+        }
+        .fileImporter(
+            isPresented: $showIconImageImporter,
+            allowedContentTypes: [.image],
+            allowsMultipleSelection: false
+        ) { res in
+            if case .success(let urls) = res,
+               let u = urls.first,
+               let key = editingItemKey {
+                let acc = u.startAccessingSecurityScopedResource()
+                defer { if acc { u.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: u),
+                   let saved = prefs.saveCustomToolIconImage(itemKey: key, data: data) {
+                    editIconType = "image"
+                    editIconValue = saved
+                }
+            }
+        }
     }
 
     @ViewBuilder
-    private func toolTileBody(tool: JoolsToolId, colsCount: Int, showReorderBadge: Bool) -> some View {
+    private func homeTileView(item: HomeGridItem, index: Int, colsCount: Int) -> some View {
         let corner: CGFloat = colsCount >= 3 ? 20 : 24
+        let isDragging = draggedItemId == item.id
+        let isMergeTarget = mergeTargetId == item.id
+        let sign: Double = (index % 2 == 0) ? 1.0 : -1.0
+        let jiggleDeg: Double = (isEditMode && !isDragging) ? (jigglePhase ? 1.7 * sign : -1.7 * sign) : 0.0
+
+        let custom = prefs.toolCustomizations[item.id]
+        let tool = item.isFolder ? nil : JoolsToolId(rawValue: item.toolId)
+        let title = item.isFolder
+            ? ((custom?.customName.isEmpty == false) ? custom!.customName : item.folderName)
+            : ((custom?.customName.isEmpty == false) ? custom!.customName : (tool?.title ?? item.toolId))
+        let subtitle = item.isFolder ? "\(item.toolIds.count) 个工具" : (tool?.subtitle ?? "")
+
         ZStack(alignment: .topTrailing) {
+            tileCardBody(
+                item: item,
+                title: title,
+                subtitle: subtitle,
+                custom: custom,
+                colsCount: colsCount,
+                corner: corner,
+                isMergeTarget: isMergeTarget
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isEditMode {
+                    if item.isFolder {
+                        openedFolderId = item.id
+                    } else {
+                        openCustomize(key: item.id, defaultTitle: title)
+                    }
+                } else {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if item.isFolder {
+                        openedFolderId = item.id
+                    } else if let tid = tool {
+                        onOpenTool(tid)
+                    }
+                }
+            }
+            .onLongPressGesture(minimumDuration: 0.4) {
+                if !isEditMode {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                        isEditMode = true
+                    }
+                }
+            }
+
+            if isEditMode && !isDragging {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                        prefs.stashHomeItem(itemId: item.id)
+                    }
+                } label: {
+                    Text("收纳")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor)
+                        .clipShape(Capsule())
+                        .shadow(radius: 2)
+                }
+                .buttonStyle(.plain)
+                .padding(5)
+            }
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: HomeTileFramePrefKey.self,
+                    value: [item.id: geo.frame(in: .named("HomeGridSpace"))]
+                )
+            }
+        )
+        .offset(isDragging ? dragTranslation : .zero)
+        .scaleEffect(isDragging ? 1.06 : (isMergeTarget ? 1.08 : 1.0))
+        .rotationEffect(.degrees(jiggleDeg))
+        .zIndex(isDragging ? 10 : 0)
+        .gesture(
+            isEditMode
+            ? DragGesture(minimumDistance: 6, coordinateSpace: .named("HomeGridSpace"))
+                .onChanged { value in
+                    if draggedItemId == nil {
+                        draggedItemId = item.id
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                    dragTranslation = value.translation
+                    guard let myFrame = tileFrames[item.id] else { return }
+                    let center = CGPoint(
+                        x: myFrame.midX + value.translation.width,
+                        y: myFrame.midY + value.translation.height
+                    )
+                    if let (tId, tFrame) = tileFrames.first(where: { $0.key != item.id && $0.value.contains(center) }) {
+                        let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.28 &&
+                                            abs(center.y - tFrame.midY) <= tFrame.height * 0.28
+                        if inMergeCenter {
+                            mergeTargetId = tId
+                        } else {
+                            mergeTargetId = nil
+                            let now = Date()
+                            if now.timeIntervalSince(lastSwapTime) > 0.22,
+                               let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == item.id }),
+                               let toIdx = prefs.homeItems.firstIndex(where: { $0.id == tId }) {
+                                lastSwapTime = now
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                                    prefs.moveHomeItem(from: fromIdx, to: toIdx)
+                                }
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
+                        }
+                    } else {
+                        mergeTargetId = nil
+                    }
+                }
+                .onEnded { _ in
+                    if let targetM = mergeTargetId,
+                       let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == item.id }),
+                       let toIdx = prefs.homeItems.firstIndex(where: { $0.id == targetM }) {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                            prefs.mergeHomeItems(draggedIndex: fromIdx, targetIndex: toIdx)
+                        }
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }
+                    draggedItemId = nil
+                    mergeTargetId = nil
+                    dragTranslation = .zero
+                }
+            : nil
+        )
+    }
+
+    @ViewBuilder
+    private func tileCardBody(
+        item: HomeGridItem,
+        title: String,
+        subtitle: String,
+        custom: ToolCustomization?,
+        colsCount: Int,
+        corner: CGFloat,
+        isMergeTarget: Bool
+    ) -> some View {
+        Group {
             if colsCount == 1 {
                 HStack(spacing: 14) {
-                    squircleIcon(tool: tool, size: 50, iconSize: 22, radius: 14)
+                    homeIconView(item: item, custom: custom, size: 50, iconSize: 22, radius: 14)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(tool.title)
+                        Text(title)
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(.primary)
-                        Text(tool.subtitle)
+                            .lineLimit(1)
+                        Text(subtitle)
                             .font(.system(size: 12.5))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
                     Spacer()
-                    Image(systemName: showReorderBadge ? "line.3.horizontal" : "chevron.right")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(.secondary)
                 }
@@ -155,21 +394,21 @@ struct ToolboxHomeView: View {
                 .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: corner)
             } else {
                 VStack(spacing: colsCount == 4 ? 7 : 10) {
-                    squircleIcon(
-                        tool: tool,
+                    homeIconView(
+                        item: item,
+                        custom: custom,
                         size: colsCount == 4 ? 42 : 48,
                         iconSize: colsCount == 4 ? 19 : 21,
                         radius: colsCount == 4 ? 12 : 14
                     )
-
                     VStack(spacing: 3) {
-                        Text(tool.title)
+                        Text(title)
                             .font(.system(size: colsCount == 4 ? 12 : 14, weight: .semibold))
                             .foregroundColor(.primary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.78)
                         if colsCount == 2 {
-                            Text(tool.subtitle)
+                            Text(subtitle)
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
@@ -182,60 +421,321 @@ struct ToolboxHomeView: View {
                 .padding(.horizontal, colsCount == 4 ? 6 : 10)
                 .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: corner)
             }
-
-            if showReorderBadge {
-                Image(systemName: "line.3.horizontal.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundColor(.accentColor)
-                    .background(Circle().fill(Color(uiColor: .systemBackground)))
-                    .padding(6)
-            }
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .stroke(isMergeTarget ? Color.accentColor : Color.clear, lineWidth: 2.5)
+        )
     }
 
-    private func squircleIcon(tool: JoolsToolId, size: CGFloat, iconSize: CGFloat, radius: CGFloat) -> some View {
+    @ViewBuilder
+    private func homeIconView(
+        item: HomeGridItem,
+        custom: ToolCustomization?,
+        size: CGFloat,
+        iconSize: CGFloat,
+        radius: CGFloat
+    ) -> some View {
+        let iconType = custom?.iconType ?? "default"
+        let iconValue = custom?.iconValue ?? ""
+        let baseTool = JoolsToolId(rawValue: item.toolId)
+
         ZStack {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: tool.gradientColors,
+                        colors: baseTool?.gradientColors ?? [Color.accentColor, Color.accentColor.opacity(0.75)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
                 .frame(width: size, height: size)
-                .shadow(color: tool.accentColor.opacity(0.28), radius: 5, x: 0, y: 3)
-            Image(systemName: tool.systemIcon)
-                .font(.system(size: iconSize, weight: .semibold))
-                .foregroundColor(.white)
+                .shadow(color: (baseTool?.accentColor ?? .accentColor).opacity(0.25), radius: 4, x: 0, y: 2)
+
+            if iconType == "image", !iconValue.isEmpty, let uiImg = UIImage(contentsOfFile: iconValue) {
+                Image(uiImage: uiImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            } else if iconType == "emoji", !iconValue.isEmpty {
+                Text(iconValue)
+                    .font(.system(size: size * 0.54))
+            } else if iconType == "symbol", !iconValue.isEmpty {
+                let sf = builtinSfSymbols.first(where: { $0.id == iconValue })?.sf ?? "star.fill"
+                Image(systemName: sf)
+                    .font(.system(size: iconSize, weight: .semibold))
+                    .foregroundColor(.white)
+            } else if item.isFolder {
+                let previewTools = item.toolIds.prefix(4).compactMap { JoolsToolId(rawValue: $0) }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)], spacing: 2) {
+                    ForEach(previewTools, id: \.rawValue) { t in
+                        Image(systemName: t.systemIcon)
+                            .font(.system(size: size * 0.24, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: size * 0.34, height: size * 0.34)
+                    }
+                }
+                .padding(size * 0.14)
+                .frame(width: size, height: size)
+            } else {
+                Image(systemName: baseTool?.systemIcon ?? "wrench.fill")
+                    .font(.system(size: iconSize, weight: .semibold))
+                    .foregroundColor(.white)
+            }
         }
     }
-}
 
-private struct ToolDropDelegate: DropDelegate {
-    let targetTool: JoolsToolId
-    let prefs: AppPreferences
-    @Binding var draggedTool: JoolsToolId?
-
-    func dropEntered(info: DropInfo) {
-        guard let dragged = draggedTool,
-              dragged != targetTool,
-              let fromIndex = prefs.toolOrder.firstIndex(of: dragged),
-              let toIndex = prefs.toolOrder.firstIndex(of: targetTool) else {
-            return
-        }
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
-            prefs.moveTool(from: fromIndex, to: toIndex)
-        }
-        UISelectionFeedbackGenerator().selectionChanged()
+    private func openCustomize(key: String, defaultTitle: String) {
+        let custom = prefs.toolCustomizations[key]
+        editingItemKey = key
+        editNameDraft = (custom?.customName.isEmpty == false) ? custom!.customName : defaultTitle
+        editIconType = custom?.iconType ?? "default"
+        editIconValue = custom?.iconValue ?? ""
     }
 
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
+    @ViewBuilder
+    private func folderDetailSheet(_ folder: HomeGridItem) -> some View {
+        let fCustom = prefs.toolCustomizations[folder.id]
+        let fTitle = (fCustom?.customName.isEmpty == false) ? fCustom!.customName : folder.folderName
+
+        NavigationStack {
+            VStack(spacing: 14) {
+                if isEditMode {
+                    Text("拖动图标至窗口边缘即可移出文件夹")
+                        .font(.system(size: 12))
+                        .foregroundColor(.accentColor)
+                }
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 14)], spacing: 14) {
+                    ForEach(Array(folder.toolIds.enumerated()), id: \.element) { idx, tid in
+                        if let tool = JoolsToolId(rawValue: tid) {
+                            let tKey = "tool:\(tid)"
+                            let tCustom = prefs.toolCustomizations[tKey]
+                            let tTitle = (tCustom?.customName.isEmpty == false) ? tCustom!.customName : tool.title
+                            let isFDragging = folderDraggedToolId == tid
+                            let sign: Double = (idx % 2 == 0) ? 1.0 : -1.0
+                            let jiggleDeg: Double = (isEditMode && !isFDragging) ? (jigglePhase ? 1.7 * sign : -1.7 * sign) : 0.0
+
+                            ZStack(alignment: .topTrailing) {
+                                VStack(spacing: 6) {
+                                    homeIconView(
+                                        item: HomeGridItem(id: tKey, isFolder: false, toolId: tid),
+                                        custom: tCustom,
+                                        size: 48,
+                                        iconSize: 21,
+                                        radius: 14
+                                    )
+                                    Text(tTitle)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .lineLimit(1)
+                                }
+                                .frame(width: 82)
+                                .padding(.vertical, 6)
+                                .onTapGesture {
+                                    if isEditMode {
+                                        openCustomize(key: tKey, defaultTitle: tTitle)
+                                    } else {
+                                        openedFolderId = nil
+                                        onOpenTool(tool)
+                                    }
+                                }
+
+                                if isEditMode && !isFDragging {
+                                    Button {
+                                        prefs.stashToolFromFolder(folderId: folder.id, toolId: tid)
+                                        if folder.toolIds.count <= 2 { openedFolderId = nil }
+                                    } label: {
+                                        Text("收纳")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .offset(isFDragging ? folderDragOffset : .zero)
+                            .rotationEffect(.degrees(jiggleDeg))
+                            .zIndex(isFDragging ? 10 : 0)
+                            .gesture(
+                                isEditMode
+                                ? DragGesture(minimumDistance: 6)
+                                    .onChanged { val in
+                                        folderDraggedToolId = tid
+                                        folderDragOffset = val.translation
+                                    }
+                                    .onEnded { val in
+                                        let dist = hypot(val.translation.width, val.translation.height)
+                                        if dist >= 95 {
+                                            prefs.removeFromFolder(folderId: folder.id, toolId: tid)
+                                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                            if folder.toolIds.count <= 2 {
+                                                openedFolderId = nil
+                                            }
+                                        }
+                                        folderDraggedToolId = nil
+                                        folderDragOffset = .zero
+                                    }
+                                : nil
+                            )
+                        }
+                    }
+                }
+                .padding()
+                Spacer()
+            }
+            .navigationTitle(fTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if isEditMode {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("改名/图标") {
+                            openCustomize(key: folder.id, defaultTitle: fTitle)
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { openedFolderId = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
-    func performDrop(info: DropInfo) -> Bool {
-        draggedTool = nil
-        return true
+    private var stashedToolsSheet: some View {
+        NavigationStack {
+            List {
+                if prefs.stashedTools.isEmpty {
+                    Text("暂无已收纳的工具")
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(prefs.stashedTools) { tool in
+                        let tKey = "tool:\(tool.rawValue)"
+                        let tCustom = prefs.toolCustomizations[tKey]
+                        let tTitle = (tCustom?.customName.isEmpty == false) ? tCustom!.customName : tool.title
+                        HStack(spacing: 12) {
+                            Button {
+                                showStashedSheet = false
+                                onOpenTool(tool)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    homeIconView(
+                                        item: HomeGridItem(id: tKey, isFolder: false, toolId: tool.rawValue),
+                                        custom: tCustom,
+                                        size: 40,
+                                        iconSize: 18,
+                                        radius: 11
+                                    )
+                                    Text(tTitle)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            Spacer()
+                            Button("移回主页") {
+                                prefs.unstashTool(tool)
+                            }
+                            .font(.system(size: 13))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("已收纳工具 (\(prefs.stashedTools.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showStashedSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var customizeItemSheet: some View {
+        NavigationStack {
+            Form {
+                Section("重命名") {
+                    TextField("输入自定义名称", text: $editNameDraft)
+                }
+
+                Section("更改图标") {
+                    Picker("图标类型", selection: $editIconType) {
+                        Text("默认").tag("default")
+                        Text("图片").tag("image")
+                        Text("符号").tag("symbol")
+                        Text("Emoji").tag("emoji")
+                    }
+                    .pickerStyle(.segmented)
+
+                    if editIconType == "image" {
+                        Button {
+                            showIconImageImporter = true
+                        } label: {
+                            Label(editIconValue.isEmpty ? "从文件/相册选择图片" : "重新选择图片", systemImage: "photo")
+                        }
+                    } else if editIconType == "symbol" {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 10) {
+                            ForEach(builtinSfSymbols, id: \.id) { sym in
+                                Button {
+                                    editIconValue = sym.id
+                                } label: {
+                                    Image(systemName: sym.sf)
+                                        .font(.system(size: 18))
+                                        .frame(width: 40, height: 40)
+                                        .background(editIconValue == sym.id ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.1))
+                                        .foregroundColor(editIconValue == sym.id ? .accentColor : .primary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    } else if editIconType == "emoji" {
+                        TextField("输入 Emoji", text: $editIconValue)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 8) {
+                            ForEach(presetHomeEmojis, id: \.self) { em in
+                                Button {
+                                    editIconValue = em
+                                } label: {
+                                    Text(em)
+                                        .font(.system(size: 20))
+                                        .frame(width: 36, height: 36)
+                                        .background(editIconValue == em ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.08))
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .navigationTitle("自定义图标与名称")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { editingItemKey = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        if let key = editingItemKey {
+                            prefs.updateItemCustomization(
+                                itemKey: key,
+                                customName: editNameDraft,
+                                iconType: editIconType,
+                                iconValue: editIconValue
+                            )
+                        }
+                        editingItemKey = nil
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

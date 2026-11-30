@@ -91,6 +91,20 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     }
 }
 
+struct HomeGridItem: Identifiable, Codable, Equatable {
+    var id: String
+    var isFolder: Bool = false
+    var toolId: String = ""
+    var folderName: String = "文件夹"
+    var toolIds: [String] = []
+}
+
+struct ToolCustomization: Codable, Equatable {
+    var customName: String = ""
+    var iconType: String = "default" // default, symbol, emoji, image
+    var iconValue: String = ""
+}
+
 @MainActor
 final class AppPreferences: ObservableObject {
     static let shared = AppPreferences()
@@ -133,6 +147,9 @@ final class AppPreferences: ObservableObject {
         didSet { defaults.set(backgroundBlurRadius, forKey: "app_bg_blur_radius") }
     }
     @Published var backgroundVersion: Int = 0
+    @Published var homeItems: [HomeGridItem] = []
+    @Published var stashedTools: [JoolsToolId] = []
+    @Published var toolCustomizations: [String: ToolCustomization] = [:]
 
     private init() {
         self.uiStyle = AppUIStyle(rawValue: defaults.string(forKey: "ui_style") ?? "") ?? .liquidGlass
@@ -160,6 +177,7 @@ final class AppPreferences: ObservableObject {
         }
         let savedBlur = defaults.object(forKey: "app_bg_blur_radius") as? Double
         self.backgroundBlurRadius = savedBlur ?? 0
+        loadHomeLayoutState()
     }
 
     func saveBackgroundImage(data: Data) {
@@ -193,5 +211,206 @@ final class AppPreferences: ObservableObject {
         let item = copy.remove(at: source)
         copy.insert(item, at: destination)
         toolOrder = copy
+    }
+
+    private func loadHomeLayoutState() {
+        let validIds = Set(JoolsToolId.allCases.filter { $0 != .qrScanner }.map { $0.rawValue })
+        let savedStashedRaw = defaults.stringArray(forKey: "stashed_tools_v1") ?? []
+        var stashedOut: [JoolsToolId] = []
+        for raw in savedStashedRaw {
+            if let tid = JoolsToolId(rawValue: raw), tid != .qrScanner, !stashedOut.contains(tid) {
+                stashedOut.append(tid)
+            }
+        }
+        self.stashedTools = stashedOut
+        let stashedSet = Set(stashedOut.map { $0.rawValue })
+
+        var parsedItems: [HomeGridItem] = []
+        if let data = defaults.data(forKey: "home_items_v1"),
+           let decoded = try? JSONDecoder().decode([HomeGridItem].self, from: data) {
+            for item in decoded {
+                if item.isFolder {
+                    let filtered = item.toolIds.filter { validIds.contains($0) && !stashedSet.contains($0) }
+                    if !filtered.isEmpty {
+                        var copy = item
+                        copy.toolIds = filtered
+                        parsedItems.append(copy)
+                    }
+                } else if validIds.contains(item.toolId) && !stashedSet.contains(item.toolId) {
+                    parsedItems.append(HomeGridItem(id: "tool:\(item.toolId)", isFolder: false, toolId: item.toolId))
+                }
+            }
+        }
+
+        var present = Set<String>(stashedSet)
+        for item in parsedItems {
+            if item.isFolder {
+                present.formUnion(item.toolIds)
+            } else {
+                present.insert(item.toolId)
+            }
+        }
+        let missing = toolOrder.filter { !present.contains($0.rawValue) }
+            .map { HomeGridItem(id: "tool:\($0.rawValue)", isFolder: false, toolId: $0.rawValue) }
+        self.homeItems = parsedItems.isEmpty
+            ? toolOrder.filter { !stashedSet.contains($0.rawValue) }.map { HomeGridItem(id: "tool:\($0.rawValue)", isFolder: false, toolId: $0.rawValue) }
+            : (parsedItems + missing)
+
+        if let cData = defaults.data(forKey: "tool_customs_v1"),
+           let cDecoded = try? JSONDecoder().decode([String: ToolCustomization].self, from: cData) {
+            self.toolCustomizations = cDecoded
+        }
+    }
+
+    private func persistHomeLayoutState() {
+        if let data = try? JSONEncoder().encode(homeItems) {
+            defaults.set(data, forKey: "home_items_v1")
+        }
+        defaults.set(stashedTools.map { $0.rawValue }, forKey: "stashed_tools_v1")
+    }
+
+    func moveHomeItem(from source: Int, to destination: Int) {
+        guard homeItems.indices.contains(source),
+              homeItems.indices.contains(destination),
+              source != destination else { return }
+        var copy = homeItems
+        let item = copy.remove(at: source)
+        copy.insert(item, at: destination)
+        homeItems = copy
+        persistHomeLayoutState()
+    }
+
+    func mergeHomeItems(draggedIndex: Int, targetIndex: Int) {
+        guard homeItems.indices.contains(draggedIndex),
+              homeItems.indices.contains(targetIndex),
+              draggedIndex != targetIndex else { return }
+        var copy = homeItems
+        let dragged = copy[draggedIndex]
+        let target = copy[targetIndex]
+        let draggedTools = dragged.isFolder ? dragged.toolIds : [dragged.toolId]
+        let targetTools = target.isFolder ? target.toolIds : [target.toolId]
+        var merged: [String] = []
+        for t in targetTools + draggedTools where !merged.contains(t) {
+            merged.append(t)
+        }
+        let newFolder: HomeGridItem
+        if target.isFolder {
+            var updated = target
+            updated.toolIds = merged
+            newFolder = updated
+        } else {
+            newFolder = HomeGridItem(
+                id: "folder_\(UUID().uuidString)",
+                isFolder: true,
+                folderName: "文件夹",
+                toolIds: merged
+            )
+        }
+        copy[targetIndex] = newFolder
+        copy.remove(at: draggedIndex)
+        homeItems = copy
+        persistHomeLayoutState()
+    }
+
+    func removeFromFolder(folderId: String, toolId: String) {
+        guard let fIdx = homeItems.firstIndex(where: { $0.id == folderId && $0.isFolder }) else { return }
+        var copy = homeItems
+        let folder = copy[fIdx]
+        let remaining = folder.toolIds.filter { $0 != toolId }
+        guard remaining.count != folder.toolIds.count else { return }
+        if remaining.isEmpty {
+            copy.remove(at: fIdx)
+        } else if remaining.count == 1, let last = remaining.first {
+            copy[fIdx] = HomeGridItem(id: "tool:\(last)", isFolder: false, toolId: last)
+        } else {
+            var updated = folder
+            updated.toolIds = remaining
+            copy[fIdx] = updated
+        }
+        let insertIdx = min(fIdx + 1, copy.count)
+        copy.insert(HomeGridItem(id: "tool:\(toolId)", isFolder: false, toolId: toolId), at: insertIdx)
+        homeItems = copy
+        persistHomeLayoutState()
+    }
+
+    func stashHomeItem(itemId: String) {
+        guard let idx = homeItems.firstIndex(where: { $0.id == itemId }) else { return }
+        var copy = homeItems
+        let item = copy.remove(at: idx)
+        let toStash = (item.isFolder ? item.toolIds : [item.toolId]).compactMap { JoolsToolId(rawValue: $0) }
+        for t in toStash where !stashedTools.contains(t) {
+            stashedTools.append(t)
+        }
+        homeItems = copy
+        persistHomeLayoutState()
+    }
+
+    func stashToolFromFolder(folderId: String, toolId: String) {
+        guard let fIdx = homeItems.firstIndex(where: { $0.id == folderId && $0.isFolder }) else { return }
+        var copy = homeItems
+        let folder = copy[fIdx]
+        let remaining = folder.toolIds.filter { $0 != toolId }
+        if remaining.isEmpty {
+            copy.remove(at: fIdx)
+        } else if remaining.count == 1, let last = remaining.first {
+            copy[fIdx] = HomeGridItem(id: "tool:\(last)", isFolder: false, toolId: last)
+        } else {
+            var updated = folder
+            updated.toolIds = remaining
+            copy[fIdx] = updated
+        }
+        if let tid = JoolsToolId(rawValue: toolId), !stashedTools.contains(tid) {
+            stashedTools.append(tid)
+        }
+        homeItems = copy
+        persistHomeLayoutState()
+    }
+
+    func unstashTool(_ tool: JoolsToolId) {
+        stashedTools.removeAll { $0 == tool }
+        let alreadyOnHome = homeItems.contains { (!$0.isFolder && $0.toolId == tool.rawValue) || ($0.isFolder && $0.toolIds.contains(tool.rawValue)) }
+        if !alreadyOnHome {
+            homeItems.append(HomeGridItem(id: "tool:\(tool.rawValue)", isFolder: false, toolId: tool.rawValue))
+        }
+        persistHomeLayoutState()
+    }
+
+    func updateItemCustomization(itemKey: String, customName: String, iconType: String, iconValue: String) {
+        let clean = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if itemKey.hasPrefix("folder_") {
+            homeItems = homeItems.map { item in
+                var copy = item
+                if copy.id == itemKey {
+                    copy.folderName = clean.isEmpty ? "文件夹" : clean
+                }
+                return copy
+            }
+            persistHomeLayoutState()
+        }
+        if clean.isEmpty && iconType == "default" {
+            toolCustomizations.removeValue(forKey: itemKey)
+        } else {
+            toolCustomizations[itemKey] = ToolCustomization(customName: clean, iconType: iconType, iconValue: iconValue)
+        }
+        if let data = try? JSONEncoder().encode(toolCustomizations) {
+            defaults.set(data, forKey: "tool_customs_v1")
+        }
+    }
+
+    func saveCustomToolIconImage(itemKey: String, data: Data) -> String? {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+        let dir = docs.appendingPathComponent("tool_icons", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safeKey = itemKey.replacingOccurrences(of: ":", with: "_")
+        let dest = dir.appendingPathComponent("\(safeKey).jpg")
+        let finalData: Data
+        if let img = UIImage(data: data), let compressed = img.jpegData(compressionQuality: 0.85) {
+            finalData = compressed
+        } else {
+            finalData = data
+        }
+        try? finalData.write(to: dest, options: .atomic)
+        return dest.path
     }
 }
