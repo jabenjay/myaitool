@@ -214,7 +214,15 @@ class BuildMonitorService : Service() {
                     .setUsesChronometer(true)
                     .setCategory(Notification.CATEGORY_PROGRESS)
                     .setShortCriticalText(chipText)
-                    .setRequestPromotedOngoing(true)
+
+
+                runCatching {
+                    val m = Notification.Builder::class.java.getMethod(
+                        "setRequestPromotedOngoing",
+                        Boolean::class.javaPrimitiveType
+                    )
+                    m.invoke(builder, true)
+                }
 
                 val extras = Bundle().apply {
                     putBoolean("android.requestPromotedOngoing", true)
@@ -243,7 +251,7 @@ class BuildMonitorService : Service() {
         fun postTestLiveUpdate(context: Context): String {
             sessionStartTimeMs = System.currentTimeMillis()
             val nm = ensureChannel(context)
-            val notif = buildNotification(context, "#测试 · Jools Release\n构建中 · ${java.text.SimpleDateFormat(\"HH:mm:ss\", java.util.Locale.getDefault()).format(java.util.Date())}", forcedProgress = 55)
+            val notif = buildNotification(context, "#测试 · Jools Release\n构建中 · ${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())}", forcedProgress = 55)
             nm.notify(TEST_NOTIF_ID, notif)
             val canPromoted = NotificationPreferences.canPostPromotedNotifications(context)
             val hasChar = if (Build.VERSION.SDK_INT >= 36) {

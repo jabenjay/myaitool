@@ -3,6 +3,7 @@ import SwiftUI
 
 enum JoolsToolId: String, CaseIterable, Identifiable {
     case browser = "browser"
+    case novelReader = "novel_reader"
     case downloader = "downloader"
     case base64 = "base64"
     case qrGenerator = "qr_generator"
@@ -17,6 +18,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .browser: return "轻量浏览器"
+        case .novelReader: return "阅读"
         case .downloader: return "全能下载器"
         case .base64: return "Base64编码"
         case .qrGenerator: return "二维码工具"
@@ -31,6 +33,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .browser: return "Safari 风格多标签、书签与浮窗播放"
+        case .novelReader: return "阅读 3.0 书城订阅与互通书架"
         case .downloader: return "多平台解析、1DM风格多线程与磁力"
         case .base64: return "文本与文件编解码、长文本定位"
         case .qrGenerator: return "自定义样式生成与相册保存"
@@ -45,6 +48,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var systemIcon: String {
         switch self {
         case .browser: return "safari.fill"
+        case .novelReader: return "book.closed.fill"
         case .downloader: return "arrow.down.circle.fill"
         case .base64: return "chevron.left.forwardslash.chevron.right"
         case .qrGenerator: return "qrcode"
@@ -59,6 +63,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var accentColor: Color {
         switch self {
         case .browser: return Color(red: 0.04, green: 0.52, blue: 1.00)
+        case .novelReader: return Color(red: 0.05, green: 0.65, blue: 0.91)
         case .downloader: return Color(red: 0.06, green: 0.58, blue: 0.88)
         case .base64: return Color(red: 0.35, green: 0.34, blue: 0.84)
         case .qrGenerator: return Color(red: 0.19, green: 0.69, blue: 0.35)
@@ -73,6 +78,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var gradientColors: [Color] {
         switch self {
         case .browser: return [Color(red: 0.18, green: 0.62, blue: 1.0), Color(red: 0.02, green: 0.42, blue: 0.95)]
+        case .novelReader: return [Color(red: 0.12, green: 0.72, blue: 0.96), Color(red: 0.15, green: 0.42, blue: 0.90)]
         case .downloader: return [Color(red: 0.15, green: 0.68, blue: 0.96), Color(red: 0.03, green: 0.46, blue: 0.82)]
         case .base64: return [Color(red: 0.45, green: 0.44, blue: 0.96), Color(red: 0.28, green: 0.27, blue: 0.78)]
         case .qrGenerator: return [Color(red: 0.25, green: 0.78, blue: 0.45), Color(red: 0.12, green: 0.58, blue: 0.30)]

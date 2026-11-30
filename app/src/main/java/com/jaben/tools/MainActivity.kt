@@ -123,6 +123,7 @@ import com.jaben.tools.ui.screens.StorageSettingsScreen
 import com.jaben.tools.ui.screens.NotificationSettingsScreen
 import com.jaben.tools.ui.screens.RootInstallSettingsScreen
 import com.jaben.tools.ui.screens.LayoutSettingsScreen
+import com.jaben.tools.ui.screens.LegadoReaderScreen
 import com.jaben.tools.ui.screens.LogViewerScreen
 import com.jaben.tools.ui.screens.ProxySettingsScreen
 import com.jaben.tools.ui.screens.QrScannerScreen
@@ -435,6 +436,7 @@ fun PocketToolboxApp(
                                     when (toolId) {
                                         "base64" -> navController.navigate("tool/base64")
                                         "browser" -> navController.navigate("tool/browser")
+                                        "novel_reader" -> navController.navigate("tool/novel_reader")
                                         "downloader" -> navController.navigate("tool/downloader")
                                         "qr" -> navController.navigate("tool/qr")
                                         "format_factory" -> navController.navigate("tool/format_factory")
@@ -558,6 +560,9 @@ fun PocketToolboxApp(
                         initialFocusRunId = runId.takeIf { it > 0L },
                         onBack = { navController.popBackStack() }
                     )
+                }
+                composable("tool/novel_reader") {
+                    LegadoReaderScreen(onBack = { navController.popBackStack() })
                 }
                 composable("tool/ssh") {
                     SshScreen(onBack = { navController.popBackStack() })

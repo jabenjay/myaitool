@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCode2
@@ -112,6 +113,12 @@ fun ToolboxHomeScreen(
                 title = "轻量浏览器",
                 subtitle = "轻量网页浏览，支持应用内代理",
                 icon = Icons.Rounded.Public
+            ),
+            "novel_reader" to ToolboxModule(
+                id = "novel_reader",
+                title = "阅读",
+                subtitle = "书城订阅与书架",
+                icon = Icons.AutoMirrored.Rounded.MenuBook
             ),
             "base64" to ToolboxModule(
                 id = "base64",

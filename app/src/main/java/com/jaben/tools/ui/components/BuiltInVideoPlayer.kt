@@ -154,6 +154,8 @@ fun BuiltInVideoPlayerOverlay(
     var sliderPosition by remember { mutableFloatStateOf(0f) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var mediaController by remember { mutableStateOf<MediaController?>(null) }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
     var lastTapSide by remember { mutableIntStateOf(0) } // -1 left, 1 right
     var pendingSingleTapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -196,9 +198,6 @@ fun BuiltInVideoPlayerOverlay(
             }
         }
     }
-
-    var mediaController by remember { mutableStateOf<MediaController?>(null) }
-    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.28f, 1.5f, 2.0f) }
 

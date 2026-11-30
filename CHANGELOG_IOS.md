@@ -9,3 +9,4 @@
 - 修复选择其他下载/导出文件夹后点击右上角「打开」无反应的问题（改用原生 `UIDocumentPickerViewController`）
 - 修复 PushGit 灵动岛/锁屏实时活动触发时机与异常日志记录，并在「消息通知」新增「测试实时活动」按钮
 - 二维码生成页默认输入框内容调整为 `Design by Jaben`
+- 主页新增「阅读」工具（类阅读 3.0）：内置 XIU2 阅读 3.0 书源订阅（`https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan`）与书源管理，支持左侧书城搜索/发现、右侧书架（与浏览器长按阅读模式书架完全互通）
