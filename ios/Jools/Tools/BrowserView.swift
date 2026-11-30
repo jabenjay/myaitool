@@ -794,6 +794,7 @@ struct BrowserView: View {
             NovelReaderView(
                 initialBookTitle: activeNovelBookTitle,
                 initialChapter: ch,
+                onOpenWebPage: { _ in activeNovelChapter = nil },
                 onClose: { activeNovelChapter = nil },
                 onOpenBookshelf: { activeNovelChapter = nil; onOpenNovelBookshelf?() }
             )

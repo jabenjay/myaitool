@@ -3360,6 +3360,7 @@ fun BrowserScreen(
         NovelReaderOverlay(
             initialBookTitle = activeNovelBookTitle,
             initialChapter = ch,
+            onOpenWebPage = { _ -> activeNovelChapter = null },
             onClose = { activeNovelChapter = null },
             onOpenBookshelf = { activeNovelChapter = null; onOpenNovelBookshelf() }
         )

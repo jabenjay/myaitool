@@ -90,6 +90,7 @@ final class NovelReaderManager {
     private let fontSizeKey = "novel_font_size"
     private let themeKey = "novel_reader_theme"
     private let turnModeKey = "novel_page_turn_mode"
+    private let followSystemThemeKey = "novel_follow_system_theme"
 
     private var bookshelfFileURL: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -224,6 +225,17 @@ final class NovelReaderManager {
 
     func setFontSize(_ size: CGFloat) {
         UserDefaults.standard.set(Double(min(30, max(14, size))), forKey: fontSizeKey)
+    }
+
+    func isFollowSystemTheme() -> Bool {
+        if UserDefaults.standard.object(forKey: followSystemThemeKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: followSystemThemeKey)
+    }
+
+    func setFollowSystemTheme(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: followSystemThemeKey)
     }
 
     func getTheme() -> NovelReaderTheme {

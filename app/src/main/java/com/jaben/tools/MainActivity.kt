@@ -563,10 +563,10 @@ fun PocketToolboxApp(
                     )
                 }
                 composable("tool/novel_reader") {
-                    LegadoReaderScreen(onBack = { navController.popBackStack() })
+                    LegadoReaderScreen(onOpenBrowser = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") }, onBack = { navController.popBackStack() })
                 }
                 composable("tool/novel_reader_shelf") {
-                    LegadoReaderScreen(initialTab = 1, onBack = { navController.popBackStack() })
+                    LegadoReaderScreen(initialTab = 1, onOpenBrowser = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") }, onBack = { navController.popBackStack() })
                 }
                 composable("tool/ssh") {
                     SshScreen(onBack = { navController.popBackStack() })

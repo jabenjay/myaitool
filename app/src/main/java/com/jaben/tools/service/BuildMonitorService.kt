@@ -227,7 +227,6 @@ class BuildMonitorService : Service() {
                     .setProgressIndeterminate(false)
                     .setProgress(progress)
                     .setProgressTrackerIcon(null)
-                    .setProgressEndIcon(createEndDotIcon(systemAccent))
                 val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_jools)
                     .setColor(systemAccent)

@@ -58,6 +58,7 @@ object NovelReaderManager {
     private const val KEY_FONT_SIZE = "font_size_sp"
     private const val KEY_THEME = "reader_theme"
     private const val KEY_TURN_MODE = "page_turn_mode"
+    private const val KEY_FOLLOW_SYSTEM = "follow_system_theme"
     private const val BOOKSHELF_FILE = "novel_bookshelf.json"
 
     const val EXTRACT_NOVEL_JS: String = """
@@ -213,6 +214,15 @@ object NovelReaderManager {
         val name = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_THEME, NovelReaderTheme.PARCHMENT.name)
         return NovelReaderTheme.entries.firstOrNull { it.name == name } ?: NovelReaderTheme.PARCHMENT
+    }
+
+    fun isFollowSystemTheme(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_FOLLOW_SYSTEM, true)
+
+    fun setFollowSystemTheme(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_FOLLOW_SYSTEM, enabled).apply()
     }
 
     fun setTheme(context: Context, theme: NovelReaderTheme) {

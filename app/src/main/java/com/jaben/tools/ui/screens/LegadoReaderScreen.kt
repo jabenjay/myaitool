@@ -115,6 +115,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun LegadoReaderScreen(
     initialTab: Int = 0,
+    onOpenBrowser: ((String) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1534,6 +1535,12 @@ fun LegadoReaderScreen(
             initialChapter = ch,
             initialToc = activeReaderToc,
             initialSource = activeReaderSource,
+            onOpenWebPage = onOpenBrowser?.let { openFn ->
+                { url ->
+                    activeReaderChapter = null
+                    openFn(url)
+                }
+            },
             onClose = {
                 activeReaderChapter = null
                 reloadBookshelf()

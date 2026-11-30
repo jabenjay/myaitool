@@ -4,13 +4,15 @@ import UniformTypeIdentifiers
 struct LegadoReaderView: View {
     @ObservedObject var prefs: AppPreferences
     let initialTab: Int
+    var onOpenBrowser: ((String) -> Void)?
 
     // 0 = 书城 (左侧), 1 = 书架 (右侧)
     @State private var selectedTab: Int
 
-    init(prefs: AppPreferences, initialTab: Int = 0) {
+    init(prefs: AppPreferences, initialTab: Int = 0, onOpenBrowser: ((String) -> Void)? = nil) {
         self.prefs = prefs
         self.initialTab = initialTab
+        self.onOpenBrowser = onOpenBrowser
         _selectedTab = State(initialValue: initialTab)
     }
     @State private var sources: [LegadoBookSource] = []
@@ -116,6 +118,12 @@ struct LegadoReaderView: View {
                 initialChapter: ch,
                 initialToc: activeReaderToc,
                 initialSource: activeReaderSource,
+                onOpenWebPage: onOpenBrowser.map { openFn in
+                    { url in
+                        activeReaderChapter = nil
+                        openFn(url)
+                    }
+                },
                 onClose: {
                     activeReaderChapter = nil
                     reloadBookshelf()

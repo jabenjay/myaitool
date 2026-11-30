@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -53,6 +54,8 @@ import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -64,6 +67,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -113,6 +117,7 @@ fun NovelReaderOverlay(
     initialChapter: NovelChapterData,
     initialToc: List<LegadoTocChapter> = emptyList(),
     initialSource: LegadoBookSource? = null,
+    onOpenWebPage: ((String) -> Unit)? = null,
     onClose: () -> Unit,
     onOpenBookshelf: () -> Unit
 ) {
@@ -123,8 +128,12 @@ fun NovelReaderOverlay(
     var bookTitle by remember(initialBookTitle) { mutableStateOf(initialBookTitle) }
     var chapter by remember(initialChapter.url) { mutableStateOf(initialChapter) }
     var fontSizeSp by remember { mutableFloatStateOf(NovelReaderManager.getFontSizeSp(context)) }
-    var readerTheme by remember { mutableStateOf(NovelReaderManager.getTheme(context)) }
+    var lightThemePref by remember { mutableStateOf(NovelReaderManager.getTheme(context)) }
+    var followSystemTheme by remember { mutableStateOf(NovelReaderManager.isFollowSystemTheme(context)) }
+    val isSystemDark = isSystemInDarkTheme()
+    val readerTheme = if (followSystemTheme && isSystemDark) NovelReaderTheme.DARK else lightThemePref
     var turnMode by remember { mutableStateOf(NovelReaderManager.getPageTurnMode(context)) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(false) }
     var isLoadingChapter by remember { mutableStateOf(false) }
     var isFavorite by remember(bookTitle, chapter.url) {
@@ -676,8 +685,22 @@ fun NovelReaderOverlay(
                             tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }
+                    if (onOpenWebPage != null && chapter.url.startsWith("http")) {
+                        IconButton(onClick = {
+                            showControls = false
+                            onOpenWebPage(chapter.url)
+                        }) {
+                            Icon(Icons.Rounded.Public, contentDescription = "返回原网页")
+                        }
+                    }
                     IconButton(onClick = { showCacheDialog = true }) {
                         Icon(Icons.Rounded.Download, contentDescription = "缓存小说")
+                    }
+                    IconButton(onClick = {
+                        showControls = false
+                        showSettingsDialog = true
+                    }) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "阅读设置")
                     }
                     IconButton(onClick = {
                         showControls = false
@@ -828,7 +851,11 @@ fun NovelReaderOverlay(
                                         shape = RoundedCornerShape(10.dp)
                                     )
                                     .clickable {
-                                        readerTheme = t
+                                        if (t == NovelReaderTheme.DARK && followSystemTheme && !isSystemDark) {
+                                            followSystemTheme = false
+                                            NovelReaderManager.setFollowSystemTheme(context, false)
+                                        }
+                                        lightThemePref = t
                                         NovelReaderManager.setTheme(context, t)
                                     }
                                     .padding(vertical = 7.dp)
@@ -845,6 +872,39 @@ fun NovelReaderOverlay(
                 }
             }
         }
+    }
+
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            title = { Text("阅读设置") },
+            text = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("背景跟随系统", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "浅色模式使用自选背景，深色模式自动切换夜间背景",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = followSystemTheme,
+                        onCheckedChange = { checked ->
+                            followSystemTheme = checked
+                            NovelReaderManager.setFollowSystemTheme(context, checked)
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettingsDialog = false }) { Text("完成") }
+            }
+        )
     }
 
     if (showTocSheet) {

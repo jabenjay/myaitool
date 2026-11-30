@@ -6,14 +6,22 @@ struct NovelReaderView: View {
     let initialChapter: NovelChapterData
     let initialToc: [LegadoTocChapter]
     let initialSource: LegadoBookSource?
+    let onOpenWebPage: ((String) -> Void)?
     let onClose: () -> Void
     let onOpenBookshelf: () -> Void
 
     @State private var bookTitle: String
     @State private var chapter: NovelChapterData
+    @Environment(\.colorScheme) private var systemColorScheme
     @State private var fontSize: CGFloat = NovelReaderManager.shared.getFontSize()
-    @State private var readerTheme: NovelReaderTheme = NovelReaderManager.shared.getTheme()
+    @State private var lightThemePref: NovelReaderTheme = NovelReaderManager.shared.getTheme()
+    @State private var followSystemTheme: Bool = NovelReaderManager.shared.isFollowSystemTheme()
     @State private var turnMode: NovelPageTurnMode = NovelReaderManager.shared.getPageTurnMode()
+    @State private var showSettingsSheet = false
+
+    private var readerTheme: NovelReaderTheme {
+        (followSystemTheme && systemColorScheme == .dark) ? .dark : lightThemePref
+    }
     @State private var showControls = false
     @State private var isLoadingChapter = false
     @State private var isFavorite = false
@@ -34,6 +42,7 @@ struct NovelReaderView: View {
         initialChapter: NovelChapterData,
         initialToc: [LegadoTocChapter] = [],
         initialSource: LegadoBookSource? = nil,
+        onOpenWebPage: ((String) -> Void)? = nil,
         onClose: @escaping () -> Void,
         onOpenBookshelf: @escaping () -> Void
     ) {
@@ -41,6 +50,7 @@ struct NovelReaderView: View {
         self.initialChapter = initialChapter
         self.initialToc = initialToc
         self.initialSource = initialSource
+        self.onOpenWebPage = onOpenWebPage
         self.onClose = onClose
         self.onOpenBookshelf = onOpenBookshelf
         _bookTitle = State(initialValue: initialBookTitle)
@@ -106,6 +116,9 @@ struct NovelReaderView: View {
             let id = NovelReaderManager.shared.makeBookId(bookTitle: bookTitle, url: chapter.url)
             isFavorite = NovelReaderManager.shared.isFavorite(bookId: id)
             NovelReaderManager.shared.updateReadingProgress(bookTitle: bookTitle, chapter: chapter)
+        }
+        .sheet(isPresented: $showSettingsSheet) {
+            readerSettingsSheet
         }
         .sheet(isPresented: $showTocSheet) {
             tocSheet
@@ -406,8 +419,24 @@ struct NovelReaderView: View {
                         .font(.system(size: 18))
                         .foregroundColor(isFavorite ? .accentColor : .primary)
                 }
+                if let onOpenWebPage, chapter.url.hasPrefix("http") {
+                    Button {
+                        showControls = false
+                        onOpenWebPage(chapter.url)
+                    } label: {
+                        Image(systemName: "safari")
+                            .font(.system(size: 18))
+                    }
+                }
                 Button { showCacheSheet = true } label: {
                     Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 18))
+                }
+                Button {
+                    showControls = false
+                    showSettingsSheet = true
+                } label: {
+                    Image(systemName: "gearshape")
                         .font(.system(size: 18))
                 }
                 Button {
@@ -485,7 +514,11 @@ struct NovelReaderView: View {
                 HStack(spacing: 8) {
                     ForEach(NovelReaderTheme.allCases, id: \.rawValue) { t in
                         Button {
-                            readerTheme = t
+                            if t == .dark && followSystemTheme && systemColorScheme != .dark {
+                                followSystemTheme = false
+                                NovelReaderManager.shared.setFollowSystemTheme(false)
+                            }
+                            lightThemePref = t
                             NovelReaderManager.shared.setTheme(t)
                         } label: {
                             Text(t.label)
@@ -506,6 +539,36 @@ struct NovelReaderView: View {
             .padding(16)
             .background(.ultraThinMaterial)
         }
+    }
+
+    private var readerSettingsSheet: some View {
+        NavigationView {
+            List {
+                Toggle(isOn: Binding(
+                    get: { followSystemTheme },
+                    set: { val in
+                        followSystemTheme = val
+                        NovelReaderManager.shared.setFollowSystemTheme(val)
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("背景跟随系统")
+                            .font(.system(size: 15, weight: .medium))
+                        Text("浅色模式使用自选背景，深色模式自动切换夜间背景")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("阅读设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showSettingsSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.height(200)])
     }
 
     private var tocSheet: some View {

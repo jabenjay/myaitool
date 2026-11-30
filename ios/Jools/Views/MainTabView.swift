@@ -60,7 +60,7 @@ struct MainTabView: View {
                         case .qrGenerator: QrToolView(prefs: prefs)
                         case .qrScanner: QrScannerView { url in path.append(.browserWithUrl(url)) }
                         case .browser: BrowserView(prefs: prefs, initialUrl: "", onOpenNovelBookshelf: { path.append(.novelBookshelf) })
-                        case .novelReader: LegadoReaderView(prefs: prefs)
+                        case .novelReader: LegadoReaderView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) })
                         case .downloader: DownloaderView(prefs: prefs) { url in path.append(.browserWithUrl(url)) }
                         case .pushGit: PushGitView(prefs: prefs)
                         case .ssh: SshView(prefs: prefs)
@@ -68,7 +68,7 @@ struct MainTabView: View {
                     case .browserWithUrl(let u):
                         BrowserView(prefs: prefs, initialUrl: u, onOpenNovelBookshelf: { path.append(.novelBookshelf) })
                     case .novelBookshelf:
-                        LegadoReaderView(prefs: prefs, initialTab: 1)
+                        LegadoReaderView(prefs: prefs, initialTab: 1, onOpenBrowser: { url in path.append(.browserWithUrl(url)) })
                     case .proxy:
                         ProxySettingsView(prefs: prefs, proxyManager: proxyManager)
                     case .storage:
