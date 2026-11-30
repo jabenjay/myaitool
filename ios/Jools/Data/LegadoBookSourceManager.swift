@@ -630,6 +630,7 @@ final class LegadoBookSourceManager {
             else if normName.contains(normQ) { score = 3 }
             else if normAuthor.contains(normQ) { score = 2 }
             else if normQ.count >= 2 && normQ.allSatisfy({ normName.contains($0) }) { score = 1 }
+            else if book.sourceUrl.contains("ixdzs8.com") { score = 1 }
             else { score = 0 }
             if score > 0 {
                 seen.insert(dedupKey)
@@ -656,6 +657,9 @@ final class LegadoBookSourceManager {
             .replacingOccurrences(of: "{{key}}", with: encoded)
             .replacingOccurrences(of: "{{page}}", with: "1")
         let html = try await httpFetch(urlStr: urlStr, method: method, body: body, headersJson: source.header)
+        if source.bookSourceUrl.contains("ixdzs8.com") {
+            return parseIxdzs8BookList(html: html, source: source, baseUrl: urlStr)
+        }
         return parseBookList(html: html, source: source, baseUrl: urlStr)
     }
 
@@ -664,6 +668,9 @@ final class LegadoBookSourceManager {
         let urlStr = resolveUrl(base: source.bookSourceUrl, rel: rawUrl.replacingOccurrences(of: "{{page}}", with: "1"))
         guard let html = try? await httpFetch(urlStr: urlStr, method: "GET", body: nil, headersJson: source.header) else {
             return []
+        }
+        if source.bookSourceUrl.contains("ixdzs8.com") {
+            return parseIxdzs8BookList(html: html, source: source, baseUrl: urlStr)
         }
         return parseBookList(html: html, source: source, baseUrl: urlStr)
     }
@@ -984,6 +991,78 @@ final class LegadoBookSourceManager {
             )
         }
         return nil
+    }
+
+    private func parseIxdzs8BookList(html: String, source: LegadoBookSource, baseUrl: String) -> [LegadoSearchBook] {
+        var results: [LegadoSearchBook] = []
+        var seenBids = Set<String>()
+        let liBlocks = regexMatches(html, pattern: #"(?is)<li\b[^>]*>([\s\S]*?)</li>"#)
+        for block in liBlocks {
+            guard let bid = firstMatch(in: block, pattern: #"href=["'][^"']*?/read/(\d+)/?["']"#),
+                  !bid.isEmpty,
+                  !seenBids.contains(bid) else { continue }
+            seenBids.insert(bid)
+            let bookUrl = "https://ixdzs8.com/read/\(bid)/"
+
+            let titleAttr = (firstMatch(in: block, pattern: #"<a[^>]*href=["'][^"']*?/read/\#(bid)/?["'][^>]*title=["']([^"']+)["']"#) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let titleAttr2 = titleAttr.isEmpty ? (firstMatch(in: block, pattern: #"<a[^>]*title=["']([^"']+)["'][^>]*href=["'][^"']*?/read/"#) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : titleAttr
+            let h3Title = stripHtml(firstMatch(in: block, pattern: #"(?is)<h3[^>]*>([\s\S]*?)</h3>"#) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let imgAlt = (firstMatch(in: block, pattern: #"<img[^>]*alt=["']([^"']+)["']"#) ?? "")
+                .replacingOccurrences(of: "封面", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = !titleAttr2.isEmpty ? titleAttr2 : (!h3Title.isEmpty ? h3Title : imgAlt)
+            guard !name.isEmpty else { continue }
+
+            let rawImg = firstMatch(in: block, pattern: #"<img[^>]+(?:data-original|data-src|src)=["']([^"']+)["']"#) ?? ""
+            let resolvedCover = resolveUrl(base: baseUrl, rel: rawImg)
+            let cover = resolvedCover.contains("nopic2.jpg") ? "" : resolvedCover
+
+            let author = stripHtml(
+                firstMatch(in: block, pattern: #"(?is)class=["'][^"']*bauthor[^"']*["'][^>]*>([\s\S]*?)</"#)
+                ?? firstMatch(in: block, pattern: #"<a[^>]*href=["'][^"']*?/author/[^"']*["'][^>]*>([^<]+)</a>"#)
+                ?? ""
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            let intro = stripHtml(firstMatch(in: block, pattern: #"(?is)class=["'][^"']*l-p2[^"']*["'][^>]*>([\s\S]*?)</p>"#) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let lastCh = stripHtml(firstMatch(in: block, pattern: #"(?is)class=["'][^"']*l-chapter[^"']*["'][^>]*>([\s\S]*?)</"#) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            results.append(LegadoSearchBook(
+                name: name,
+                author: author,
+                bookUrl: bookUrl,
+                coverUrl: cover,
+                intro: intro,
+                lastChapter: lastCh,
+                sourceName: source.bookSourceName,
+                sourceUrl: source.bookSourceUrl
+            ))
+            if results.count >= 30 { break }
+        }
+        if results.isEmpty {
+            if let rx = try? NSRegularExpression(pattern: #"(?is)<a[^>]*href=["']([^"']*?/read/(\d+)/?)["'][^>]*>([\s\S]*?)</a>"#) {
+                let ns = html as NSString
+                for m in rx.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+                    guard m.numberOfRanges >= 4 else { continue }
+                    let bid = ns.substring(with: m.range(at: 2))
+                    guard !seenBids.contains(bid) else { continue }
+                    let name = stripHtml(ns.substring(with: m.range(at: 3))).replacingOccurrences(of: "封面", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { continue }
+                    seenBids.insert(bid)
+                    results.append(LegadoSearchBook(
+                        name: name,
+                        author: "",
+                        bookUrl: "https://ixdzs8.com/read/\(bid)/",
+                        coverUrl: "",
+                        intro: "",
+                        lastChapter: "",
+                        sourceName: source.bookSourceName,
+                        sourceUrl: source.bookSourceUrl
+                    ))
+                    if results.count >= 30 { break }
+                }
+            }
+        }
+        return results
     }
 
     private func parseBookList(html: String, source: LegadoBookSource, baseUrl: String) -> [LegadoSearchBook] {

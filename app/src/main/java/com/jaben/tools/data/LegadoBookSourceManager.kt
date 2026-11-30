@@ -696,6 +696,7 @@ object LegadoBookSourceManager {
                 normName.contains(normQ) -> 3
                 normAuthor.contains(normQ) -> 2
                 normQ.length >= 2 && normQ.all { ch -> normName.contains(ch) } -> 1
+                book.sourceUrl.contains("ixdzs8.com") -> 1
                 else -> 0
             }
             if (score > 0) book to score else null
@@ -728,7 +729,11 @@ object LegadoBookSourceManager {
             } else {
                 httpGet(resolvedUrl, source.header, charsetName)
             }
-            parseBookList(html, source, resolvedUrl)
+            if (source.bookSourceUrl.contains("ixdzs8.com")) {
+                parseIxdzs8BookList(html, source, resolvedUrl)
+            } else {
+                parseBookList(html, source, resolvedUrl)
+            }
         }
 
     suspend fun fetchExploreBooks(
@@ -741,8 +746,92 @@ object LegadoBookSourceManager {
             val resolved = resolveUrl(source.bookSourceUrl, rawUrlPart.replace("{{page}}", "1"))
             if (!resolved.startsWith("http://") && !resolved.startsWith("https://")) return@runCatching emptyList()
             val html = httpGet(resolved, source.header, charsetName)
-            parseBookList(html, source, resolved)
+            if (source.bookSourceUrl.contains("ixdzs8.com")) {
+                parseIxdzs8BookList(html, source, resolved)
+            } else {
+                parseBookList(html, source, resolved)
+            }
         }.getOrElse { emptyList() }
+    }
+
+    private fun parseIxdzs8BookList(html: String, source: LegadoBookSource, baseUrl: String): List<LegadoSearchBook> {
+        val results = ArrayList<LegadoSearchBook>()
+        val seenBids = HashSet<String>()
+        val liRegex = Regex("""<li\b[^>]*>([\s\S]*?)</li>""", RegexOption.IGNORE_CASE)
+        val readLinkRegex = Regex("""href=["']([^"']*?/read/(\d+)/?)["']""", RegexOption.IGNORE_CASE)
+
+        for (m in liRegex.findAll(html)) {
+            val block = m.groupValues[1]
+            val linkMatch = readLinkRegex.find(block) ?: continue
+            val bid = linkMatch.groupValues[2]
+            if (!seenBids.add(bid)) continue
+            val bookUrl = "https://ixdzs8.com/read/$bid/"
+
+            val titleAttr = Regex("""<a[^>]*href=["'][^"']*?/read/$bid/?["'][^>]*title=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val h3Title = Regex("""<h3[^>]*>([\s\S]*?)</h3>""", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
+            val imgAlt = Regex("""<img[^>]*alt=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.replace(Regex("封面$"), "")?.trim().orEmpty()
+            val linkText = Regex("""<a[^>]*href=["'][^"']*?/read/$bid/?["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+                .findAll(block).map { stripHtml(it.groupValues[1]).trim() }.firstOrNull { it.isNotBlank() && !it.endsWith("封面") }.orEmpty()
+            val name = titleAttr.ifBlank { h3Title }.ifBlank { linkText }.ifBlank { imgAlt }
+            if (name.isBlank()) continue
+
+            val rawImg = Regex("""<img[^>]+(?:data-original|data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1).orEmpty()
+            val resolvedCover = resolveUrl(baseUrl, rawImg)
+            val cover = if (resolvedCover.contains("nopic2.jpg")) "" else resolvedCover
+
+            val author = Regex("""class=["'][^"']*bauthor[^"']*["'][^>]*>([\s\S]*?)</""", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }
+                ?: Regex("""<a[^>]*href=["'][^"']*?/author/[^"']*["'][^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
+                    .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }
+                ?: ""
+
+            val intro = Regex("""class=["'][^"']*l-p2[^"']*["'][^>]*>([\s\S]*?)</p>""", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
+            val lastCh = Regex("""class=["'][^"']*l-chapter[^"']*["'][^>]*>([\s\S]*?)</""", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
+
+            results.add(
+                LegadoSearchBook(
+                    name = name,
+                    author = author,
+                    bookUrl = bookUrl,
+                    coverUrl = cover,
+                    intro = intro,
+                    lastChapter = lastCh,
+                    sourceName = source.bookSourceName,
+                    sourceUrl = source.bookSourceUrl
+                )
+            )
+            if (results.size >= 30) break
+        }
+
+        if (results.isEmpty()) {
+            val aRegex = Regex("""<a[^>]*href=["']([^"']*?/read/(\d+)/?)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+            for (m in aRegex.findAll(html)) {
+                val bid = m.groupValues[2]
+                if (!seenBids.add(bid)) continue
+                val name = stripHtml(m.groupValues[3]).replace(Regex("封面$"), "").trim()
+                if (name.isBlank()) continue
+                results.add(
+                    LegadoSearchBook(
+                        name = name,
+                        author = "",
+                        bookUrl = "https://ixdzs8.com/read/$bid/",
+                        coverUrl = "",
+                        intro = "",
+                        lastChapter = "",
+                        sourceName = source.bookSourceName,
+                        sourceUrl = source.bookSourceUrl
+                    )
+                )
+                if (results.size >= 30) break
+            }
+        }
+        return results
     }
 
     private fun parseBookList(html: String, source: LegadoBookSource, baseUrl: String): List<LegadoSearchBook> {
