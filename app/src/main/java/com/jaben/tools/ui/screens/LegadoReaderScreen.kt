@@ -134,7 +134,6 @@ fun LegadoReaderScreen(
 
     var bookshelf by remember { mutableStateOf(NovelReaderManager.getBookshelf(context)) }
     var shelfMenuBook by remember { mutableStateOf<NovelBookEntry?>(null) }
-    var expandedTocGroups by remember(activeDetailBook?.bookUrl) { mutableStateOf<Set<Int>>(emptySet()) }
 
     BackHandler(enabled = selectedTab == 0 && (searchResults.isNotEmpty() || searchQuery.isNotEmpty())) {
         searchResults = emptyList()
@@ -172,6 +171,7 @@ fun LegadoReaderScreen(
     }
 
     var activeDetailBook by remember { mutableStateOf<LegadoSearchBook?>(null) }
+    var expandedTocGroups by remember(activeDetailBook?.bookUrl) { mutableStateOf<Set<Int>>(emptySet()) }
     var detailToc by remember { mutableStateOf<List<LegadoTocChapter>>(emptyList()) }
     var isLoadingToc by remember { mutableStateOf(false) }
 

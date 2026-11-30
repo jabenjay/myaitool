@@ -41,6 +41,9 @@ struct JoolsBuildLiveActivityWidget: Widget {
                                 .frame(minWidth: 36, alignment: .leading)
                         }
                     }
+
+                    buildProgressBar(for: context.state)
+                        .padding(.top, 2)
                 }
 
                 Spacer(minLength: 8)
@@ -90,6 +93,9 @@ struct JoolsBuildLiveActivityWidget: Widget {
                                     .frame(minWidth: 34, alignment: .leading)
                             }
                         }
+
+                        buildProgressBar(for: context.state)
+                            .padding(.top, 2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -111,6 +117,24 @@ struct JoolsBuildLiveActivityWidget: Widget {
                 Image(systemName: statusIcon(for: context.state))
                     .foregroundColor(statusColor(for: context.state))
             }
+        }
+    }
+
+    @ViewBuilder
+    private func buildProgressBar(for state: JoolsBuildActivityAttributes.ContentState) -> some View {
+        if state.isCompleted {
+            ProgressView(value: 1.0)
+                .tint(statusColor(for: state))
+        } else {
+            ProgressView(
+                timerInterval: state.startedAt...state.startedAt.addingTimeInterval(450),
+                countsDown: false
+            ) {
+                EmptyView()
+            } currentValueLabel: {
+                EmptyView()
+            }
+            .tint(statusColor(for: state))
         }
     }
 
