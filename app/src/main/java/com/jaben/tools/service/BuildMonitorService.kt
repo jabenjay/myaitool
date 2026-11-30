@@ -172,24 +172,20 @@ class BuildMonitorService : Service() {
                     .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
                     .setContentTitle("PushGit 构建监听中")
                     .setContentText(subtitle)
+                    .setStyle(
+                        Notification.BigTextStyle()
+                            .bigText(subtitle)
+                            .setBigContentTitle("PushGit 构建监听中")
+                    )
                     .setContentIntent(pi)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
                     .setShowWhen(true)
                     .setWhen(sessionStartTimeMs)
+                    .setUsesChronometer(true)
                     .setCategory(Notification.CATEGORY_PROGRESS)
                     .setShortCriticalText(shortChipTextFor(subtitle))
                     .setRequestPromotedOngoing(true)
-
-                runCatching {
-                    val style = Notification.ProgressStyle()
-                        .setProgress(progress)
-                        .setStyledByProgress(true)
-                        .setProgressSegments(listOf(Notification.ProgressStyle.Segment(100)))
-                    builder.setStyle(style)
-                }.onFailure {
-                    AppLogManager.log("BuildMonitorService", "ProgressStyle 构建失败: ${it.message}")
-                }
 
                 val extras = Bundle().apply {
                     putBoolean("android.requestPromotedOngoing", true)

@@ -59,7 +59,9 @@ final class IosBuildMonitorManager {
                 updatedAt: Date()
             )
         }
-        if let act = currentActivity {
+        let activeTarget = currentActivity ?? Activity<JoolsBuildActivityAttributes>.activities.first
+        if let act = activeTarget {
+            currentActivity = act
             Task {
                 if state.isCompleted {
                     await act.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(20)))
@@ -70,8 +72,11 @@ final class IosBuildMonitorManager {
             }
         } else if !state.isCompleted {
             let attrs = JoolsBuildActivityAttributes(repo: repo)
-            if let created = try? Activity.request(attributes: attrs, content: ActivityContent(state: state, staleDate: nil), pushType: nil) {
+            do {
+                let created = try Activity.request(attributes: attrs, content: ActivityContent(state: state, staleDate: nil), pushType: nil)
                 currentActivity = created
+            } catch {
+                AppLogManager.shared.log("LiveActivity", "启动实时活动失败: \(error.localizedDescription)")
             }
         }
     }
@@ -124,8 +129,45 @@ final class IosBuildMonitorManager {
                 }
             }
         }
-        if runs.contains(where: { $0.status != "completed" }) && !pat.isEmpty && !repo.isEmpty {
+        if let activeRun = runs.first(where: { $0.status != "completed" }), !pat.isEmpty && !repo.isEmpty {
+            syncLiveActivity(repo: repo, run: activeRun)
             ensurePolling(pat: pat, repo: repo, engine: engine, gracePolls: 0)
+        }
+    }
+
+    func postTestLiveActivity() -> String {
+        guard IosNotificationPreferences.shared.liveActivityEnabled else {
+            return "请先开启「灵动岛与锁屏实时活动」开关"
+        }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            return "系统「实时活动」权限未开启，请前往系统设置开启"
+        }
+        let state = JoolsBuildActivityAttributes.ContentState(
+            statusText: "工作流构建中（测试）",
+            shortBadge: "构建中",
+            runNumber: 99,
+            workflowName: "Build iOS IPA",
+            branch: "main",
+            isCompleted: false,
+            isSuccess: false,
+            updatedAt: Date()
+        )
+        if let act = currentActivity ?? Activity<JoolsBuildActivityAttributes>.activities.first {
+            currentActivity = act
+            Task { await act.update(ActivityContent(state: state, staleDate: nil)) }
+            return "已更新测试实时活动"
+        }
+        do {
+            let created = try Activity.request(
+                attributes: JoolsBuildActivityAttributes(repo: "jabenjay/myaitool"),
+                content: ActivityContent(state: state, staleDate: nil),
+                pushType: nil
+            )
+            currentActivity = created
+            return "已触发灵动岛实时活动（请查看灵动岛或锁屏）"
+        } catch {
+            AppLogManager.shared.log("LiveActivity", "测试实时活动失败: \(error.localizedDescription)")
+            return "触发失败：\(error.localizedDescription)"
         }
     }
 
