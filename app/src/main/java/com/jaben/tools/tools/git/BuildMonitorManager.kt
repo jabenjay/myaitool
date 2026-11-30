@@ -231,13 +231,13 @@ object BuildMonitorManager {
             }
         }
         if (pollJob?.isActive == true) {
-            if (NotificationPreferences.isBuildMonitorServiceEnabled(appCtx)) {
-            BuildMonitorService.start(appCtx, "正在实时监听 $repo (${nowTimeStr()})")
-        }
+            if (NotificationPreferences.isBuildMonitorServiceEnabled(appCtx) && !BuildMonitorService.isRunning) {
+                BuildMonitorService.start(appCtx, "$repo\n等待工作流启动")
+            }
             return
         }
         if (NotificationPreferences.isBuildMonitorServiceEnabled(appCtx)) {
-            BuildMonitorService.start(appCtx, "正在实时监听 $repo (${nowTimeStr()})")
+            BuildMonitorService.start(appCtx, "$repo\n等待工作流启动")
         }
         pollJob = scope.launch {
             try {
@@ -266,16 +266,19 @@ object BuildMonitorManager {
                         if (activeRun != null) {
                             gracePollsRemaining.set(0)
                             setMonitoringWindow(appCtx, activeRepo, 5 * 60 * 1000L)
-                            val stLabel = "构建中"
+                            val desc = when (activeRun.status) {
+                                "queued", "waiting", "pending", "requested" -> "${activeRun.branch} 分支排队中"
+                                else -> "${activeRun.branch} 分支构建中"
+                            }
                             BuildMonitorService.updateSubtitle(
                                 appCtx,
-                                "#${activeRun.runNumber} · ${activeRun.name}\n$stLabel · ${nowTimeStr()}"
+                                "#${activeRun.runNumber} · ${activeRun.name}\n$desc"
                             )
                         } else if (gracePollsRemaining.get() > 0) {
                             val left = gracePollsRemaining.decrementAndGet()
                             BuildMonitorService.updateSubtitle(
                                 appCtx,
-                                "等待工作流启动\n构建中 · ${nowTimeStr()}"
+                                "$activeRepo\n等待工作流启动"
                             )
                         } else {
                             AppLogManager.log("BuildMonitor", "无活跃构建任务，停止后台监听")
@@ -286,7 +289,7 @@ object BuildMonitorManager {
                         AppLogManager.log("BuildMonitor", "轮询 GitHub Actions 失败 ($consecutiveErrors/12)")
                         BuildMonitorService.updateSubtitle(
                             appCtx,
-                            "网络探测重试中\n构建中 · ${nowTimeStr()}"
+                            "$activeRepo\n网络探测重试中"
                         )
                         if (gracePollsRemaining.get() > 0) {
                             gracePollsRemaining.decrementAndGet()

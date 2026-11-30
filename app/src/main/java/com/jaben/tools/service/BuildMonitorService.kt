@@ -65,7 +65,6 @@ class BuildMonitorService : Service() {
             startForeground(NOTIF_ID, notif)
         }
         acquireWakeLock()
-        startTicker()
         if (intent == null) {
             AppLogManager.log("BuildMonitorService", "系统重启监听服务，恢复构建轮询")
             BuildMonitorManager.resumeFromServiceRestart(applicationContext)
@@ -115,7 +114,7 @@ class BuildMonitorService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "jools_build_monitor_live_v3"
+        private const val CHANNEL_ID = "jools_build_monitor_live_v4"
         private const val NOTIF_ID = 90421
         private const val TEST_NOTIF_ID = 90422
         private const val ACTION_STOP = "com.jaben.tools.action.STOP_BUILD_MONITOR"
@@ -127,7 +126,7 @@ class BuildMonitorService : Service() {
             private set
 
         @Volatile
-        private var lastSubtitle: String = "正在持续监听工作流构建状态..."
+        private var lastSubtitle: String = "工作流构建\n正在监听构建状态"
 
         @Volatile
         private var sessionStartTimeMs: Long = System.currentTimeMillis()
@@ -154,10 +153,11 @@ class BuildMonitorService : Service() {
         private fun ensureChannel(context: Context): NotificationManager {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { nm.deleteNotificationChannel("jools_build_monitor_live_v3") }
                 val ch = NotificationChannel(
                     CHANNEL_ID,
                     "构建实时监听（流体云）",
-                    NotificationManager.IMPORTANCE_HIGH
+                    NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = "工作流构建期间保持实时活动状态（适配 ColorOS 流体云 / Android 16 实时更新）"
                     setShowBadge(false)
@@ -190,22 +190,19 @@ class BuildMonitorService : Service() {
             val elapsedSec = ((System.currentTimeMillis() - sessionStartTimeMs) / 1000L).coerceAtLeast(0L)
             val chipText = shortChipTextFor(subtitle)
             val dynamicTitle = "PushGit $chipText"
-            val formattedBody = if (subtitle.contains("\n")) {
-                "$subtitle · 已构建 ${elapsedSec}秒"
-            } else {
-                "$subtitle\n$chipText · 已构建 ${elapsedSec}秒"
-            }
+            val parts = subtitle.split("\n", limit = 2)
+            val buildName = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { "工作流构建" }
+            val buildDesc = parts.getOrNull(1)?.trim().orEmpty().ifEmpty { "持续监听构建状态" }
+            val nowTime = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+            val statusLine = "$chipText · $nowTime · 已构建 ${elapsedSec}秒 · $buildDesc"
+            val formattedBody = "$buildName\n$statusLine"
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
                 val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_jools)
                     .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
                     .setContentTitle(dynamicTitle)
                     .setContentText(formattedBody)
-                    .setStyle(
-                        Notification.BigTextStyle()
-                            .bigText(formattedBody)
-                            .setBigContentTitle(dynamicTitle)
-                    )
+                    .setProgress(100, progress, false)
                     .setContentIntent(pi)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
@@ -229,7 +226,7 @@ class BuildMonitorService : Service() {
                 }
                 builder.addExtras(extras)
                 val built = builder.build()
-                built.flags = built.flags or Notification.FLAG_ONGOING_EVENT
+                built.flags = built.flags or Notification.FLAG_ONGOING_EVENT or Notification.FLAG_ONLY_ALERT_ONCE
                 return built
             }
             return NotificationCompat.Builder(context, CHANNEL_ID)
@@ -251,7 +248,7 @@ class BuildMonitorService : Service() {
         fun postTestLiveUpdate(context: Context): String {
             sessionStartTimeMs = System.currentTimeMillis()
             val nm = ensureChannel(context)
-            val notif = buildNotification(context, "#测试 · Jools Release\n构建中 · ${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())}", forcedProgress = 55)
+            val notif = buildNotification(context, "#测试 · Jools Release\nmain 分支构建中", forcedProgress = 55)
             nm.notify(TEST_NOTIF_ID, notif)
             val canPromoted = NotificationPreferences.canPostPromotedNotifications(context)
             val hasChar = if (Build.VERSION.SDK_INT >= 36) {
@@ -273,7 +270,7 @@ class BuildMonitorService : Service() {
             updateSubtitle(context, lastSubtitle)
         }
 
-        fun start(context: Context, subtitle: String = "正在持续监听工作流构建状态...") {
+        fun start(context: Context, subtitle: String = "工作流构建\n正在监听构建状态") {
             if (isRunning) {
                 updateSubtitle(context, subtitle)
                 return
