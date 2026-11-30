@@ -110,10 +110,25 @@ object AppUpdateChecker {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val arr = JSONArray(body)
                 var matched: JSONObject? = null
+                var matchedApkUrl: String? = null
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
-                    if (matchesChannel(item, channel)) {
+                    if (!matchesChannel(item, channel)) continue
+                    val assets = item.optJSONArray("assets")
+                    var foundApk: String? = null
+                    if (assets != null) {
+                        for (j in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(j) ?: continue
+                            val dl = asset.optString("browser_download_url", "")
+                            if (dl.substringBefore("?").endsWith(".apk", ignoreCase = true)) {
+                                foundApk = dl
+                                break
+                            }
+                        }
+                    }
+                    if (foundApk != null) {
                         matched = item
+                        matchedApkUrl = foundApk
                         break
                     }
                 }
@@ -124,19 +139,7 @@ object AppUpdateChecker {
                 val rawNotes = json.optString("body", "").trim()
                 val releaseNotes = extractPlatformNotes(rawNotes, "android")
                 val htmlUrl = json.optString("html_url", "$REPO_URL/releases")
-
-                var apkUrl: String? = null
-                val assets = json.optJSONArray("assets")
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.getJSONObject(i)
-                        val dl = asset.optString("browser_download_url", "")
-                        if (dl.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = dl
-                            break
-                        }
-                    }
-                }
+                val apkUrl = matchedApkUrl
 
                 if (tagName.isNotBlank() && compareVersions(tagName, current) > 0) {
                     UpdateCheckResult.UpdateAvailable(
@@ -189,7 +192,7 @@ object AppUpdateChecker {
 
     fun startSystemDownload(context: Context, downloadUrl: String, latestVersion: String): Boolean {
         return runCatching {
-            if (downloadUrl.endsWith(".apk", ignoreCase = true)) {
+            if (downloadUrl.substringBefore("?").endsWith(".apk", ignoreCase = true)) {
                 val cleanVer = latestVersion.removePrefix("v").removePrefix("V").ifBlank { "update" }
                 val fileName = "Jools-$cleanVer.apk"
                 val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
@@ -266,11 +269,7 @@ object AppUpdateChecker {
                 )
                 true
             } else {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-                true
+                false
             }
         }.getOrDefault(false)
     }
