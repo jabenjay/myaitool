@@ -336,10 +336,14 @@ final class LegadoBookSourceManager {
 
     private func parseQidianRankHtml(_ html: String) -> [LegadoHotRankBook] {
         guard let blockRegex = try? NSRegularExpression(
-            pattern: "<div[^>]*class=\"[^\"]*book-mid-info[^\"]*\"[^>]*>([\\s\\S]*?)</li>",
+            pattern: "<li[^>]*>([\\s\\S]*?)</li>",
             options: [.caseInsensitive]
         ) else { return [] }
         let matches = blockRegex.matches(in: html, range: NSRange(html.startIndex..., in: html))
+            .filter { m in
+                guard let r = Range(m.range(at: 1), in: html) else { return false }
+                return html[r].localizedCaseInsensitiveContains("book-mid-info")
+            }
         if matches.isEmpty { return [] }
         var results: [LegadoHotRankBook] = []
         for (idx, m) in matches.prefix(20).enumerated() {
@@ -348,8 +352,18 @@ final class LegadoBookSourceManager {
             let href = firstMatch(in: block, pattern: "<h[24][^>]*>\\s*<a[^>]*href=\"([^\"]*)\"") ?? ""
             let title = stripHtml(firstMatch(in: block, pattern: "<h[24][^>]*>\\s*<a[^>]*>([\\s\\S]*?)</a>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { continue }
-            let bid = firstMatch(in: href, pattern: "/book/(\\d+)") ?? firstMatch(in: block, pattern: "data-bid=\"(\\d+)\"")
-            let coverUrl = bid.map { "https://bookcover.yuewen.com/qdbimg/349573/\($0)/150" } ?? ""
+            let imgSrc = firstMatch(in: block, pattern: "<img[^>]*?(?:data-original|src)=\"([^\"]+)\"") ?? ""
+            let bid = firstMatch(in: href, pattern: "/(?:book|info)/(\\d+)") ?? firstMatch(in: block, pattern: "data-bid=\"(\\d+)\"")
+            let coverUrl: String
+            if imgSrc.hasPrefix("//") {
+                coverUrl = "https:\(imgSrc)"
+            } else if imgSrc.hasPrefix("http") {
+                coverUrl = imgSrc
+            } else if let bid {
+                coverUrl = "https://bookcover.yuewen.com/qdbimg/349573/\(bid)/150"
+            } else {
+                coverUrl = ""
+            }
             let author = stripHtml(firstMatch(in: block, pattern: "<a[^>]*class=\"name\"[^>]*>([\\s\\S]*?)</a>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let category = stripHtml(firstMatch(in: block, pattern: "<a[^>]*data-eid=\"qd_C4[12]\"[^>]*>([\\s\\S]*?)</a>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let intro = stripHtml(firstMatch(in: block, pattern: "<p[^>]*class=\"intro\"[^>]*>([\\s\\S]*?)</p>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -415,7 +429,7 @@ final class LegadoBookSourceManager {
         }
     }
 
-    func searchAllEnabled(sources: [LegadoBookSource], keyword: String, maxSources: Int = 45) async -> [LegadoSearchBook] {
+    func searchAllEnabled(sources: [LegadoBookSource], keyword: String, maxSources: Int = 80) async -> [LegadoSearchBook] {
         let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
         let usable = sources.filter {
@@ -429,7 +443,7 @@ final class LegadoBookSourceManager {
         }
         let pool = usable.isEmpty ? sources.filter { $0.enabled && !$0.searchUrl.isEmpty } : usable
         let candidates = Array(pool.prefix(maxSources))
-        return await withTaskGroup(of: [LegadoSearchBook].self) { group in
+        let raw = await withTaskGroup(of: [LegadoSearchBook].self) { group in
             for src in candidates {
                 group.addTask {
                     (try? await self.searchSingleSource(src, keyword: q)) ?? []
@@ -441,6 +455,30 @@ final class LegadoBookSourceManager {
             }
             return combined
         }
+        let stripSet = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        let normQ = q.lowercased().components(separatedBy: stripSet).joined()
+        var seen = Set<String>()
+        var scored: [(LegadoSearchBook, Int)] = []
+        for book in raw {
+            let dedupKey = "\(book.name)|\(book.sourceUrl)"
+            if seen.contains(dedupKey) { continue }
+            let normName = book.name.lowercased().components(separatedBy: stripSet).joined()
+            let normAuthor = book.author.lowercased().components(separatedBy: stripSet).joined()
+            let score: Int
+            if normName == normQ { score = 4 }
+            else if normName.contains(normQ) { score = 3 }
+            else if normAuthor.contains(normQ) { score = 2 }
+            else if normQ.count >= 2 && normQ.allSatisfy({ normName.contains($0) }) { score = 1 }
+            else { score = 0 }
+            if score > 0 {
+                seen.insert(dedupKey)
+                scored.append((book, score))
+            }
+        }
+        return scored.sorted {
+            if $0.1 != $1.1 { return $0.1 > $1.1 }
+            return $0.0.name.count < $1.0.name.count
+        }.map { $0.0 }
     }
 
     func searchSingleSource(_ source: LegadoBookSource, keyword: String) async throws -> [LegadoSearchBook] {
@@ -508,6 +546,27 @@ final class LegadoBookSourceManager {
         return chapters
     }
 
+    func fetchTocFallback(tocUrl: String) async -> [LegadoTocChapter] {
+        guard let html = try? await httpFetch(urlStr: tocUrl, method: "GET", body: nil, headersJson: "") else {
+            return []
+        }
+        let items = regexMatches(html, pattern: #"<a\b[^>]*href=["'][^"']+["'][^>]*>.*?</a>"#)
+        var chapters: [LegadoTocChapter] = []
+        var seen = Set<String>()
+        for item in items {
+            let title = stripHtml(item).trimmingCharacters(in: .whitespacesAndNewlines)
+            let href = extractAttr(item, attr: "href")
+            if title.isEmpty || title.count > 60 || href.hasPrefix("javascript:") || href == "#" { continue }
+            let url = resolveUrl(base: tocUrl, rel: href)
+            if url.hasPrefix("http") && !seen.contains(url) {
+                seen.insert(url)
+                chapters.append(LegadoTocChapter(title: title, url: url))
+            }
+        }
+        let filtered = chapters.filter { $0.title.contains("章") || $0.title.contains("节") }
+        return (filtered.count >= 5) ? filtered : chapters
+    }
+
     func fetchChapter(
         source: LegadoBookSource?,
         chapterUrl: String,
@@ -561,7 +620,11 @@ final class LegadoBookSourceManager {
             let bookUrl = resolveUrl(base: baseUrl, rel: rawUrl)
             guard !bookUrl.isEmpty else { continue }
             let author = evaluateRuleText(html: block, rule: source.ruleSearch.author)
-            let cover = resolveUrl(base: baseUrl, rel: evaluateRuleText(html: block, rule: source.ruleSearch.coverUrl))
+            var rawCover = evaluateRuleText(html: block, rule: source.ruleSearch.coverUrl)
+            if rawCover.isEmpty { rawCover = extractAttr(block, attr: "data-original") }
+            if rawCover.isEmpty { rawCover = extractAttr(block, attr: "data-src") }
+            if rawCover.isEmpty { rawCover = extractAttr(block, attr: "src") }
+            let cover = resolveUrl(base: baseUrl, rel: rawCover)
             let intro = evaluateRuleText(html: block, rule: source.ruleSearch.intro)
             let lastCh = evaluateRuleText(html: block, rule: source.ruleSearch.lastChapter)
             results.append(

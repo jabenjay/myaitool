@@ -14,6 +14,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,8 +49,12 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -84,6 +92,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.jaben.tools.data.LegadoBookSource
+import com.jaben.tools.data.LegadoBookSourceManager
+import com.jaben.tools.data.LegadoTocChapter
 import com.jaben.tools.data.NovelBookEntry
 import com.jaben.tools.data.NovelChapterData
 import com.jaben.tools.data.NovelPageTurnMode
@@ -93,10 +104,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NovelReaderOverlay(
     initialBookTitle: String,
     initialChapter: NovelChapterData,
+    initialToc: List<LegadoTocChapter> = emptyList(),
+    initialSource: LegadoBookSource? = null,
     onClose: () -> Unit,
     onOpenBookshelf: () -> Unit
 ) {
@@ -120,6 +134,9 @@ fun NovelReaderOverlay(
         )
     }
 
+    var tocList by remember(initialToc) { mutableStateOf(initialToc) }
+    var isLoadingToc by remember { mutableStateOf(false) }
+    var showTocSheet by remember { mutableStateOf(false) }
     var showCacheDialog by remember { mutableStateOf(false) }
     var isCaching by remember { mutableStateOf(false) }
     var cacheProgressText by remember { mutableStateOf("") }
@@ -128,7 +145,24 @@ fun NovelReaderOverlay(
         NovelReaderManager.updateReadingProgress(context, bookTitle, chapter)
     }
 
-    fun loadChapterByUrl(targetUrl: String?) {
+    fun ensureTocLoaded() {
+        if (tocList.isNotEmpty() || isLoadingToc) return
+        val tocUrl = chapter.tocUrl ?: return
+        isLoadingToc = true
+        scope.launch {
+            val loaded = if (initialSource != null) {
+                LegadoBookSourceManager.fetchToc(initialSource, tocUrl)
+            } else {
+                LegadoBookSourceManager.fetchTocFallback(tocUrl)
+            }
+            if (loaded.isNotEmpty()) {
+                tocList = loaded
+            }
+            isLoadingToc = false
+        }
+    }
+
+    fun loadChapterByUrl(targetUrl: String?, titleHint: String = "") {
         if (targetUrl.isNullOrBlank() || isLoadingChapter) return
         val cached = NovelReaderManager.getCachedChapter(context, targetUrl)
         if (cached != null) {
@@ -137,7 +171,29 @@ fun NovelReaderOverlay(
         }
         isLoadingChapter = true
         scope.launch {
-            val fetched = NovelReaderManager.fetchChapter(targetUrl)
+            val idx = tocList.indexOfFirst { it.url == targetUrl }
+            val resolvedTitle = titleHint.ifBlank { tocList.getOrNull(idx)?.title.orEmpty() }
+            val prevFromToc = if (idx > 0) tocList[idx - 1].url else null
+            val nextFromToc = if (idx >= 0 && idx + 1 < tocList.size) tocList[idx + 1].url else null
+            val fetched = if (initialSource != null) {
+                LegadoBookSourceManager.fetchChapter(
+                    source = initialSource,
+                    chapterUrl = targetUrl,
+                    chapterTitleHint = resolvedTitle,
+                    prevUrl = prevFromToc,
+                    nextUrl = nextFromToc,
+                    tocUrl = chapter.tocUrl
+                )
+            } else {
+                NovelReaderManager.fetchChapter(targetUrl)?.let { ch ->
+                    ch.copy(
+                        title = resolvedTitle.ifBlank { ch.title },
+                        prevUrl = prevFromToc ?: ch.prevUrl,
+                        nextUrl = nextFromToc ?: ch.nextUrl,
+                        tocUrl = chapter.tocUrl ?: ch.tocUrl
+                    )
+                }
+            }
             isLoadingChapter = false
             if (fetched != null) {
                 chapter = fetched
@@ -226,10 +282,45 @@ fun NovelReaderOverlay(
                     NovelPageTurnMode.VERTICAL -> {
                         val listState = rememberLazyListState()
                         LaunchedEffect(chapter.url) { listState.scrollToItem(0) }
+                        var bottomOverscroll by remember(chapter.url) { mutableFloatStateOf(0f) }
+                        val verticalOverscrollConnection = remember(chapter.url, chapter.nextUrl) {
+                            object : NestedScrollConnection {
+                                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                                    if (!listState.canScrollForward && available.y < 0f && source == NestedScrollSource.UserInput) {
+                                        bottomOverscroll += -available.y
+                                        if (bottomOverscroll > 110f && !chapter.nextUrl.isNullOrBlank()) {
+                                            bottomOverscroll = 0f
+                                            loadChapterByUrl(chapter.nextUrl)
+                                        }
+                                    } else {
+                                        bottomOverscroll = 0f
+                                    }
+                                    return Offset.Zero
+                                }
+                            }
+                        }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .nestedScroll(verticalOverscrollConnection)
+                                .pointerInput(chapter.url, chapter.nextUrl, chapter.prevUrl) {
+                                    var totalDragX = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { totalDragX = 0f },
+                                        onDragEnd = {
+                                            if (totalDragX < -90f && !chapter.nextUrl.isNullOrBlank()) {
+                                                loadChapterByUrl(chapter.nextUrl)
+                                            } else if (totalDragX > 90f && !chapter.prevUrl.isNullOrBlank()) {
+                                                loadChapterByUrl(chapter.prevUrl)
+                                            }
+                                            totalDragX = 0f
+                                        },
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            totalDragX += dragAmount
+                                        }
+                                    )
+                                }
                                 .pointerInput(Unit) {
                                     detectTapGestures(onTap = { showControls = !showControls })
                                 },
@@ -283,10 +374,37 @@ fun NovelReaderOverlay(
                         LaunchedEffect(chapter.url) {
                             pagerState.scrollToPage(0)
                         }
+                        var edgeDragSum by remember(chapter.url, pages.size) { mutableFloatStateOf(0f) }
+                        val pagerEdgeNestedScroll = remember(chapter.url, pages.size, chapter.prevUrl, chapter.nextUrl) {
+                            object : NestedScrollConnection {
+                                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                                    if (source == NestedScrollSource.UserInput) {
+                                        if (pagerState.currentPage >= pages.lastIndex && available.x < 0f) {
+                                            edgeDragSum += available.x
+                                            if (edgeDragSum < -95f && !chapter.nextUrl.isNullOrBlank()) {
+                                                edgeDragSum = 0f
+                                                loadChapterByUrl(chapter.nextUrl)
+                                            }
+                                        } else if (pagerState.currentPage == 0 && available.x > 0f) {
+                                            edgeDragSum += available.x
+                                            if (edgeDragSum > 95f && !chapter.prevUrl.isNullOrBlank()) {
+                                                edgeDragSum = 0f
+                                                loadChapterByUrl(chapter.prevUrl)
+                                            }
+                                        } else {
+                                            edgeDragSum = 0f
+                                        }
+                                    }
+                                    return Offset.Zero
+                                }
+                            }
+                        }
                         Box(modifier = Modifier.fillMaxSize()) {
                             HorizontalPager(
                                 state = pagerState,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(pagerEdgeNestedScroll)
                             ) { pageIdx ->
                                 val pageText = pages.getOrNull(pageIdx).orEmpty()
                                 Box(
@@ -569,7 +687,7 @@ fun NovelReaderOverlay(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // 上一章 / 字号 / 下一章
+                    // 上一章 / 目录 / 字号 / 下一章
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -580,6 +698,21 @@ fun NovelReaderOverlay(
                             enabled = !chapter.prevUrl.isNullOrBlank()
                         ) {
                             Text("上一章")
+                        }
+                        TextButton(
+                            onClick = {
+                                showControls = false
+                                ensureTocLoaded()
+                                showTocSheet = true
+                            }
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.FormatListBulleted,
+                                contentDescription = "目录",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("目录")
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -684,6 +817,91 @@ fun NovelReaderOverlay(
                                     fontSize = 11.5.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                     color = Color(t.textColor)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showTocSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showTocSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$bookTitle · 章节目录 (${tocList.size})",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { showTocSheet = false }) { Text("关闭") }
+                }
+                if (isLoadingToc) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                } else if (tocList.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("暂无章节目录", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    val curIdx = tocList.indexOfFirst { it.url == chapter.url }.coerceAtLeast(0)
+                    val tocListState = rememberLazyListState(initialFirstVisibleItemIndex = (curIdx - 2).coerceAtLeast(0))
+                    LazyColumn(
+                        state = tocListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(tocList.size) { idx ->
+                            val item = tocList[idx]
+                            val isCur = item.url == chapter.url
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isCur) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showTocSheet = false
+                                        loadChapterByUrl(item.url, item.title)
+                                    }
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isCur) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                 )
                             }
                         }

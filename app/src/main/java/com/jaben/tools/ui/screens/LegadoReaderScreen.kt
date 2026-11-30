@@ -651,19 +651,7 @@ fun LegadoReaderScreen(
                                                     )
                                                 }
                                             }
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                            ) {
-                                                Text(
-                                                    text = "搜书",
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                                    maxLines = 1
-                                                )
-                                            }
+
                                         }
                                     }
                                 }
@@ -689,7 +677,7 @@ fun LegadoReaderScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        BookSpineCover(title = book.name, modifier = Modifier.size(width = 48.dp, height = 66.dp))
+                                        HotBookCoverThumb(title = book.name, coverUrl = book.coverUrl, modifier = Modifier.size(width = 48.dp, height = 66.dp))
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                             Text(
                                                 text = book.name,
@@ -1117,7 +1105,8 @@ fun LegadoReaderScreen(
                         .heightIn(max = 300.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(sources, key = { it.bookSourceUrl }) { src ->
+                    items(sources.size, key = { idx -> "${idx}_${sources[idx].bookSourceUrl}" }) { idx ->
+                        val src = sources[idx]
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1185,6 +1174,8 @@ fun LegadoReaderScreen(
         NovelReaderOverlay(
             initialBookTitle = activeReaderBookTitle,
             initialChapter = ch,
+            initialToc = activeReaderToc,
+            initialSource = activeReaderSource,
             onClose = {
                 activeReaderChapter = null
                 reloadBookshelf()

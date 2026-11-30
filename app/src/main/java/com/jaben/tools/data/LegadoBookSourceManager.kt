@@ -385,8 +385,9 @@ object LegadoBookSourceManager {
     }
 
     private fun parseQidianRankHtml(html: String): List<LegadoHotRankBook> {
-        val blocks = Regex("<div[^>]*class=\"[^\"]*book-mid-info[^\"]*\"[^>]*>([\\s\\S]*?)</li>", RegexOption.IGNORE_CASE)
+        val blocks = Regex("<li[^>]*>([\\s\\S]*?)</li>", RegexOption.IGNORE_CASE)
             .findAll(html)
+            .filter { it.groupValues[1].contains("book-mid-info", ignoreCase = true) }
             .toList()
         if (blocks.isEmpty()) return emptyList()
         val results = mutableListOf<LegadoHotRankBook>()
@@ -396,9 +397,16 @@ object LegadoBookSourceManager {
             val title = titleMatch?.groupValues?.getOrNull(2)?.let { stripHtml(it).trim() }.orEmpty()
             if (title.isBlank()) continue
             val href = titleMatch?.groupValues?.getOrNull(1).orEmpty()
-            val bid = Regex("/book/(\\d+)").find(href)?.groupValues?.getOrNull(1)
+            val imgSrc = Regex("<img[^>]*?(?:data-original|src)=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1).orEmpty()
+            val bid = Regex("/(?:book|info)/(\\d+)").find(href)?.groupValues?.getOrNull(1)
                 ?: Regex("data-bid=\"(\\d+)\"").find(block)?.groupValues?.getOrNull(1)
-            val coverUrl = bid?.let { "https://bookcover.yuewen.com/qdbimg/349573/$it/150" }.orEmpty()
+            val coverUrl = when {
+                imgSrc.startsWith("//") -> "https:$imgSrc"
+                imgSrc.startsWith("http") -> imgSrc
+                bid != null -> "https://bookcover.yuewen.com/qdbimg/349573/$bid/150"
+                else -> ""
+            }
             val author = Regex("<a[^>]*class=\"name\"[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
                 .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
             val category = Regex("<a[^>]*data-eid=\"qd_C4[12]\"[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
@@ -421,53 +429,53 @@ object LegadoBookSourceManager {
 
     private fun fallbackHotRankBooks(boardKey: String): List<LegadoHotRankBook> = when (boardKey) {
         "hotsales" -> listOf(
-            LegadoHotRankBook(1, "神宠供应商", "轻泉流响", "轻小说", "海洋纪元，人类与变异海兽共存。", "https://bookcover.yuewen.com/qdbimg/349573/1042108416/150"),
+            LegadoHotRankBook(1, "神宠供应商", "轻泉流响", "轻小说", "海洋纪元，人类与变异海兽共存。", ""),
             LegadoHotRankBook(2, "玄鉴仙族", "季越人", "仙侠", "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。", "https://bookcover.yuewen.com/qdbimg/349573/1036370336/150"),
             LegadoHotRankBook(3, "没钱修什么仙？", "熊狼狗", "仙侠", "少年逆境崛起，誓要踏上仙途巅峰。", "https://bookcover.yuewen.com/qdbimg/349573/1038467367/150"),
             LegadoHotRankBook(4, "夜无疆", "辰东", "玄幻", "那一天太阳落下再也没有升起。", "https://bookcover.yuewen.com/qdbimg/349573/1039604542/150"),
-            LegadoHotRankBook(5, "让仙门再次伟大", "鹤守月满池", "玄幻", "王平成为修士后的修仙日常与吐槽之路。", "https://bookcover.yuewen.com/qdbimg/349573/1041246537/150"),
-            LegadoHotRankBook(6, "原来我是仙道天骄", "醋六香", "仙侠", "陈拙考入炼丹职业技术学院，开启意外修仙之旅。", "https://bookcover.yuewen.com/qdbimg/349573/1041891234/150"),
-            LegadoHotRankBook(7, "剑烛大荒", "爱潜水的乌贼", "玄幻", "烛龙、相柳、肥遗……大荒神兽与剑修之路。", "https://bookcover.yuewen.com/qdbimg/349573/1049836819/150"),
-            LegadoHotRankBook(8, "武道！", "田隶", "玄幻", "李修文穿越香海，在江湖余温中走出高武之路。", "https://bookcover.yuewen.com/qdbimg/349573/1040265981/150"),
+            LegadoHotRankBook(5, "让仙门再次伟大", "鹤守月满池", "玄幻", "王平成为修士后的修仙日常与吐槽之路。", ""),
+            LegadoHotRankBook(6, "原来我是仙道天骄", "醋六香", "仙侠", "陈拙考入炼丹职业技术学院，开启意外修仙之旅。", ""),
+            LegadoHotRankBook(7, "剑烛大荒", "爱潜水的乌贼", "玄幻", "烛龙、相柳、肥遗……大荒神兽与剑修之路。", ""),
+            LegadoHotRankBook(8, "武道！", "田隶", "玄幻", "李修文穿越香海，在江湖余温中走出高武之路。", ""),
             LegadoHotRankBook(9, "诡秘之主", "爱潜水的乌贼", "玄幻", "蒸汽与机械的浪潮中，谁能触及非凡？", "https://bookcover.yuewen.com/qdbimg/349573/1010868264/150"),
-            LegadoHotRankBook(10, "重生高考前99天", "柳岸花又明", "都市", "陈着重生高三那年，开启全新人生。", "https://bookcover.yuewen.com/qdbimg/349573/1039391096/150"),
+            LegadoHotRankBook(10, "重生高考前99天", "柳岸花又明", "都市", "陈着重生高三那年，开启全新人生。", ""),
             LegadoHotRankBook(11, "神秘复苏", "佛前献花", "悬疑", "一张诡异的羊皮卷，一只窥视黑暗的眼睛。", "https://bookcover.yuewen.com/qdbimg/349573/1012237441/150"),
             LegadoHotRankBook(12, "元始法则", "飞天鱼", "玄幻", "星空中的道城，修行最初的萌芽之地。", "https://bookcover.yuewen.com/qdbimg/349573/1036675602/150")
         )
         "recom" -> listOf(
             LegadoHotRankBook(1, "夜无疆", "辰东", "玄幻", "那一天太阳落下再也没有升起。", "https://bookcover.yuewen.com/qdbimg/349573/1039604542/150"),
-            LegadoHotRankBook(2, "神宠供应商", "轻泉流响", "轻小说", "海洋纪元，人类与变异海兽共存。", "https://bookcover.yuewen.com/qdbimg/349573/1042108416/150"),
-            LegadoHotRankBook(3, "剑烛大荒", "爱潜水的乌贼", "玄幻", "烛龙、相柳、肥遗……大荒神兽与剑修之路。", "https://bookcover.yuewen.com/qdbimg/349573/1049836819/150"),
+            LegadoHotRankBook(2, "神宠供应商", "轻泉流响", "轻小说", "海洋纪元，人类与变异海兽共存。", ""),
+            LegadoHotRankBook(3, "剑烛大荒", "爱潜水的乌贼", "玄幻", "烛龙、相柳、肥遗……大荒神兽与剑修之路。", ""),
             LegadoHotRankBook(4, "玄鉴仙族", "季越人", "仙侠", "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。", "https://bookcover.yuewen.com/qdbimg/349573/1036370336/150"),
             LegadoHotRankBook(5, "异度旅社", "远瞳", "科幻", "在日常之下，在理性尽头，探索熟悉世界之外的风景。", "https://bookcover.yuewen.com/qdbimg/349573/1039491343/150"),
             LegadoHotRankBook(6, "诡秘之主", "爱潜水的乌贼", "玄幻", "蒸汽与机械的浪潮中，谁能触及非凡？", "https://bookcover.yuewen.com/qdbimg/349573/1010868264/150"),
-            LegadoHotRankBook(7, "廓晋", "榴弹怕水", "历史", "既至东晋十六国，当中流击水，矢志北伐。", "https://bookcover.yuewen.com/qdbimg/349573/1041010123/150"),
-            LegadoHotRankBook(8, "无人死寂", "滚开", "仙侠", "万物死寂即将到来，觉醒宿慧应对层层劫难。", "https://bookcover.yuewen.com/qdbimg/349573/1042874102/150"),
-            LegadoHotRankBook(9, "青山", "会说话的肘子", "玄幻", "当今名利已斩天下九分侠气，这是最后一分侠气的故事。", "https://bookcover.yuewen.com/qdbimg/349573/1039512894/150"),
-            LegadoHotRankBook(10, "临圣", "卖报小郎君", "仙侠", "这天下谁在执棋，谁在局里？", "https://bookcover.yuewen.com/qdbimg/349573/1041553201/150"),
-            LegadoHotRankBook(11, "千秋契", "姬叉", "仙侠", "拜入最强女修门下，与通讯玉符对面的妹妹相见。", "https://bookcover.yuewen.com/qdbimg/349573/1042001235/150"),
-            LegadoHotRankBook(12, "北望江山", "孤独麦客", "历史", "现代人来到元朝末年，在乱世中艰难挣扎。", "https://bookcover.yuewen.com/qdbimg/349573/1040882314/150")
+            LegadoHotRankBook(7, "廓晋", "榴弹怕水", "历史", "既至东晋十六国，当中流击水，矢志北伐。", ""),
+            LegadoHotRankBook(8, "无人死寂", "滚开", "仙侠", "万物死寂即将到来，觉醒宿慧应对层层劫难。", ""),
+            LegadoHotRankBook(9, "青山", "会说话的肘子", "玄幻", "当今名利已斩天下九分侠气，这是最后一分侠气的故事。", ""),
+            LegadoHotRankBook(10, "临圣", "卖报小郎君", "仙侠", "这天下谁在执棋，谁在局里？", ""),
+            LegadoHotRankBook(11, "千秋契", "姬叉", "仙侠", "拜入最强女修门下，与通讯玉符对面的妹妹相见。", ""),
+            LegadoHotRankBook(12, "北望江山", "孤独麦客", "历史", "现代人来到元朝末年，在乱世中艰难挣扎。", "")
         )
         else -> listOf(
-            LegadoHotRankBook(1, "神宠供应商", "轻泉流响", "轻小说", "海洋纪元，人类与变异海兽共存。", "https://bookcover.yuewen.com/qdbimg/349573/1042108416/150"),
+            LegadoHotRankBook(1, "神宠供应商", "轻泉流响", "轻小说", "海洋纪元，人类与变异海兽共存。", ""),
             LegadoHotRankBook(2, "玄鉴仙族", "季越人", "仙侠", "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。", "https://bookcover.yuewen.com/qdbimg/349573/1036370336/150"),
             LegadoHotRankBook(3, "夜无疆", "辰东", "玄幻", "那一天太阳落下再也没有升起。", "https://bookcover.yuewen.com/qdbimg/349573/1039604542/150"),
             LegadoHotRankBook(4, "诡秘之主", "爱潜水的乌贼", "玄幻", "蒸汽与机械的浪潮中，谁能触及非凡？", "https://bookcover.yuewen.com/qdbimg/349573/1010868264/150"),
-            LegadoHotRankBook(5, "请勿高考时渡劫", "最白的乌鸦", "都市", "妖魔鬼怪与修士藏在现代社会，享受科技便利。", "https://bookcover.yuewen.com/qdbimg/349573/1041332211/150"),
-            LegadoHotRankBook(6, "让仙门再次伟大", "鹤守月满池", "玄幻", "王平成为修士后的修仙日常与吐槽之路。", "https://bookcover.yuewen.com/qdbimg/349573/1041246537/150"),
+            LegadoHotRankBook(5, "请勿高考时渡劫", "最白的乌鸦", "都市", "妖魔鬼怪与修士藏在现代社会，享受科技便利。", ""),
+            LegadoHotRankBook(6, "让仙门再次伟大", "鹤守月满池", "玄幻", "王平成为修士后的修仙日常与吐槽之路。", ""),
             LegadoHotRankBook(7, "没钱修什么仙？", "熊狼狗", "仙侠", "少年逆境崛起，誓要踏上仙途巅峰。", "https://bookcover.yuewen.com/qdbimg/349573/1038467367/150"),
-            LegadoHotRankBook(8, "剑烛大荒", "爱潜水的乌贼", "玄幻", "烛龙、相柳、肥遗……大荒神兽与剑修之路。", "https://bookcover.yuewen.com/qdbimg/349573/1049836819/150"),
+            LegadoHotRankBook(8, "剑烛大荒", "爱潜水的乌贼", "玄幻", "烛龙、相柳、肥遗……大荒神兽与剑修之路。", ""),
             LegadoHotRankBook(9, "异度旅社", "远瞳", "科幻", "在日常之下，在理性尽头，探索熟悉世界之外的风景。", "https://bookcover.yuewen.com/qdbimg/349573/1039491343/150"),
-            LegadoHotRankBook(10, "1984：从川菜馆开始", "轻语江湖", "都市", "美食博主重生1984，接盘破产川菜馆的烟火日常。", "https://bookcover.yuewen.com/qdbimg/349573/1040998812/150"),
-            LegadoHotRankBook(11, "廓晋", "榴弹怕水", "历史", "既至东晋十六国，当中流击水，矢志北伐。", "https://bookcover.yuewen.com/qdbimg/349573/1041010123/150"),
-            LegadoHotRankBook(12, "有仙则名", "金色茉莉花", "轻小说", "看见灵气与会发光的树，开启都市修道奇遇。", "https://bookcover.yuewen.com/qdbimg/349573/1041774512/150")
+            LegadoHotRankBook(10, "1984：从川菜馆开始", "轻语江湖", "都市", "美食博主重生1984，接盘破产川菜馆的烟火日常。", ""),
+            LegadoHotRankBook(11, "廓晋", "榴弹怕水", "历史", "既至东晋十六国，当中流击水，矢志北伐。", ""),
+            LegadoHotRankBook(12, "有仙则名", "金色茉莉花", "轻小说", "看见灵气与会发光的树，开启都市修道奇遇。", "")
         )
     }
 
     suspend fun searchAllEnabled(
         sources: List<LegadoBookSource>,
         keyword: String,
-        maxSources: Int = 45
+        maxSources: Int = 80
     ): List<LegadoSearchBook> = withContext(Dispatchers.IO) {
         val q = keyword.trim()
         if (q.isBlank()) return@withContext emptyList()
@@ -482,13 +490,30 @@ object LegadoBookSourceManager {
         }
         val candidates = (if (usable.isNotEmpty()) usable else sources.filter { it.enabled && it.searchUrl.isNotBlank() })
             .take(maxSources)
-        coroutineScope {
+        val raw = coroutineScope {
             candidates.map { src ->
                 async {
                     runCatching { searchSingleSource(src, q) }.getOrElse { emptyList() }
                 }
             }.awaitAll().flatten()
         }
+        val normQ = q.lowercase().replace(Regex("[\\s\\p{P}]"), "")
+        val scored = raw.mapNotNull { book ->
+            val normName = book.name.lowercase().replace(Regex("[\\s\\p{P}]"), "")
+            val normAuthor = book.author.lowercase().replace(Regex("[\\s\\p{P}]"), "")
+            val score = when {
+                normName == normQ -> 4
+                normName.contains(normQ) -> 3
+                normAuthor.contains(normQ) -> 2
+                normQ.length >= 2 && normQ.all { ch -> normName.contains(ch) } -> 1
+                else -> 0
+            }
+            if (score > 0) book to score else null
+        }
+        scored
+            .distinctBy { (b, _) -> "${b.name}|${b.sourceUrl}" }
+            .sortedWith(compareByDescending<Pair<LegadoSearchBook, Int>> { it.second }.thenBy { it.first.name.length })
+            .map { it.first }
     }
 
     suspend fun searchSingleSource(source: LegadoBookSource, keyword: String): List<LegadoSearchBook> =
@@ -542,7 +567,12 @@ object LegadoBookSourceManager {
             val bookUrl = resolveUrl(baseUrl, rawBookUrl)
             if (bookUrl.isBlank()) continue
             val author = evaluateRuleText(block, source.ruleSearch.author)
-            val cover = resolveUrl(baseUrl, evaluateRuleText(block, source.ruleSearch.coverUrl))
+            val rawCover = evaluateRuleText(block, source.ruleSearch.coverUrl).ifBlank {
+                extractAttr(block, "data-original")
+                    .ifBlank { extractAttr(block, "data-src") }
+                    .ifBlank { extractAttr(block, "src") }
+            }
+            val cover = resolveUrl(baseUrl, rawCover)
             val intro = evaluateRuleText(block, source.ruleSearch.intro)
             val lastCh = evaluateRuleText(block, source.ruleSearch.lastChapter)
             results.add(
@@ -596,6 +626,28 @@ object LegadoBookSourceManager {
             }
         }
         chapters
+    }
+
+    suspend fun fetchTocFallback(tocUrl: String): List<LegadoTocChapter> = withContext(Dispatchers.IO) {
+        runCatching {
+            val html = httpGet(tocUrl, "")
+            val links = Regex("<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                .findAll(html)
+            val chapters = ArrayList<LegadoTocChapter>()
+            val seen = HashSet<String>()
+            for (m in links) {
+                val rawHref = m.groupValues[1].trim()
+                val title = stripHtml(m.groupValues[2]).trim()
+                if (title.isBlank() || title.length > 60) continue
+                if (rawHref.startsWith("javascript:", ignoreCase = true) || rawHref == "#") continue
+                val url = resolveUrl(tocUrl, rawHref)
+                if (url.startsWith("http") && seen.add(url)) {
+                    chapters.add(LegadoTocChapter(title = title, url = url))
+                }
+            }
+            chapters.filter { it.title.contains("章") || it.title.contains("节") || chapters.size <= 30 }
+                .ifEmpty { chapters }
+        }.getOrElse { emptyList() }
     }
 
     suspend fun fetchChapter(
@@ -733,6 +785,9 @@ object LegadoBookSourceManager {
         if (cleanRule.startsWith("$.") || cleanRule.startsWith("$[")) {
             return selectJsonBlocks(html, cleanRule)
         }
+        cleanRule = cleanRule
+            .replace(">", " ")
+            .replace(Regex(":(?:nth-child|first-child|last-child|eq|gt|lt)\\([^)]*\\)|:(?:first-child|last-child)", RegexOption.IGNORE_CASE), "")
         val atChain = cleanRule.split("@").map { it.trim() }.filter { it.isNotBlank() }
         val expandedChain = ArrayList<String>()
         for (part in atChain) {
@@ -934,7 +989,9 @@ object LegadoBookSourceManager {
         val first = blocks.firstOrNull() ?: return ""
         var value = when (attrOrMode) {
             "href" -> extractAttr(first, "href")
-            "src" -> extractAttr(first, "src")
+            "src" -> extractAttr(first, "data-original")
+                .ifBlank { extractAttr(first, "data-src") }
+                .ifBlank { extractAttr(first, "src") }
             "html" -> first
             else -> stripHtml(first)
         }
@@ -947,11 +1004,22 @@ object LegadoBookSourceManager {
     }
 
     private fun evaluateRuleHtmlOrText(html: String, rule: String): String {
-        val r = rule.trim()
-        if (r.isBlank()) return ""
-        val selectorPart = r.substringBefore("##").trim()
-        val blocks = selectHtmlBlocks(html, selectorPart)
-        return blocks.joinToString("\n")
+        val branches = rule.split("||").map { it.trim() }.filter { it.isNotBlank() }
+        for (branch in branches) {
+            val regexParts = branch.split("##")
+            val selectorPart = regexParts[0].trim()
+            val blocks = selectHtmlBlocks(html, selectorPart)
+            if (blocks.isNotEmpty()) {
+                var text = blocks.joinToString("\n")
+                if (regexParts.size >= 2) {
+                    val pat = regexParts[1]
+                    val rep = if (regexParts.size >= 3) regexParts[2] else ""
+                    runCatching { text = text.replace(Regex(pat), rep) }
+                }
+                if (text.isNotBlank()) return text
+            }
+        }
+        return ""
     }
 
     private fun extractAttr(html: String, attr: String): String {

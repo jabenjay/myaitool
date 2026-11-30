@@ -4,6 +4,8 @@ import UIKit
 struct NovelReaderView: View {
     let initialBookTitle: String
     let initialChapter: NovelChapterData
+    let initialToc: [LegadoTocChapter]
+    let initialSource: LegadoBookSource?
     let onClose: () -> Void
     let onOpenBookshelf: () -> Void
 
@@ -16,6 +18,9 @@ struct NovelReaderView: View {
     @State private var isLoadingChapter = false
     @State private var isFavorite = false
 
+    @State private var tocList: [LegadoTocChapter]
+    @State private var isLoadingToc = false
+    @State private var showTocSheet = false
     @State private var currentPage = 0
     @State private var dragX: CGFloat = 0
     @State private var showCacheSheet = false
@@ -26,15 +31,20 @@ struct NovelReaderView: View {
     init(
         initialBookTitle: String,
         initialChapter: NovelChapterData,
+        initialToc: [LegadoTocChapter] = [],
+        initialSource: LegadoBookSource? = nil,
         onClose: @escaping () -> Void,
         onOpenBookshelf: @escaping () -> Void
     ) {
         self.initialBookTitle = initialBookTitle
         self.initialChapter = initialChapter
+        self.initialToc = initialToc
+        self.initialSource = initialSource
         self.onClose = onClose
         self.onOpenBookshelf = onOpenBookshelf
         _bookTitle = State(initialValue: initialBookTitle)
         _chapter = State(initialValue: initialChapter)
+        _tocList = State(initialValue: initialToc)
     }
 
     var body: some View {
@@ -96,6 +106,9 @@ struct NovelReaderView: View {
             isFavorite = NovelReaderManager.shared.isFavorite(bookId: id)
             NovelReaderManager.shared.updateReadingProgress(bookTitle: bookTitle, chapter: chapter)
         }
+        .sheet(isPresented: $showTocSheet) {
+            tocSheet
+        }
         .sheet(isPresented: $showCacheSheet) {
             cacheSheet
         }
@@ -135,6 +148,16 @@ struct NovelReaderView: View {
             .onTapGesture {
                 withAnimation(.easeInOut(duration: 0.18)) { showControls.toggle() }
             }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 30)
+                    .onEnded { value in
+                        if value.translation.width < -70 && abs(value.translation.width) > abs(value.translation.height) {
+                            loadChapter(url: chapter.nextUrl)
+                        } else if value.translation.width > 70 && abs(value.translation.width) > abs(value.translation.height) {
+                            loadChapter(url: chapter.prevUrl)
+                        }
+                    }
+            )
 
         case .horizontal:
             ZStack(alignment: .bottomTrailing) {
@@ -161,6 +184,18 @@ struct NovelReaderView: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 24)
+                        .onEnded { value in
+                            if abs(value.translation.width) > abs(value.translation.height) {
+                                if currentPage >= max(0, pages.count - 1) && value.translation.width < -55 {
+                                    loadChapter(url: chapter.nextUrl)
+                                } else if currentPage <= 0 && value.translation.width > 55 {
+                                    loadChapter(url: chapter.prevUrl)
+                                }
+                            }
+                        }
+                )
 
                 Text("\(min(currentPage + 1, max(1, pages.count))) / \(max(1, pages.count))")
                     .font(.system(size: 11))
@@ -265,7 +300,24 @@ struct NovelReaderView: View {
         }
     }
 
-    private func loadChapter(url: String?) {
+    private func ensureTocLoaded() {
+        guard tocList.isEmpty, !isLoadingToc, let tocUrl = chapter.tocUrl, !tocUrl.isEmpty else { return }
+        isLoadingToc = true
+        Task {
+            let loaded: [LegadoTocChapter]
+            if let source = initialSource {
+                loaded = await LegadoBookSourceManager.shared.fetchToc(source: source, bookUrl: tocUrl)
+            } else {
+                loaded = await LegadoBookSourceManager.shared.fetchTocFallback(tocUrl: tocUrl)
+            }
+            if !loaded.isEmpty {
+                tocList = loaded
+            }
+            isLoadingToc = false
+        }
+    }
+
+    private func loadChapter(url: String?, titleHint: String = "") {
         guard let target = url, !target.isEmpty, !isLoadingChapter else { return }
         if let cached = NovelReaderManager.shared.getCachedChapter(url: target) {
             chapter = cached
@@ -273,7 +325,32 @@ struct NovelReaderView: View {
         }
         isLoadingChapter = true
         Task {
-            let fetched = await NovelReaderManager.shared.fetchChapter(urlStr: target)
+            let idx = tocList.firstIndex(where: { $0.url == target })
+            let resolvedTitle = titleHint.isEmpty ? (idx.map { tocList[$0].title } ?? "") : titleHint
+            let prevFromToc = idx.flatMap { $0 > 0 ? tocList[$0 - 1].url : nil }
+            let nextFromToc = idx.flatMap { $0 + 1 < tocList.count ? tocList[$0 + 1].url : nil }
+            let fetched: NovelChapterData?
+            if let source = initialSource {
+                fetched = await LegadoBookSourceManager.shared.fetchChapter(
+                    source: source,
+                    chapterUrl: target,
+                    chapterTitleHint: resolvedTitle,
+                    prevUrl: prevFromToc,
+                    nextUrl: nextFromToc,
+                    tocUrl: chapter.tocUrl
+                )
+            } else if let f = await NovelReaderManager.shared.fetchChapter(urlStr: target) {
+                fetched = NovelChapterData(
+                    url: f.url,
+                    title: resolvedTitle.isEmpty ? f.title : resolvedTitle,
+                    paragraphs: f.paragraphs,
+                    prevUrl: prevFromToc ?? f.prevUrl,
+                    nextUrl: nextFromToc ?? f.nextUrl,
+                    tocUrl: chapter.tocUrl ?? f.tocUrl
+                )
+            } else {
+                fetched = nil
+            }
             isLoadingChapter = false
             if let ch = fetched {
                 chapter = ch
@@ -330,6 +407,15 @@ struct NovelReaderView: View {
                 HStack {
                     Button("上一章") { loadChapter(url: chapter.prevUrl) }
                         .disabled(chapter.prevUrl == nil)
+                    Spacer()
+                    Button {
+                        showControls = false
+                        ensureTocLoaded()
+                        showTocSheet = true
+                    } label: {
+                        Label("目录", systemImage: "list.bullet")
+                            .font(.system(size: 13.5, weight: .medium))
+                    }
                     Spacer()
                     HStack(spacing: 12) {
                         Button("A-") {
@@ -396,6 +482,41 @@ struct NovelReaderView: View {
             }
             .padding(16)
             .background(.ultraThinMaterial)
+        }
+    }
+
+    private var tocSheet: some View {
+        NavigationView {
+            Group {
+                if isLoadingToc {
+                    ProgressView("正在加载目录...")
+                } else if tocList.isEmpty {
+                    Text("暂无章节目录")
+                        .font(.system(size: 14))
+                        .foregroundColor(.secondary)
+                } else {
+                    List(Array(tocList.enumerated()), id: \.offset) { _, item in
+                        let isCur = item.url == chapter.url
+                        Button {
+                            showTocSheet = false
+                            loadChapter(url: item.url, titleHint: item.title)
+                        } label: {
+                            Text(item.title)
+                                .font(.system(size: 14, weight: isCur ? .bold : .regular))
+                                .foregroundColor(isCur ? .accentColor : .primary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("章节目录 (\(tocList.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showTocSheet = false }
+                }
+            }
         }
     }
 

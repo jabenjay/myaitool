@@ -96,6 +96,8 @@ struct LegadoReaderView: View {
             NovelReaderView(
                 initialBookTitle: activeReaderBookTitle,
                 initialChapter: ch,
+                initialToc: activeReaderToc,
+                initialSource: activeReaderSource,
                 onClose: {
                     activeReaderChapter = nil
                     reloadBookshelf()
@@ -209,7 +211,19 @@ struct LegadoReaderView: View {
                     LazyVStack(spacing: 10) {
                         ForEach(searchResults) { book in
                             HStack(spacing: 12) {
-                                bookSpine(title: book.name, width: 46, height: 64)
+                                if let curl = URL(string: book.coverUrl), !book.coverUrl.isEmpty {
+                                    AsyncImage(url: curl) { phase in
+                                        if let img = phase.image {
+                                            img.resizable().scaledToFill()
+                                        } else {
+                                            bookSpine(title: book.name, width: 46, height: 64)
+                                        }
+                                    }
+                                    .frame(width: 46, height: 64)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                } else {
+                                    bookSpine(title: book.name, width: 46, height: 64)
+                                }
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(book.name)
                                         .font(.system(size: 15, weight: .bold))
@@ -359,6 +373,7 @@ struct LegadoReaderView: View {
                 } else {
                     ForEach(hotBooks) { book in
                         hotRankRow(book: book)
+                            .id("\(hotBoardKey)_\(book.rank)_\(book.title)")
                     }
                 }
             }
@@ -409,13 +424,6 @@ struct LegadoReaderView: View {
                 }
             }
             Spacer()
-            Text("搜书")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundColor(.accentColor)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Color.accentColor.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -642,7 +650,7 @@ struct LegadoReaderView: View {
                 }
 
                 Section("已加载书源（\(sources.filter { $0.enabled }.count)/\(sources.count)）") {
-                    ForEach(sources) { src in
+                    ForEach(Array(sources.enumerated()), id: \.offset) { _, src in
                         Toggle(isOn: Binding(
                             get: { src.enabled },
                             set: { val in
