@@ -1051,6 +1051,35 @@ fun LegadoReaderScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LegadoBookSourceManager.PRESET_SUBSCRIPTIONS.forEach { preset ->
+                        FilterChip(
+                            selected = subscriptionUrl == preset.urls.firstOrNull(),
+                            onClick = {
+                                val u = preset.urls.firstOrNull().orEmpty()
+                                subscriptionUrl = u
+                                scope.launch {
+                                    isSyncingSources = true
+                                    LegadoBookSourceManager.syncSubscription(context, u)
+                                        .onSuccess {
+                                            sources = it
+                                            Toast.makeText(context, "已同步 ${preset.name} (${it.size}条)", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure {
+                                            Toast.makeText(context, "同步失败: ${it.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    isSyncingSources = false
+                                }
+                            },
+                            label = { Text(preset.name, fontSize = 11.5.sp, maxLines = 1) }
+                        )
+                    }
+                }
+                Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1198,5 +1227,38 @@ private fun BookSpineCover(title: String, modifier: Modifier = Modifier) {
             fontWeight = FontWeight.Bold,
             maxLines = 2
         )
+    }
+}
+
+@Composable
+private fun HotBookCoverThumb(
+    title: String,
+    coverUrl: String,
+    modifier: Modifier = Modifier
+) {
+    var bmp by remember(coverUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(coverUrl) {
+        if (coverUrl.isNotBlank()) {
+            bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val conn = (java.net.URL(coverUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 6000
+                        setRequestProperty("User-Agent", "Mozilla/5.0")
+                    }
+                    conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                }.getOrNull()
+            }
+        }
+    }
+    if (bmp != null) {
+        Image(
+            bitmap = bmp!!.asImageBitmap(),
+            contentDescription = title,
+            contentScale = ContentScale.Crop,
+            modifier = modifier.clip(RoundedCornerShape(8.dp))
+        )
+    } else {
+        BookSpineCover(title = title, modifier = modifier)
     }
 }
