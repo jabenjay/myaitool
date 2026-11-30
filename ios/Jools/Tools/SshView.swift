@@ -95,6 +95,7 @@ struct SshView: View {
 
     @State private var selectedGroupFilter: String? = nil
     @State private var selectedTagFilter: String? = nil
+    @State private var serverSearchQuery = ""
     @State private var mgrGroupInput = ""
     @State private var mgrTagInput = ""
     @State private var renamingGroupOld: String? = nil
@@ -394,7 +395,7 @@ struct SshView: View {
     // MARK: - Server List
     private var serverListView: some View {
         ScrollView {
-            VStack(spacing: 12) {
+            VStack(spacing: 8) {
                 if repo.servers.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "terminal.fill")
@@ -411,41 +412,97 @@ struct SshView: View {
                     .padding(28)
                     .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 22)
                 } else {
-                    if !repo.groups.isEmpty || !repo.tags.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !repo.groups.isEmpty {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 8) {
-                                        sshFilterPill("全部分组", selected: selectedGroupFilter == nil) {
-                                            selectedGroupFilter = nil
-                                        }
-                                        ForEach(repo.groups, id: \.self) { g in
-                                            sshFilterPill(g, selected: selectedGroupFilter == g) {
-                                                selectedGroupFilter = (selectedGroupFilter == g) ? nil : g
-                                            }
-                                        }
-                                        if repo.servers.contains(where: { $0.groupName.isEmpty }) {
-                                            sshFilterPill("未分组", selected: selectedGroupFilter == "__UNGROUPED__") {
-                                                selectedGroupFilter = (selectedGroupFilter == "__UNGROUPED__") ? nil : "__UNGROUPED__"
-                                            }
-                                        }
-                                    }
+                    // 顶部 3 个筛选项：名称关键词 + 分组下拉 + 标签下拉
+                    HStack(spacing: 8) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                            TextField("名称筛选", text: $serverSearchQuery)
+                                .font(.system(size: 12.5))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            if !serverSearchQuery.isEmpty {
+                                Button { serverSearchQuery = "" } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.secondary)
                                 }
-                            }
-                            if !repo.tags.isEmpty {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 8) {
-                                        ForEach(repo.tags, id: \.self) { t in
-                                            sshFilterPill("#\(t)", selected: selectedTagFilter == t) {
-                                                selectedTagFilter = (selectedTagFilter == t) ? nil : t
-                                            }
-                                        }
-                                    }
-                                }
+                                .buttonStyle(.plain)
                             }
                         }
+                        .padding(.horizontal, 8)
+                        .frame(height: 34)
+                        .background(Color.secondary.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .frame(maxWidth: .infinity)
+
+                        Menu {
+                            Button("全部分组") { selectedGroupFilter = nil }
+                            ForEach(repo.groups, id: \.self) { g in
+                                Button(g) { selectedGroupFilter = g }
+                            }
+                            Button("未分组") { selectedGroupFilter = "__UNGROUPED__" }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(selectedGroupFilter == nil ? "分组" : (selectedGroupFilter == "__UNGROUPED__" ? "未分组" : selectedGroupFilter!))
+                                    .font(.system(size: 12, weight: selectedGroupFilter != nil ? .semibold : .regular))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10))
+                            }
+                            .foregroundColor(selectedGroupFilter != nil ? .white : .primary)
+                            .padding(.horizontal, 10)
+                            .frame(height: 34)
+                            .background(selectedGroupFilter != nil ? Color.accentColor : Color.secondary.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        }
+
+                        Menu {
+                            Button("全部标签") { selectedTagFilter = nil }
+                            ForEach(repo.tags, id: \.self) { t in
+                                Button("#\(t)") { selectedTagFilter = t }
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(selectedTagFilter.map { "#\($0)" } ?? "标签")
+                                    .font(.system(size: 12, weight: selectedTagFilter != nil ? .semibold : .regular))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10))
+                            }
+                            .foregroundColor(selectedTagFilter != nil ? .white : .primary)
+                            .padding(.horizontal, 10)
+                            .frame(height: 34)
+                            .background(selectedTagFilter != nil ? Color.accentColor : Color.secondary.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        }
                     }
+
+                    let q = serverSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     let filteredServers = repo.servers.filter { s in
+                        let nameOk: Bool = {
+                            if q.isEmpty { return true }
+                            let nLow = s.name.lowercased()
+                            let hLow = s.host.lowercased()
+                            let aLow = "\(s.username)@\(s.host)".lowercased()
+                            if nLow.contains(q) || hLow.contains(q) || aLow.contains(q) { return true }
+                            if q.count >= 3 && nLow.count >= q.count {
+                                let nChars = Array(nLow)
+                                let qChars = Array(q)
+                                for start in 0...(nChars.count - qChars.count) {
+                                    var diff = 0
+                                    for k in 0..<qChars.count {
+                                        if nChars[start + k] != qChars[k] {
+                                            diff += 1
+                                            if diff > 1 { break }
+                                        }
+                                    }
+                                    if diff <= 1 { return true }
+                                }
+                            }
+                            return false
+                        }()
                         let groupOk: Bool = {
                             switch selectedGroupFilter {
                             case nil: return true
@@ -454,73 +511,89 @@ struct SshView: View {
                             }
                         }()
                         let tagOk = selectedTagFilter == nil || s.tags.contains(selectedTagFilter!)
-                        return groupOk && tagOk
+                        return nameOk && groupOk && tagOk
                     }
+
                     ForEach(filteredServers) { server in
                         Button { connect(server) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "terminal.fill")
-                                    .font(.system(size: 18))
-                                    .foregroundColor(.white)
-                                    .frame(width: 42, height: 42)
-                                    .background(Color.accentColor.gradient)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(server.name).font(.system(size: 15.5, weight: .bold)).foregroundColor(.primary).lineLimit(1)
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "terminal.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(.white)
+                                        .frame(width: 30, height: 30)
+                                        .background(Color.accentColor.gradient)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    Text(server.name.isEmpty ? server.host : server.name)
+                                        .font(.system(size: 14.5, weight: .bold))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Button { openServerEditor(server) } label: {
+                                        Image(systemName: "pencil").font(.system(size: 14)).padding(3)
+                                    }
+                                    .buttonStyle(.plain)
+                                    Button(role: .destructive) {
+                                        deletingServerTarget = server
+                                    } label: {
+                                        Image(systemName: "trash").font(.system(size: 14)).foregroundColor(.red).padding(3)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                HStack(spacing: 6) {
                                     Text("\(server.username)@\(server.host):\(server.port)")
-                                        .font(.system(size: 11.5))
+                                        .font(.system(size: 11))
                                         .foregroundColor(.secondary)
                                         .lineLimit(1)
+                                    Spacer(minLength: 4)
                                     Text(server.authType.label)
-                                        .font(.system(size: 11, weight: .medium))
+                                        .font(.system(size: 10.5, weight: .medium))
                                         .foregroundColor(.accentColor)
-                                    if !server.groupName.isEmpty || !server.tags.isEmpty {
-                                        ScrollView(.horizontal, showsIndicators: false) {
-                                            HStack(spacing: 6) {
-                                                if !server.groupName.isEmpty {
-                                                    Text(server.groupName)
-                                                        .font(.system(size: 10.5, weight: .semibold))
-                                                        .foregroundColor(.primary)
-                                                        .padding(.horizontal, 7)
-                                                        .padding(.vertical, 2)
-                                                        .background(Color.secondary.opacity(0.16))
-                                                        .clipShape(Capsule())
-                                                        .lineLimit(1)
-                                                }
-                                                ForEach(server.tags, id: \.self) { t in
-                                                    Text("#\(t)")
-                                                        .font(.system(size: 10.5, weight: .medium))
-                                                        .foregroundColor(.accentColor)
-                                                        .padding(.horizontal, 7)
-                                                        .padding(.vertical, 2)
-                                                        .background(Color.accentColor.opacity(0.14))
-                                                        .clipShape(Capsule())
-                                                        .lineLimit(1)
-                                                }
+                                        .lineLimit(1)
+                                    Text(server.lastConnectedAt > 0 ? formatDate(server.lastConnectedAt) : "点击连接")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+
+                                if !server.groupName.isEmpty || !server.tags.isEmpty {
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            if !server.groupName.isEmpty {
+                                                Text(server.groupName)
+                                                    .font(.system(size: 10.5, weight: .semibold))
+                                                    .foregroundColor(.primary)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.secondary.opacity(0.16))
+                                                    .clipShape(Capsule())
+                                                    .lineLimit(1)
+                                            }
+                                            ForEach(server.tags, id: \.self) { t in
+                                                Text("#\(t)")
+                                                    .font(.system(size: 10.5, weight: .medium))
+                                                    .foregroundColor(.accentColor)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.accentColor.opacity(0.14))
+                                                    .clipShape(Capsule())
+                                                    .lineLimit(1)
                                             }
                                         }
                                     }
                                 }
-                                Spacer(minLength: 4)
-                                Button { openServerEditor(server) } label: {
-                                    Image(systemName: "pencil").font(.system(size: 15)).padding(4)
-                                }
-                                .buttonStyle(.plain)
-                                Button(role: .destructive) {
-                                    deletingServerTarget = server
-                                } label: {
-                                    Image(systemName: "trash").font(.system(size: 15)).foregroundColor(.red).padding(4)
-                                }
-                                .buttonStyle(.plain)
                             }
-                            .padding(14)
-                            .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 20)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 16)
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
         }
     }
 

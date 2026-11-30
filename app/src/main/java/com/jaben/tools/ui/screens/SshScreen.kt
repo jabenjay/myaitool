@@ -182,6 +182,9 @@ fun SshScreen(
     var sshTags by remember { mutableStateOf(repo.loadTags()) }
     var selectedGroupFilter by remember { mutableStateOf<String?>(null) }
     var selectedTagFilter by remember { mutableStateOf<String?>(null) }
+    var serverSearchQuery by remember { mutableStateOf("") }
+    var groupFilterExpanded by remember { mutableStateOf(false) }
+    var tagFilterExpanded by remember { mutableStateOf(false) }
 
     var draftGroupName by remember { mutableStateOf("") }
     var draftTags by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -721,192 +724,379 @@ fun SshScreen(
                             }
                         }
                     } else {
-                        val filteredServers = remember(servers, selectedGroupFilter, selectedTagFilter) {
+                        val filteredServers = remember(servers, serverSearchQuery, selectedGroupFilter, selectedTagFilter) {
+                            val q = serverSearchQuery.trim().lowercase()
                             servers.filter { s ->
+                                val nameOk = if (q.isEmpty()) true else {
+                                    val nameLow = s.name.lowercase()
+                                    val hostLow = s.host.lowercase()
+                                    val addrLow = "${s.username}@${s.host}".lowercase()
+                                    if (nameLow.contains(q) || hostLow.contains(q) || addrLow.contains(q)) {
+                                        true
+                                    } else if (q.length >= 3 && nameLow.length >= q.length) {
+                                        // 容错模糊匹配：支持编辑距离 <= 1（例如输入 iws 匹配 awsjp）
+                                        (0..(nameLow.length - q.length)).any { start ->
+                                            var diff = 0
+                                            for (k in q.indices) {
+                                                if (nameLow[start + k] != q[k]) {
+                                                    diff++
+                                                    if (diff > 1) break
+                                                }
+                                            }
+                                            diff <= 1
+                                        }
+                                    } else false
+                                }
                                 val groupOk = when (selectedGroupFilter) {
                                     null -> true
                                     "__UNGROUPED__" -> s.groupName.isBlank()
                                     else -> s.groupName == selectedGroupFilter
                                 }
                                 val tagOk = selectedTagFilter == null || selectedTagFilter in s.tags
-                                groupOk && tagOk
+                                nameOk && groupOk && tagOk
                             }
                         }
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (sshGroups.isNotEmpty() || sshTags.isNotEmpty()) {
-                                Column(
+                            // 顶部 3 个筛选项：名称关键词 + 分组下拉 + 标签下拉
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // 1. 名称关键词筛选
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = visuals.cardContainerColor,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        .weight(1.25f)
+                                        .height(36.dp)
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                            RoundedCornerShape(10.dp)
+                                        )
                                 ) {
-                                    if (sshGroups.isNotEmpty()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            FilterChip(
-                                                selected = selectedGroupFilter == null,
-                                                onClick = { selectedGroupFilter = null },
-                                                label = { Text("全部分组", maxLines = 1) }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Search,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                            if (serverSearchQuery.isEmpty()) {
+                                                Text(
+                                                    "名称筛选",
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = serverSearchQuery,
+                                                onValueChange = { serverSearchQuery = it },
+                                                singleLine = true,
+                                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                                    fontSize = 12.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                ),
+                                                modifier = Modifier.fillMaxWidth()
                                             )
-                                            sshGroups.forEach { g ->
-                                                FilterChip(
-                                                    selected = selectedGroupFilter == g,
-                                                    onClick = { selectedGroupFilter = if (selectedGroupFilter == g) null else g },
-                                                    label = { Text(g, maxLines = 1) }
-                                                )
-                                            }
-                                            if (servers.any { it.groupName.isBlank() }) {
-                                                FilterChip(
-                                                    selected = selectedGroupFilter == "__UNGROUPED__",
-                                                    onClick = {
-                                                        selectedGroupFilter = if (selectedGroupFilter == "__UNGROUPED__") null else "__UNGROUPED__"
-                                                    },
-                                                    label = { Text("未分组", maxLines = 1) }
-                                                )
-                                            }
                                         }
-                                    }
-                                    if (sshTags.isNotEmpty()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            sshTags.forEach { t ->
-                                                FilterChip(
-                                                    selected = selectedTagFilter == t,
-                                                    onClick = { selectedTagFilter = if (selectedTagFilter == t) null else t },
-                                                    label = { Text("#$t", maxLines = 1) }
-                                                )
-                                            }
+                                        if (serverSearchQuery.isNotEmpty()) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "清除",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .clickable { serverSearchQuery = "" }
+                                            )
                                         }
                                     }
                                 }
-                            }
-                        LazyColumn(
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(filteredServers, key = { it.id }) { server ->
-                                Card(
-                                    onClick = { connectToServer(server) },
-                                    shape = RoundedCornerShape(22.dp),
-                                    colors = CardDefaults.cardColors(containerColor = visuals.cardContainerColor),
-                                    modifier = Modifier.fillMaxWidth().liquidGlassSurface(22.dp)
-                                ) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Surface(
-                                                shape = RoundedCornerShape(13.dp),
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                                modifier = Modifier.size(40.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.Terminal,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    modifier = Modifier.padding(9.dp)
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
-                                                Text(
-                                                    text = server.name.ifBlank { server.host },
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${server.username}@${server.host}:${server.port}",
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { openServerEditor(server) },
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.Edit, contentDescription = "编辑", modifier = Modifier.size(18.dp))
-                                            }
-                                            IconButton(
-                                                onClick = { deletingServerTarget = server },
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.DeleteOutline,
-                                                    contentDescription = "删除",
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                        if (server.groupName.isNotBlank() || server.tags.isNotEmpty()) {
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                if (server.groupName.isNotBlank()) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = MaterialTheme.colorScheme.secondaryContainer
-                                                    ) {
-                                                        Text(
-                                                            text = server.groupName,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                            maxLines = 1,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                        )
-                                                    }
-                                                }
-                                                server.tags.forEach { t ->
-                                                    Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                                    ) {
-                                                        Text(
-                                                            text = "#$t",
-                                                            fontSize = 11.sp,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                            maxLines = 1,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                // 2. 分组下拉筛选
+                                Box(modifier = Modifier.weight(1f)) {
+                                    val groupLabel = when (selectedGroupFilter) {
+                                        null -> "分组"
+                                        "__UNGROUPED__" -> "未分组"
+                                        else -> selectedGroupFilter!!
+                                    }
+                                    Surface(
+                                        onClick = { groupFilterExpanded = true },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selectedGroupFilter != null) MaterialTheme.colorScheme.primaryContainer else visuals.cardContainerColor,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(36.dp)
+                                            .border(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                    ) {
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = server.authType.label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary
+                                                text = groupLabel,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selectedGroupFilter != null) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selectedGroupFilter != null) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
                                             )
+                                            Icon(
+                                                Icons.Rounded.ArrowDropDown,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = groupFilterExpanded,
+                                        onDismissRequest = { groupFilterExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("全部分组", maxLines = 1) },
+                                            onClick = {
+                                                selectedGroupFilter = null
+                                                groupFilterExpanded = false
+                                            }
+                                        )
+                                        sshGroups.forEach { g ->
+                                            DropdownMenuItem(
+                                                text = { Text(g, maxLines = 1) },
+                                                onClick = {
+                                                    selectedGroupFilter = g
+                                                    groupFilterExpanded = false
+                                                }
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("未分组", maxLines = 1) },
+                                            onClick = {
+                                                selectedGroupFilter = "__UNGROUPED__"
+                                                groupFilterExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+
+                                // 3. 标签下拉筛选
+                                Box(modifier = Modifier.weight(1f)) {
+                                    val tagLabel = selectedTagFilter?.let { "#$it" } ?: "标签"
+                                    Surface(
+                                        onClick = { tagFilterExpanded = true },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selectedTagFilter != null) MaterialTheme.colorScheme.primaryContainer else visuals.cardContainerColor,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(36.dp)
+                                            .border(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             Text(
-                                                text = if (server.lastConnectedAtMs > 0) "最近: ${formatTime(server.lastConnectedAtMs)}" else "点击连接",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                text = tagLabel,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selectedTagFilter != null) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selectedTagFilter != null) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Icon(
+                                                Icons.Rounded.ArrowDropDown,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = tagFilterExpanded,
+                                        onDismissRequest = { tagFilterExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("全部标签", maxLines = 1) },
+                                            onClick = {
+                                                selectedTagFilter = null
+                                                tagFilterExpanded = false
+                                            }
+                                        )
+                                        sshTags.forEach { t ->
+                                            DropdownMenuItem(
+                                                text = { Text("#$t", maxLines = 1) },
+                                                onClick = {
+                                                    selectedTagFilter = t
+                                                    tagFilterExpanded = false
+                                                }
                                             )
                                         }
                                     }
                                 }
                             }
-                        }
+
+                            LazyColumn(
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(filteredServers, key = { it.id }) { server ->
+                                    Card(
+                                        onClick = { connectToServer(server) },
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = CardDefaults.cardColors(containerColor = visuals.cardContainerColor),
+                                        modifier = Modifier.fillMaxWidth().liquidGlassSurface(16.dp)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            // 第1行：图标 + 主机名 + 编辑/删除按钮
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(9.dp),
+                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                    modifier = Modifier.size(30.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Terminal,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.padding(6.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = server.name.ifBlank { server.host },
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f).padding(end = 4.dp)
+                                                )
+                                                IconButton(
+                                                    onClick = { openServerEditor(server) },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Edit, contentDescription = "编辑", modifier = Modifier.size(16.dp))
+                                                }
+                                                IconButton(
+                                                    onClick = { deletingServerTarget = server },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.DeleteOutline,
+                                                        contentDescription = "删除",
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            // 第2行（单行不换行）：连接地址 · 认证方式 · 最近连接
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${server.username}@${server.host}:${server.port}",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = server.authType.label,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                                Text(
+                                                    text = if (server.lastConnectedAtMs > 0) "最近: ${formatTime(server.lastConnectedAtMs)}" else "点击连接",
+                                                    fontSize = 10.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                            // 第3行（单行横向滚动，不换行）：分组 + 标签
+                                            if (server.groupName.isNotBlank() || server.tags.isNotEmpty()) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (server.groupName.isNotBlank()) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = MaterialTheme.colorScheme.secondaryContainer
+                                                        ) {
+                                                            Text(
+                                                                text = server.groupName,
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    server.tags.forEach { t ->
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                                        ) {
+                                                            Text(
+                                                                text = "#$t",
+                                                                fontSize = 10.5.sp,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
