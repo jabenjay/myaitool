@@ -23,7 +23,11 @@ import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import androidx.compose.material.icons.rounded.AutoAwesome
 import com.jaben.tools.data.AdBlockManager
-import com.jaben.tools.data.BrowserCleanModeHelper
+import androidx.compose.material.icons.rounded.MenuBook
+import com.jaben.tools.data.NovelChapterData
+import com.jaben.tools.data.NovelReaderManager
+import com.jaben.tools.ui.components.NovelBookshelfOverlay
+import com.jaben.tools.ui.components.NovelReaderOverlay
 import com.jaben.tools.data.GitHubMirrorHelper
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.Checkbox
@@ -364,8 +368,9 @@ fun BrowserScreen(
     var customDomains by remember { mutableStateOf(adBlockManager.getCustomDomains()) }
     var compiledAdRules by remember { mutableStateOf(adBlockManager.compileActiveRules()) }
     val currentAdBlockEnabled by rememberUpdatedState(adBlockEnabled)
-    var cleanModeEnabled by remember { mutableStateOf(BrowserCleanModeHelper.isEnabled(context)) }
-    val currentCleanModeEnabled by rememberUpdatedState(cleanModeEnabled)
+    var activeNovelChapter by remember { mutableStateOf<NovelChapterData?>(null) }
+    var activeNovelBookTitle by remember { mutableStateOf("小说阅读") }
+    var showNovelBookshelf by remember { mutableStateOf(false) }
     val currentCompiledAdRules by rememberUpdatedState(compiledAdRules)
 
     var detectedVideoUrl by remember { mutableStateOf<String?>(null) }
@@ -1127,7 +1132,7 @@ fun BrowserScreen(
                                 request: WebResourceRequest?
                             ): android.webkit.WebResourceResponse? {
                                 val reqUrl = request?.url?.toString().orEmpty()
-                                if ((currentAdBlockEnabled || currentCleanModeEnabled) && request != null && !request.isForMainFrame) {
+                                if (currentAdBlockEnabled && request != null && !request.isForMainFrame) {
                                     if (adBlockManager.shouldBlock(reqUrl, currentCompiledAdRules)) {
                                         return AdBlockManager.emptyResponse()
                                     }
@@ -1175,12 +1180,8 @@ fun BrowserScreen(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): Boolean {
-                                val reqUrl = request?.url?.toString().orEmpty()
                                 val scheme = request?.url?.scheme?.lowercase() ?: return true
                                 if (scheme != "http" && scheme != "https") return true
-                                if (currentCleanModeEnabled && adBlockManager.shouldBlock(reqUrl, currentCompiledAdRules)) {
-                                    return true
-                                }
                                 return false
                             }
 
@@ -1201,16 +1202,13 @@ fun BrowserScreen(
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
-                                if (currentAdBlockEnabled || currentCleanModeEnabled) {
+                                if (currentAdBlockEnabled) {
                                     view?.evaluateJavascript(AdBlockManager.COSMETIC_JS, null)
                                 }
                                 val duvhHost = runCatching { Uri.parse(url.orEmpty()).host.orEmpty() }.getOrDefault("")
                                 val duvhBlockedJs = adBlockManager.buildApplyBlockedSelectorsJs(duvhHost)
                                 if (duvhBlockedJs.isNotEmpty()) {
                                     view?.evaluateJavascript(duvhBlockedJs, null)
-                                }
-                                if (currentCleanModeEnabled) {
-                                    view?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_GUARD_JS, null)
                                 }
                                 view?.evaluateJavascript(VIDEO_DETECTOR_JS, null)
                             }
@@ -1241,15 +1239,6 @@ fun BrowserScreen(
                                 val finishedBlockedJs = adBlockManager.buildApplyBlockedSelectorsJs(finishedHost)
                                 if (finishedBlockedJs.isNotEmpty()) {
                                     view?.evaluateJavascript(finishedBlockedJs, null)
-                                }
-                                if (currentCleanModeEnabled) {
-                                    view?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_GUARD_JS, null)
-                                    view?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_JS, null)
-                                    view?.postDelayed({
-                                        if (currentCleanModeEnabled) {
-                                            view.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_JS, null)
-                                        }
-                                    }, 1100)
                                 }
                             }
 
@@ -1317,7 +1306,6 @@ fun BrowserScreen(
                                 isUserGesture: Boolean,
                                 resultMsg: Message?
                             ): Boolean {
-                                if (currentCleanModeEnabled) return false
                                 return super.onCreateWindow(view, isDialog, isUserGesture, resultMsg)
                             }
 
@@ -1327,10 +1315,6 @@ fun BrowserScreen(
                                 message: String?,
                                 result: JsResult?
                             ): Boolean {
-                                if (currentCleanModeEnabled) {
-                                    result?.cancel()
-                                    return true
-                                }
                                 return super.onJsAlert(view, url, message, result)
                             }
 
@@ -1340,10 +1324,6 @@ fun BrowserScreen(
                                 message: String?,
                                 result: JsResult?
                             ): Boolean {
-                                if (currentCleanModeEnabled) {
-                                    result?.cancel()
-                                    return true
-                                }
                                 return super.onJsConfirm(view, url, message, result)
                             }
 
@@ -1354,10 +1334,6 @@ fun BrowserScreen(
                                 defaultValue: String?,
                                 result: JsPromptResult?
                             ): Boolean {
-                                if (currentCleanModeEnabled) {
-                                    result?.cancel()
-                                    return true
-                                }
                                 return super.onJsPrompt(view, url, message, defaultValue, result)
                             }
                         }
@@ -2551,60 +2527,56 @@ fun BrowserScreen(
                         )
                     }
 
-                    // 4. 清爽模式
+                    // 4. 阅读模式（点击进入阅读，长按进入书架）
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                val next = !cleanModeEnabled
-                                cleanModeEnabled = next
-                                BrowserCleanModeHelper.setEnabled(context, next)
-                                showMenuSheet = false
-                                Toast.makeText(
-                                    context,
-                                    if (next) "已开启清爽模式" else "已关闭清爽模式",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                                runCatching {
-                                    if (next) {
-                                        webViewRef?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_GUARD_JS, null)
-                                        webViewRef?.evaluateJavascript(BrowserCleanModeHelper.CLEAN_MODE_JS, null)
-                                    } else {
-                                        webViewRef?.reload()
+                            .combinedClickable(
+                                onClick = {
+                                    showMenuSheet = false
+                                    val wv = webViewRef
+                                    if (wv == null || isBlankPage) {
+                                        Toast.makeText(context, "请先打开小说章节网页", Toast.LENGTH_SHORT).show()
+                                        return@combinedClickable
                                     }
+                                    wv.evaluateJavascript(NovelReaderManager.EXTRACT_NOVEL_JS) { raw ->
+                                        val chapter = NovelReaderManager.parseExtractedJson(raw)
+                                        if (chapter != null) {
+                                            activeNovelBookTitle = NovelReaderManager.parseBookTitleFromJson(raw)
+                                            activeNovelChapter = chapter
+                                        } else {
+                                            Toast.makeText(context, "当前页面未检测到小说正文（长按可打开书架）", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                onLongClick = {
+                                    showMenuSheet = false
+                                    showNovelBookshelf = true
                                 }
-                            }
+                            )
                             .padding(vertical = 10.dp)
                     ) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = if (cleanModeEnabled) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                            },
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier.size(46.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "清爽模式",
-                                    tint = if (cleanModeEnabled) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
+                                    imageVector = Icons.Rounded.MenuBook,
+                                    contentDescription = "阅读模式",
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = if (cleanModeEnabled) "清爽模式·开" else "清爽模式·关",
+                            text = "阅读模式",
                             fontSize = 12.sp,
-                            color = if (cleanModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -3378,6 +3350,26 @@ fun BrowserScreen(
                 TextButton(onClick = { showVideoPickerDialog = false }) {
                     Text("取消", maxLines = 1)
                 }
+            }
+        )
+    }
+
+    activeNovelChapter?.let { ch ->
+        NovelReaderOverlay(
+            initialBookTitle = activeNovelBookTitle,
+            initialChapter = ch,
+            onClose = { activeNovelChapter = null },
+            onOpenBookshelf = { showNovelBookshelf = true }
+        )
+    }
+
+    if (showNovelBookshelf) {
+        NovelBookshelfOverlay(
+            onClose = { showNovelBookshelf = false },
+            onOpenBook = { book, chapter ->
+                showNovelBookshelf = false
+                activeNovelBookTitle = book.bookTitle
+                activeNovelChapter = chapter
             }
         )
     }

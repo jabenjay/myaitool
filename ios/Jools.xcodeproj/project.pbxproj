@@ -15,6 +15,7 @@
 		A7E1C2D3E4F5000100000002 /* UniversalDownloaderEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1C2D3E4F5000100000004 /* Data/UniversalDownloaderEngine.swift */; };
 		998197B811994D599530A981 /* SshRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3179DB5F81BA40FAAF7FAB27 /* Data/SshRepository.swift */; };
 		BA8D610C02344638BE96EC7C /* BrowserDownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A7EEE57C065484BA412309C /* Data/BrowserDownloadManager.swift */; };
+		NRM000010001000100010001 /* NovelReaderManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = NRM000010001000100010002 /* Data/NovelReaderManager.swift */; };
 		5BDA3C96835B430FA748B72D /* BookmarkManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0428A502B9A4EC8A9FDC9C4 /* Data/BookmarkManager.swift */; };
 		AF04E867A1E5F67C10695C85 /* AppLogManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFDA17D4D415BB8E7AB4EDC5 /* Data/AppLogManager.swift */; };
 		9AA95989B6CE3513BF64B4F0 /* AppPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CC0A24906418BD0E1B86BE1 /* Data/AppPreferences.swift */; };
@@ -26,6 +27,7 @@
 		BE4724F6D2B5FA25653C5CB3 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 302BEF44EE9146801251B89B /* Theme/AppTheme.swift */; };
 		F81AFC77497A4CAD85EE0489 /* Base64ToolView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BFD18959CCB40A31C01835D /* Tools/Base64ToolView.swift */; };
 		4404A2FCEF1C8099927E4D61 /* BrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C05F9FC319CF760863E39A7 /* Tools/BrowserView.swift */; };
+		NRV000010001000100010001 /* NovelReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = NRV000010001000100010002 /* Tools/NovelReaderView.swift */; };
 		BFDBEF58C68C6C7BDA004547 /* BuiltInVideoPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AF56A414995D9A7BBCD856A /* Tools/BuiltInVideoPlayerView.swift */; };
 		864F23AD9CE28C38DFFC5563 /* FileCompressorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F634ABAC1A9325B3CF3AD153 /* Tools/FileCompressorView.swift */; };
 		271FE0AEBCAA0C1347EDFE28 /* FormatFactoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4FD7EA65DBFBD7B6A774D20 /* Tools/FormatFactoryView.swift */; };
@@ -57,6 +59,7 @@
 		A7E1C2D3E4F5000100000004 /* Data/UniversalDownloaderEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "UniversalDownloaderEngine.swift"; path = "Data/UniversalDownloaderEngine.swift"; sourceTree = "<group>"; };
 		3179DB5F81BA40FAAF7FAB27 /* Data/SshRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SshRepository.swift"; path = "Data/SshRepository.swift"; sourceTree = "<group>"; };
 		6A7EEE57C065484BA412309C /* Data/BrowserDownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserDownloadManager.swift"; path = "Data/BrowserDownloadManager.swift"; sourceTree = "<group>"; };
+		NRM000010001000100010002 /* Data/NovelReaderManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NovelReaderManager.swift"; path = "Data/NovelReaderManager.swift"; sourceTree = "<group>"; };
 		D0428A502B9A4EC8A9FDC9C4 /* Data/BookmarkManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BookmarkManager.swift; path = Data/BookmarkManager.swift; sourceTree = "<group>"; };
 		CFDA17D4D415BB8E7AB4EDC5 /* Data/AppLogManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppLogManager.swift"; path = "Data/AppLogManager.swift"; sourceTree = "<group>"; };
 		0CC0A24906418BD0E1B86BE1 /* Data/AppPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppPreferences.swift"; path = "Data/AppPreferences.swift"; sourceTree = "<group>"; };
@@ -68,6 +71,7 @@
 		302BEF44EE9146801251B89B /* Theme/AppTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppTheme.swift"; path = "Theme/AppTheme.swift"; sourceTree = "<group>"; };
 		8BFD18959CCB40A31C01835D /* Tools/Base64ToolView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Base64ToolView.swift"; path = "Tools/Base64ToolView.swift"; sourceTree = "<group>"; };
 		9C05F9FC319CF760863E39A7 /* Tools/BrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserView.swift"; path = "Tools/BrowserView.swift"; sourceTree = "<group>"; };
+		NRV000010001000100010002 /* Tools/NovelReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NovelReaderView.swift"; path = "Tools/NovelReaderView.swift"; sourceTree = "<group>"; };
 		3AF56A414995D9A7BBCD856A /* Tools/BuiltInVideoPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BuiltInVideoPlayerView.swift"; path = "Tools/BuiltInVideoPlayerView.swift"; sourceTree = "<group>"; };
 		F634ABAC1A9325B3CF3AD153 /* Tools/FileCompressorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FileCompressorView.swift"; path = "Tools/FileCompressorView.swift"; sourceTree = "<group>"; };
 		E4FD7EA65DBFBD7B6A774D20 /* Tools/FormatFactoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FormatFactoryView.swift"; path = "Tools/FormatFactoryView.swift"; sourceTree = "<group>"; };
@@ -137,6 +141,7 @@
 				BDAC0B5BE3B04239B98ED5D7,
 				3179DB5F81BA40FAAF7FAB27,
 				6A7EEE57C065484BA412309C,
+				NRM000010001000100010002,
 				96FDDE4127EC47CDAD0C3BD7,
 				30303F1F523740BFA94E2D21,
 				2D2E9DD9AA1228232EBB5494,
@@ -146,6 +151,7 @@
 				302BEF44EE9146801251B89B,
 				8BFD18959CCB40A31C01835D,
 				9C05F9FC319CF760863E39A7,
+				NRV000010001000100010002,
 				3AF56A414995D9A7BBCD856A,
 				F634ABAC1A9325B3CF3AD153,
 				E4FD7EA65DBFBD7B6A774D20,
@@ -336,6 +342,7 @@
 				A7E1C2D3E4F5000100000002 /* UniversalDownloaderEngine.swift in Sources */,
 				998197B811994D599530A981 /* SshRepository.swift in Sources */,
 				BA8D610C02344638BE96EC7C /* BrowserDownloadManager.swift in Sources */,
+				NRM000010001000100010001 /* NovelReaderManager.swift in Sources */,
 				C7107DFAF3715C9C525EE475 /* GitHubMirrorHelper.swift in Sources */,
 				B54DEDC95E627C9806F7C892 /* ProxyManager.swift in Sources */,
 				17429032412609BFD5C06F22 /* RemoteNoticeManager.swift in Sources */,
@@ -343,6 +350,7 @@
 				BE4724F6D2B5FA25653C5CB3 /* AppTheme.swift in Sources */,
 				F81AFC77497A4CAD85EE0489 /* Base64ToolView.swift in Sources */,
 				4404A2FCEF1C8099927E4D61 /* BrowserView.swift in Sources */,
+				NRV000010001000100010001 /* NovelReaderView.swift in Sources */,
 				BFDBEF58C68C6C7BDA004547 /* BuiltInVideoPlayerView.swift in Sources */,
 				864F23AD9CE28C38DFFC5563 /* FileCompressorView.swift in Sources */,
 				271FE0AEBCAA0C1347EDFE28 /* FormatFactoryView.swift in Sources */,

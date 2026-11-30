@@ -1,0 +1,643 @@
+import SwiftUI
+import UIKit
+
+struct NovelReaderView: View {
+    let initialBookTitle: String
+    let initialChapter: NovelChapterData
+    let onClose: () -> Void
+    let onOpenBookshelf: () -> Void
+
+    @State private var bookTitle: String
+    @State private var chapter: NovelChapterData
+    @State private var fontSize: CGFloat = NovelReaderManager.shared.getFontSize()
+    @State private var readerTheme: NovelReaderTheme = NovelReaderManager.shared.getTheme()
+    @State private var turnMode: NovelPageTurnMode = NovelReaderManager.shared.getPageTurnMode()
+    @State private var showControls = false
+    @State private var isLoadingChapter = false
+    @State private var isFavorite = false
+
+    @State private var currentPage = 0
+    @State private var dragX: CGFloat = 0
+    @State private var showCacheSheet = false
+    @State private var isCaching = false
+    @State private var cacheProgressText = ""
+    @State private var toastText: String?
+
+    init(
+        initialBookTitle: String,
+        initialChapter: NovelChapterData,
+        onClose: @escaping () -> Void,
+        onOpenBookshelf: @escaping () -> Void
+    ) {
+        self.initialBookTitle = initialBookTitle
+        self.initialChapter = initialChapter
+        self.onClose = onClose
+        self.onOpenBookshelf = onOpenBookshelf
+        _bookTitle = State(initialValue: initialBookTitle)
+        _chapter = State(initialValue: initialChapter)
+    }
+
+    var body: some View {
+        ZStack {
+            readerTheme.bgColor.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                HStack {
+                    Text(chapter.title)
+                        .font(.system(size: 12))
+                        .foregroundColor(readerTheme.subFgColor)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(bookTitle)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(readerTheme.subFgColor.opacity(0.75))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+
+                GeometryReader { geo in
+                    let pages = paginateChapter(
+                        title: chapter.title,
+                        paragraphs: chapter.paragraphs,
+                        fontSize: fontSize,
+                        size: CGSize(width: max(200, geo.size.width - 40), height: max(200, geo.size.height - 16))
+                    )
+                    readerContent(pages: pages, width: geo.size.width)
+                }
+                .padding(.horizontal, 20)
+            }
+
+            if isLoadingChapter {
+                Color.black.opacity(0.25).ignoresSafeArea()
+                HStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在加载章节...")
+                        .font(.system(size: 14))
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .background(.regularMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+
+            if showControls {
+                controlsOverlay
+            }
+        }
+        .onAppear {
+            let id = NovelReaderManager.shared.makeBookId(bookTitle: bookTitle, url: chapter.url)
+            isFavorite = NovelReaderManager.shared.isFavorite(bookId: id)
+            NovelReaderManager.shared.updateReadingProgress(bookTitle: bookTitle, chapter: chapter)
+        }
+        .onChange(of: chapter.url) { _, _ in
+            currentPage = 0
+            let id = NovelReaderManager.shared.makeBookId(bookTitle: bookTitle, url: chapter.url)
+            isFavorite = NovelReaderManager.shared.isFavorite(bookId: id)
+            NovelReaderManager.shared.updateReadingProgress(bookTitle: bookTitle, chapter: chapter)
+        }
+        .sheet(isPresented: $showCacheSheet) {
+            cacheSheet
+        }
+        .alert(toastText ?? "", isPresented: Binding(get: { toastText != nil }, set: { if !$0 { toastText = nil } })) {
+            Button("确定", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder
+    private func readerContent(pages: [String], width: CGFloat) -> some View {
+        switch turnMode {
+        case .vertical:
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    Text(chapter.title)
+                        .font(.system(size: fontSize + 4, weight: .bold))
+                        .foregroundColor(readerTheme.fgColor)
+                        .padding(.bottom, 6)
+                    ForEach(Array(chapter.paragraphs.enumerated()), id: \.offset) { _, para in
+                        Text("　　\(para)")
+                            .font(.system(size: fontSize))
+                            .lineSpacing(fontSize * 0.55)
+                            .foregroundColor(readerTheme.fgColor)
+                    }
+                    HStack {
+                        Button("上一章") { loadChapter(url: chapter.prevUrl) }
+                            .disabled(chapter.prevUrl == nil)
+                        Spacer()
+                        Button("下一章") { loadChapter(url: chapter.nextUrl) }
+                            .disabled(chapter.nextUrl == nil)
+                    }
+                    .padding(.vertical, 20)
+                }
+                .padding(.vertical, 8)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.18)) { showControls.toggle() }
+            }
+
+        case .horizontal:
+            ZStack(alignment: .bottomTrailing) {
+                TabView(selection: $currentPage) {
+                    ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageText in
+                        Text(pageText)
+                            .font(.system(size: fontSize))
+                            .lineSpacing(fontSize * 0.55)
+                            .foregroundColor(readerTheme.fgColor)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .contentShape(Rectangle())
+                            .onTapGesture { location in
+                                if location.x < width * 0.28 {
+                                    if currentPage > 0 { withAnimation { currentPage -= 1 } }
+                                    else { loadChapter(url: chapter.prevUrl) }
+                                } else if location.x > width * 0.72 {
+                                    if currentPage < pages.count - 1 { withAnimation { currentPage += 1 } }
+                                    else { loadChapter(url: chapter.nextUrl) }
+                                } else {
+                                    withAnimation(.easeInOut(duration: 0.18)) { showControls.toggle() }
+                                }
+                            }
+                            .tag(idx)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+
+                Text("\(min(currentPage + 1, max(1, pages.count))) / \(max(1, pages.count))")
+                    .font(.system(size: 11))
+                    .foregroundColor(readerTheme.subFgColor)
+                    .padding(.bottom, 4)
+            }
+
+        case .simulation:
+            let safeIdx = min(max(0, currentPage), max(0, pages.count - 1))
+            let progress = min(1, abs(dragX) / max(1, width))
+            let underlying = dragX < 0 && safeIdx < pages.count - 1
+                ? pages[safeIdx + 1]
+                : (dragX > 0 && safeIdx > 0 ? pages[safeIdx - 1] : pages[safeIdx])
+
+            ZStack(alignment: .bottomTrailing) {
+                readerTheme.bgColor
+                Text(underlying)
+                    .font(.system(size: fontSize))
+                    .lineSpacing(fontSize * 0.55)
+                    .foregroundColor(readerTheme.fgColor)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                ZStack(alignment: .trailing) {
+                    readerTheme.bgColor
+                    Text(pages[safeIdx])
+                        .font(.system(size: fontSize))
+                        .lineSpacing(fontSize * 0.55)
+                        .foregroundColor(readerTheme.fgColor)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                    if progress > 0.02 {
+                        LinearGradient(
+                            colors: [.clear, .black.opacity(0.22 * progress)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 18)
+                    }
+                }
+                .offset(x: dragX)
+                .rotation3DEffect(
+                    .degrees(dragX < 0 ? -Double(progress) * 10.0 : Double(progress) * 6.0),
+                    axis: (x: 0, y: 1, z: 0)
+                )
+                .shadow(color: .black.opacity(0.2 * progress), radius: 8, x: -4)
+                .contentShape(Rectangle())
+                .onTapGesture { location in
+                    if location.x < width * 0.28 {
+                        goPrevSimulated(total: pages.count)
+                    } else if location.x > width * 0.72 {
+                        goNextSimulated(total: pages.count, width: width)
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.18)) { showControls.toggle() }
+                    }
+                }
+                .gesture(
+                    DragGesture()
+                        .onChanged { value in
+                            dragX = min(width * 0.35, max(-width, value.translation.width))
+                        }
+                        .onEnded { value in
+                            if value.translation.width < -width * 0.2 {
+                                goNextSimulated(total: pages.count, width: width)
+                            } else if value.translation.width > width * 0.2 {
+                                withAnimation(.easeOut(duration: 0.16)) { dragX = 0 }
+                                goPrevSimulated(total: pages.count)
+                            } else {
+                                withAnimation(.easeOut(duration: 0.18)) { dragX = 0 }
+                            }
+                        }
+                )
+
+                Text("\(safeIdx + 1) / \(max(1, pages.count)) · 模拟翻页")
+                    .font(.system(size: 11))
+                    .foregroundColor(readerTheme.subFgColor)
+                    .padding(.bottom, 4)
+            }
+        }
+    }
+
+    private func goNextSimulated(total: Int, width: CGFloat) {
+        if currentPage < total - 1 {
+            withAnimation(.easeOut(duration: 0.22)) { dragX = -width }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                currentPage += 1
+                dragX = 0
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.15)) { dragX = 0 }
+            loadChapter(url: chapter.nextUrl)
+        }
+    }
+
+    private func goPrevSimulated(total: Int) {
+        if currentPage > 0 {
+            withAnimation(.easeOut(duration: 0.2)) {
+                currentPage -= 1
+                dragX = 0
+            }
+        } else {
+            loadChapter(url: chapter.prevUrl)
+        }
+    }
+
+    private func loadChapter(url: String?) {
+        guard let target = url, !target.isEmpty, !isLoadingChapter else { return }
+        if let cached = NovelReaderManager.shared.getCachedChapter(url: target) {
+            chapter = cached
+            return
+        }
+        isLoadingChapter = true
+        Task {
+            let fetched = await NovelReaderManager.shared.fetchChapter(urlStr: target)
+            isLoadingChapter = false
+            if let ch = fetched {
+                chapter = ch
+            } else {
+                toastText = "加载章节失败，请检查网络或返回原网页"
+            }
+        }
+    }
+
+    private var controlsOverlay: some View {
+        VStack {
+            HStack(spacing: 12) {
+                Button(action: onClose) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(bookTitle)
+                        .font(.system(size: 15, weight: .bold))
+                        .lineLimit(1)
+                    Text(chapter.title)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button {
+                    isFavorite = NovelReaderManager.shared.toggleFavorite(bookTitle: bookTitle, chapter: chapter)
+                    toastText = isFavorite ? "已收藏到书架" : "已取消收藏"
+                } label: {
+                    Image(systemName: isFavorite ? "bookmark.fill" : "bookmark")
+                        .font(.system(size: 18))
+                        .foregroundColor(isFavorite ? .accentColor : .primary)
+                }
+                Button { showCacheSheet = true } label: {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 18))
+                }
+                Button {
+                    showControls = false
+                    onOpenBookshelf()
+                } label: {
+                    Image(systemName: "books.vertical")
+                        .font(.system(size: 18))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(.ultraThinMaterial)
+
+            Spacer()
+
+            VStack(spacing: 12) {
+                HStack {
+                    Button("上一章") { loadChapter(url: chapter.prevUrl) }
+                        .disabled(chapter.prevUrl == nil)
+                    Spacer()
+                    HStack(spacing: 12) {
+                        Button("A-") {
+                            fontSize = max(14, fontSize - 1.5)
+                            NovelReaderManager.shared.setFontSize(fontSize)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.primary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        Text("\(Int(fontSize))")
+                            .font(.system(size: 13, weight: .semibold))
+                        Button("A+") {
+                            fontSize = min(30, fontSize + 1.5)
+                            NovelReaderManager.shared.setFontSize(fontSize)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.primary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    Spacer()
+                    Button("下一章") { loadChapter(url: chapter.nextUrl) }
+                        .disabled(chapter.nextUrl == nil)
+                }
+
+                HStack(spacing: 8) {
+                    ForEach(NovelPageTurnMode.allCases, id: \.rawValue) { mode in
+                        Button {
+                            turnMode = mode
+                            NovelReaderManager.shared.setPageTurnMode(mode)
+                        } label: {
+                            Text(mode.label)
+                                .font(.system(size: 12.5, weight: turnMode == mode ? .bold : .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(turnMode == mode ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                                .foregroundColor(turnMode == mode ? .accentColor : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    ForEach(NovelReaderTheme.allCases, id: \.rawValue) { t in
+                        Button {
+                            readerTheme = t
+                            NovelReaderManager.shared.setTheme(t)
+                        } label: {
+                            Text(t.label)
+                                .font(.system(size: 11.5, weight: readerTheme == t ? .bold : .regular))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(t.bgColor)
+                                .foregroundColor(t.fgColor)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(readerTheme == t ? Color.accentColor : Color.gray.opacity(0.35), lineWidth: readerTheme == t ? 2 : 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+            }
+            .padding(16)
+            .background(.ultraThinMaterial)
+        }
+    }
+
+    private var cacheSheet: some View {
+        NavigationView {
+            VStack(spacing: 16) {
+                Text(isCaching ? cacheProgressText : "从当前章节起向后自动抓取并离线缓存：")
+                    .font(.system(size: 14))
+                    .foregroundColor(.secondary)
+                    .padding(.top, 12)
+
+                if isCaching {
+                    ProgressView()
+                } else {
+                    HStack(spacing: 12) {
+                        ForEach([10, 30, 50], id: \.self) { count in
+                            Button {
+                                isCaching = true
+                                cacheProgressText = "准备缓存..."
+                                Task {
+                                    let saved = await NovelReaderManager.shared.cacheChapters(
+                                        bookTitle: bookTitle,
+                                        startChapter: chapter,
+                                        maxCount: count
+                                    ) { cur, total in
+                                        Task { @MainActor in
+                                            cacheProgressText = "正在缓存第 \(cur) / \(total) 章..."
+                                        }
+                                    }
+                                    isCaching = false
+                                    showCacheSheet = false
+                                    toastText = "已新增缓存 \(saved) 章（可在书架查看）"
+                                }
+                            } label: {
+                                Text("后 \(count) 章")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color.accentColor.opacity(0.15))
+                                    .foregroundColor(.accentColor)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                Spacer()
+            }
+            .navigationTitle("缓存小说章节")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if !isCaching {
+                        Button("关闭") { showCacheSheet = false }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.height(220)])
+    }
+
+    private func paginateChapter(title: String, paragraphs: [String], fontSize: CGFloat, size: CGSize) -> [String] {
+        let safeHeight = max(120, size.height - 24)
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = fontSize * 0.55
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: fontSize),
+            .paragraphStyle: style
+        ]
+        func measure(_ s: String) -> CGFloat {
+            let rect = (s as NSString).boundingRect(
+                with: CGSize(width: size.width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: attrs,
+                context: nil
+            )
+            return rect.height
+        }
+
+        var items = [title]
+        items.append(contentsOf: paragraphs.map { "　　\($0)" })
+        var pages: [String] = []
+        var current = ""
+
+        for item in items {
+            let cand = current.isEmpty ? item : "\(current)\n\n\(item)"
+            if measure(cand) <= safeHeight {
+                current = cand
+            } else {
+                if !current.isEmpty {
+                    pages.append(current)
+                    current = ""
+                }
+                if measure(item) <= safeHeight {
+                    current = item
+                } else {
+                    let chars = Array(item)
+                    var start = 0
+                    while start < chars.count {
+                        var lo = 1
+                        var hi = chars.count - start
+                        var best = 1
+                        while lo <= hi {
+                            let mid = (lo + hi) / 2
+                            let sub = String(chars[start..<(start + mid)])
+                            if measure(sub) <= safeHeight {
+                                best = mid
+                                lo = mid + 1
+                            } else {
+                                hi = mid - 1
+                            }
+                        }
+                        pages.append(String(chars[start..<(start + best)]))
+                        start += best
+                    }
+                }
+            }
+        }
+        if !current.isEmpty { pages.append(current) }
+        return pages.isEmpty ? [title] : pages
+    }
+}
+
+struct NovelBookshelfView: View {
+    let onClose: () -> Void
+    let onOpenBook: (NovelBookEntry, NovelChapterData) -> Void
+
+    @State private var books: [NovelBookEntry] = []
+    @State private var filterTab = 0
+    @State private var isOpening = false
+    @State private var alertMsg: String?
+
+    private var filtered: [NovelBookEntry] {
+        switch filterTab {
+        case 1: return books.filter { $0.isFavorite }
+        case 2: return books.filter { !$0.cachedChapters.isEmpty }
+        default: return books
+        }
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                Picker("筛选", selection: $filterTab) {
+                    Text("全部 (\(books.count))").tag(0)
+                    Text("已收藏 (\(books.filter { $0.isFavorite }.count))").tag(1)
+                    Text("已缓存 (\(books.filter { !$0.cachedChapters.isEmpty }.count))").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                if filtered.isEmpty {
+                    Spacer()
+                    VStack(spacing: 10) {
+                        Image(systemName: "books.vertical")
+                            .font(.system(size: 40))
+                            .foregroundColor(.secondary.opacity(0.5))
+                        Text("书架暂无小说，在阅读模式点击收藏或缓存即可加入")
+                            .font(.system(size: 13.5))
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+                    Spacer()
+                } else {
+                    List {
+                        ForEach(filtered) { book in
+                            Button {
+                                guard !isOpening else { return }
+                                if let cached = book.cachedChapters.first(where: { $0.url == book.currentChapterUrl }) ?? book.cachedChapters.first {
+                                    onOpenBook(book, cached)
+                                } else {
+                                    isOpening = true
+                                    Task {
+                                        let fetched = await NovelReaderManager.shared.fetchChapter(urlStr: book.currentChapterUrl)
+                                        isOpening = false
+                                        if let ch = fetched {
+                                            onOpenBook(book, ch)
+                                        } else {
+                                            alertMsg = "章节加载失败，请检查网络"
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "book.closed.fill")
+                                        .font(.system(size: 22))
+                                        .foregroundColor(.accentColor)
+                                        .frame(width: 38, height: 38)
+                                        .background(Color.accentColor.opacity(0.12))
+                                        .clipShape(Circle())
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(book.bookTitle)
+                                            .font(.system(size: 15, weight: .bold))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        Text("读至：\(book.currentChapterTitle)")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                        HStack(spacing: 8) {
+                                            if book.isFavorite {
+                                                Text("已收藏").font(.system(size: 11)).foregroundColor(.accentColor)
+                                            }
+                                            if !book.cachedChapters.isEmpty {
+                                                Text("已缓存 \(book.cachedChapters.count) 章").font(.system(size: 11)).foregroundColor(.green)
+                                            }
+                                            if !book.sourceHost.isEmpty {
+                                                Text(book.sourceHost).font(.system(size: 11)).foregroundColor(.secondary)
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    NovelReaderManager.shared.deleteBook(bookId: book.id)
+                                    books = NovelReaderManager.shared.getBookshelf()
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                }
+            }
+            .navigationTitle("小说书架")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭", action: onClose)
+                }
+            }
+            .onAppear {
+                books = NovelReaderManager.shared.getBookshelf()
+            }
+            .alert(alertMsg ?? "", isPresented: Binding(get: { alertMsg != nil }, set: { if !$0 { alertMsg = nil } })) {
+                Button("确定", role: .cancel) {}
+            }
+        }
+    }
+}

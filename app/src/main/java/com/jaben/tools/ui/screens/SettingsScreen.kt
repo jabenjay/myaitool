@@ -1,8 +1,6 @@
 package com.jaben.tools.ui.screens
 
-import android.widget.Toast
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
@@ -27,12 +25,9 @@ import com.jaben.tools.data.NotificationPreferences
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
@@ -43,7 +38,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.jaben.tools.data.AppUpdateChecker
-import com.jaben.tools.data.RootCheckResult
 import com.jaben.tools.data.RootHelper
 import com.jaben.tools.data.UpdateChannel
 import com.jaben.tools.data.UpdateCheckResult
@@ -52,7 +46,6 @@ import java.net.Proxy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -85,6 +78,7 @@ fun SettingsScreen(
     onOpenProxySettings: () -> Unit,
     onOpenStorageSettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onOpenRootInstallSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenUpdateUrl: (String) -> Unit,
     activeJavaProxy: () -> Proxy? = { null },
@@ -100,10 +94,8 @@ fun SettingsScreen(
     var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
     var selectedChannel by remember { mutableStateOf(AppUpdateChecker.getSelectedChannel(context)) }
     var channelMenuExpanded by remember { mutableStateOf(false) }
-    var rootStatus by remember { mutableStateOf<RootCheckResult?>(null) }
-    var isCheckingRoot by remember { mutableStateOf(false) }
-    var silentInstallEnabled by remember { mutableStateOf(RootHelper.isSilentInstallEnabled(context)) }
-    var autoDeleteApkEnabled by remember { mutableStateOf(RootHelper.isAutoDeleteApkEnabled(context)) }
+    val silentInstallEnabled = RootHelper.isSilentInstallEnabled(context)
+    val autoDeleteApkEnabled = RootHelper.isAutoDeleteApkEnabled(context)
 
     Column(
         modifier = modifier
@@ -248,151 +240,14 @@ fun SettingsScreen(
             }
 
             item {
-                val visuals = LocalAppThemeVisuals.current
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = visuals.cardContainerColor,
-                    contentColor = visuals.cardContentColor,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.large)
-                        .liquidGlassSurface(26.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (!isCheckingRoot) {
-                                        isCheckingRoot = true
-                                        scope.launch {
-                                            val res = RootHelper.checkRootAccess()
-                                            rootStatus = res
-                                            isCheckingRoot = false
-                                            Toast.makeText(context, res.detail, Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AdminPanelSettings,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Root 权限检测", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                                Text(
-                                    text = when {
-                                        isCheckingRoot -> "正在检测..."
-                                        rootStatus != null -> rootStatus!!.detail
-                                        else -> "点击检测 Root 状态"
-                                    },
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (rootStatus?.isRooted == true) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                }
-                            ) {
-                                Text(
-                                    text = when {
-                                        isCheckingRoot -> "检测中"
-                                        rootStatus?.isRooted == true -> "已 Root"
-                                        rootStatus != null -> "未 Root"
-                                        else -> "检测"
-                                    },
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (rootStatus?.isRooted == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        )
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val next = !silentInstallEnabled
-                                    silentInstallEnabled = next
-                                    RootHelper.setSilentInstallEnabled(context, next)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.InstallMobile,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("静默安装更新", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                                Text("需 Root 权限，下载后静默安装", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                            }
-                            Switch(
-                                checked = silentInstallEnabled,
-                                onCheckedChange = {
-                                    silentInstallEnabled = it
-                                    RootHelper.setSilentInstallEnabled(context, it)
-                                }
-                            )
-                        }
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        )
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val next = !autoDeleteApkEnabled
-                                    autoDeleteApkEnabled = next
-                                    RootHelper.setAutoDeleteApkEnabled(context, next)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteSweep,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("安装后自动删除安装包", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                                Text("安装完成后自动清理安装包", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                            }
-                            Switch(
-                                checked = autoDeleteApkEnabled,
-                                onCheckedChange = {
-                                    autoDeleteApkEnabled = it
-                                    RootHelper.setAutoDeleteApkEnabled(context, it)
-                                }
-                            )
-                        }
-                    }
-                }
+                val silentText = if (silentInstallEnabled) "静默安装已开启" else "静默安装已关闭"
+                val delText = if (autoDeleteApkEnabled) "自动删包已开启" else "自动删包已关闭"
+                SettingsEntryCard(
+                    icon = Icons.Rounded.AdminPanelSettings,
+                    title = "Root 与安装",
+                    subtitle = "$silentText · $delText",
+                    onClick = onOpenRootInstallSettings
+                )
             }
 
             item {

@@ -1,0 +1,990 @@
+package com.jaben.tools.ui.components
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.jaben.tools.data.NovelBookEntry
+import com.jaben.tools.data.NovelChapterData
+import com.jaben.tools.data.NovelPageTurnMode
+import com.jaben.tools.data.NovelReaderManager
+import com.jaben.tools.data.NovelReaderTheme
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Composable
+fun NovelReaderOverlay(
+    initialBookTitle: String,
+    initialChapter: NovelChapterData,
+    onClose: () -> Unit,
+    onOpenBookshelf: () -> Unit
+) {
+    BackHandler { onClose() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var bookTitle by remember(initialBookTitle) { mutableStateOf(initialBookTitle) }
+    var chapter by remember(initialChapter.url) { mutableStateOf(initialChapter) }
+    var fontSizeSp by remember { mutableFloatStateOf(NovelReaderManager.getFontSizeSp(context)) }
+    var readerTheme by remember { mutableStateOf(NovelReaderManager.getTheme(context)) }
+    var turnMode by remember { mutableStateOf(NovelReaderManager.getPageTurnMode(context)) }
+    var showControls by remember { mutableStateOf(false) }
+    var isLoadingChapter by remember { mutableStateOf(false) }
+    var isFavorite by remember(bookTitle, chapter.url) {
+        mutableStateOf(
+            NovelReaderManager.isFavorite(
+                context,
+                NovelReaderManager.makeBookId(bookTitle, chapter.url)
+            )
+        )
+    }
+
+    var showCacheDialog by remember { mutableStateOf(false) }
+    var isCaching by remember { mutableStateOf(false) }
+    var cacheProgressText by remember { mutableStateOf("") }
+
+    LaunchedEffect(chapter.url) {
+        NovelReaderManager.updateReadingProgress(context, bookTitle, chapter)
+    }
+
+    fun loadChapterByUrl(targetUrl: String?) {
+        if (targetUrl.isNullOrBlank() || isLoadingChapter) return
+        val cached = NovelReaderManager.getCachedChapter(context, targetUrl)
+        if (cached != null) {
+            chapter = cached
+            return
+        }
+        isLoadingChapter = true
+        scope.launch {
+            val fetched = NovelReaderManager.fetchChapter(targetUrl)
+            isLoadingChapter = false
+            if (fetched != null) {
+                chapter = fetched
+            } else {
+                Toast.makeText(context, "加载章节失败，请检查网络或返回原网页", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val bgColor = Color(readerTheme.bgColor)
+    val fgColor = Color(readerTheme.textColor)
+    val subColor = Color(readerTheme.secondaryTextColor)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor)
+            .zIndex(50f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // 顶部极简章节信息栏
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = chapter.title,
+                    fontSize = 12.sp,
+                    color = subColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = bookTitle,
+                    fontSize = 11.5.sp,
+                    color = subColor.copy(alpha = 0.75f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // 正文阅读区域
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 20.dp)
+            ) {
+                val density = LocalDensity.current
+                val maxWidthPx = with(density) { maxWidth.toPx().toInt() }.coerceAtLeast(200)
+                val maxHeightPx = with(density) { maxHeight.toPx().toInt() }.coerceAtLeast(200)
+                val textMeasurer = rememberTextMeasurer()
+
+                val bodyStyle = TextStyle(
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = (fontSizeSp * 1.65f).sp,
+                    color = fgColor
+                )
+
+                val pages = remember(chapter.url, chapter.paragraphs, fontSizeSp, maxWidthPx, maxHeightPx) {
+                    paginateChapter(
+                        title = chapter.title,
+                        paragraphs = chapter.paragraphs,
+                        style = bodyStyle,
+                        maxWidthPx = maxWidthPx,
+                        maxHeightPx = maxHeightPx,
+                        measure = { text ->
+                            textMeasurer.measure(
+                                text = text,
+                                style = bodyStyle,
+                                constraints = Constraints(maxWidth = maxWidthPx)
+                            ).size.height
+                        }
+                    )
+                }
+
+                when (turnMode) {
+                    NovelPageTurnMode.VERTICAL -> {
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(chapter.url) { listState.scrollToItem(0) }
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onTap = { showControls = !showControls })
+                                },
+                            contentPadding = PaddingValues(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item {
+                                Text(
+                                    text = chapter.title,
+                                    fontSize = (fontSizeSp + 4f).sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = fgColor,
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                )
+                            }
+                            items(chapter.paragraphs) { para ->
+                                Text(
+                                    text = "　　$para",
+                                    style = bodyStyle
+                                )
+                            }
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 20.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    TextButton(
+                                        onClick = { loadChapterByUrl(chapter.prevUrl) },
+                                        enabled = !chapter.prevUrl.isNullOrBlank()
+                                    ) {
+                                        Text("上一章", color = fgColor)
+                                    }
+                                    TextButton(
+                                        onClick = { loadChapterByUrl(chapter.nextUrl) },
+                                        enabled = !chapter.nextUrl.isNullOrBlank()
+                                    ) {
+                                        Text("下一章", color = fgColor)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    NovelPageTurnMode.HORIZONTAL -> {
+                        val pagerState = rememberPagerState(
+                            initialPage = 0,
+                            pageCount = { pages.size.coerceAtLeast(1) }
+                        )
+                        LaunchedEffect(chapter.url) {
+                            pagerState.scrollToPage(0)
+                        }
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            HorizontalPager(
+                                state = pagerState,
+                                modifier = Modifier.fillMaxSize()
+                            ) { pageIdx ->
+                                val pageText = pages.getOrNull(pageIdx).orEmpty()
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(pageIdx, pages.size, chapter.prevUrl, chapter.nextUrl) {
+                                            detectTapGestures { offset ->
+                                                val w = size.width.toFloat()
+                                                when {
+                                                    offset.x < w * 0.3f -> {
+                                                        if (pageIdx > 0) {
+                                                            scope.launch { pagerState.animateScrollToPage(pageIdx - 1) }
+                                                        } else {
+                                                            loadChapterByUrl(chapter.prevUrl)
+                                                        }
+                                                    }
+                                                    offset.x > w * 0.7f -> {
+                                                        if (pageIdx < pages.lastIndex) {
+                                                            scope.launch { pagerState.animateScrollToPage(pageIdx + 1) }
+                                                        } else {
+                                                            loadChapterByUrl(chapter.nextUrl)
+                                                        }
+                                                    }
+                                                    else -> showControls = !showControls
+                                                }
+                                            }
+                                        }
+                                ) {
+                                    Text(
+                                        text = pageText,
+                                        style = bodyStyle,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${pagerState.currentPage + 1} / ${pages.size.coerceAtLeast(1)}",
+                                fontSize = 11.sp,
+                                color = subColor,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(bottom = 4.dp)
+                            )
+                        }
+                    }
+
+                    NovelPageTurnMode.SIMULATION -> {
+                        var currentPage by remember(chapter.url, pages.size) { mutableIntStateOf(0) }
+                        val dragOffset = remember { Animatable(0f) }
+                        val widthPx = maxWidthPx.toFloat().coerceAtLeast(1f)
+
+                        fun goNextPage() {
+                            if (currentPage < pages.lastIndex) {
+                                scope.launch {
+                                    dragOffset.animateTo(-widthPx, tween(220))
+                                    currentPage += 1
+                                    dragOffset.snapTo(0f)
+                                }
+                            } else {
+                                loadChapterByUrl(chapter.nextUrl)
+                            }
+                        }
+
+                        fun goPrevPage() {
+                            if (currentPage > 0) {
+                                scope.launch {
+                                    dragOffset.snapTo(-widthPx)
+                                    currentPage -= 1
+                                    dragOffset.animateTo(0f, tween(220))
+                                }
+                            } else {
+                                loadChapterByUrl(chapter.prevUrl)
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(chapter.url, currentPage, pages.size) {
+                                    detectTapGestures { offset ->
+                                        when {
+                                            offset.x < widthPx * 0.3f -> goPrevPage()
+                                            offset.x > widthPx * 0.7f -> goNextPage()
+                                            else -> showControls = !showControls
+                                        }
+                                    }
+                                }
+                                .pointerInput(chapter.url, currentPage, pages.size) {
+                                    detectHorizontalDragGestures(
+                                        onDragEnd = {
+                                            val cur = dragOffset.value
+                                            scope.launch {
+                                                if (cur < -widthPx * 0.22f) {
+                                                    goNextPage()
+                                                } else if (cur > widthPx * 0.22f) {
+                                                    dragOffset.animateTo(0f, tween(160))
+                                                    goPrevPage()
+                                                } else {
+                                                    dragOffset.animateTo(0f, tween(180))
+                                                }
+                                            }
+                                        },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            scope.launch {
+                                                val next = (dragOffset.value + dragAmount).coerceIn(-widthPx, widthPx * 0.35f)
+                                                dragOffset.snapTo(next)
+                                            }
+                                        }
+                                    )
+                                }
+                        ) {
+                            // 底层下一页预览
+                            val underlyingText = if (dragOffset.value < 0f && currentPage < pages.lastIndex) {
+                                pages[currentPage + 1]
+                            } else if (dragOffset.value > 0f && currentPage > 0) {
+                                pages[currentPage - 1]
+                            } else {
+                                pages.getOrNull(currentPage).orEmpty()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(bgColor)
+                            ) {
+                                Text(text = underlyingText, style = bodyStyle)
+                            }
+
+                            // 顶层当前页（带模拟翻页阴影与卷边折叠感）
+                            val curDrag = dragOffset.value
+                            val progress = (abs(curDrag) / widthPx).coerceIn(0f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .offset { IntOffset(curDrag.roundToInt(), 0) }
+                                    .graphicsLayer {
+                                        rotationY = if (curDrag < 0f) -progress * 10f else progress * 6f
+                                        cameraDistance = 12f * density.density
+                                    }
+                                    .shadow(elevation = (10f * progress).dp)
+                                    .background(bgColor)
+                            ) {
+                                Text(
+                                    text = pages.getOrNull(currentPage).orEmpty(),
+                                    style = bodyStyle,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                // 书脊/翻页边缘高光阴影
+                                if (progress > 0.02f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .width(18.dp)
+                                            .fillMaxHeight()
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.22f * progress))
+                                                )
+                                            )
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "${currentPage + 1} / ${pages.size.coerceAtLeast(1)} · 模拟翻页",
+                                fontSize = 11.sp,
+                                color = subColor,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(bottom = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 加载中遮罩
+        if (isLoadingChapter) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.25f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text("正在加载章节...", fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+
+        // 顶部控制栏
+        AnimatedVisibility(
+            visible = showControls,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = bookTitle,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = chapter.title,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = {
+                        isFavorite = NovelReaderManager.toggleFavorite(context, bookTitle, chapter)
+                        Toast.makeText(
+                            context,
+                            if (isFavorite) "已收藏到书架" else "已取消收藏",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                            contentDescription = "收藏",
+                            tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(onClick = { showCacheDialog = true }) {
+                        Icon(Icons.Rounded.Download, contentDescription = "缓存小说")
+                    }
+                    IconButton(onClick = {
+                        showControls = false
+                        onOpenBookshelf()
+                    }) {
+                        Icon(Icons.Rounded.CollectionsBookmark, contentDescription = "书架")
+                    }
+                }
+            }
+        }
+
+        // 底部控制栏
+        AnimatedVisibility(
+            visible = showControls,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                shadowElevation = 8.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // 上一章 / 字号 / 下一章
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        TextButton(
+                            onClick = { loadChapterByUrl(chapter.prevUrl) },
+                            enabled = !chapter.prevUrl.isNullOrBlank()
+                        ) {
+                            Text("上一章")
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val next = (fontSizeSp - 1.5f).coerceAtLeast(14f)
+                                        fontSizeSp = next
+                                        NovelReaderManager.setFontSizeSp(context, next)
+                                    }
+                            ) {
+                                Text("A-", fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                            }
+                            Text("${fontSizeSp.toInt()}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val next = (fontSizeSp + 1.5f).coerceAtMost(30f)
+                                        fontSizeSp = next
+                                        NovelReaderManager.setFontSizeSp(context, next)
+                                    }
+                            ) {
+                                Text("A+", fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                            }
+                        }
+                        TextButton(
+                            onClick = { loadChapterByUrl(chapter.nextUrl) },
+                            enabled = !chapter.nextUrl.isNullOrBlank()
+                        ) {
+                            Text("下一章")
+                        }
+                    }
+
+                    // 翻页方式切换
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        NovelPageTurnMode.entries.forEach { mode ->
+                            val selected = turnMode == mode
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        turnMode = mode
+                                        NovelReaderManager.setPageTurnMode(context, mode)
+                                    }
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 主题色切换
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        NovelReaderTheme.entries.forEach { t ->
+                            val selected = readerTheme == t
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(t.bgColor))
+                                    .border(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable {
+                                        readerTheme = t
+                                        NovelReaderManager.setTheme(context, t)
+                                    }
+                                    .padding(vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = t.label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    color = Color(t.textColor)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCacheDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isCaching) showCacheDialog = false },
+            title = { Text("缓存小说章节") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isCaching) cacheProgressText else "从当前章节起向后自动抓取并离线缓存：",
+                        fontSize = 13.5.sp
+                    )
+                    if (isCaching) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(10, 30, 50).forEach { count ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            isCaching = true
+                                            cacheProgressText = "准备缓存..."
+                                            scope.launch {
+                                                val saved = NovelReaderManager.cacheChapters(
+                                                    context = context,
+                                                    bookTitle = bookTitle,
+                                                    startChapter = chapter,
+                                                    maxCount = count,
+                                                    onProgress = { cur, total ->
+                                                        cacheProgressText = "正在缓存第 $cur / $total 章..."
+                                                    }
+                                                )
+                                                isCaching = false
+                                                showCacheDialog = false
+                                                Toast.makeText(context, "已新增缓存 $saved 章（可在书架查看）", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
+                                        Text("后 $count 章", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (!isCaching) {
+                    TextButton(onClick = { showCacheDialog = false }) { Text("关闭") }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun NovelBookshelfOverlay(
+    onClose: () -> Unit,
+    onOpenBook: (NovelBookEntry, NovelChapterData) -> Unit
+) {
+    BackHandler { onClose() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var books by remember { mutableStateOf(NovelReaderManager.getBookshelf(context)) }
+    var filterTab by remember { mutableIntStateOf(0) } // 0: 全部, 1: 已收藏, 2: 已缓存
+    var isOpening by remember { mutableStateOf(false) }
+
+    val filtered = remember(books, filterTab) {
+        when (filterTab) {
+            1 -> books.filter { it.isFavorite }
+            2 -> books.filter { it.cachedChapters.isNotEmpty() }
+            else -> books
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(55f),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                }
+                Text(
+                    text = "小说书架",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("全部 (${books.size})", "已收藏 (${books.count { it.isFavorite }})", "已缓存 (${books.count { it.cachedChapters.isNotEmpty() }})").forEachIndexed { idx, label ->
+                    FilterChip(
+                        selected = filterTab == idx,
+                        onClick = { filterTab = idx },
+                        label = { Text(label, fontSize = 12.sp) }
+                    )
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Rounded.MenuBook,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Text(
+                            text = "书架暂无小说，在阅读模式点击收藏或缓存即可加入",
+                            fontSize = 13.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(filtered, key = { it.id }) { book ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            tonalElevation = 2.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    if (isOpening) return@clickable
+                                    val cachedMatch = book.cachedChapters.firstOrNull { it.url == book.currentChapterUrl }
+                                        ?: book.cachedChapters.firstOrNull()
+                                    if (cachedMatch != null) {
+                                        onOpenBook(book, cachedMatch)
+                                    } else {
+                                        isOpening = true
+                                        scope.launch {
+                                            val fetched = NovelReaderManager.fetchChapter(book.currentChapterUrl)
+                                            isOpening = false
+                                            if (fetched != null) {
+                                                onOpenBook(book, fetched)
+                                            } else {
+                                                Toast.makeText(context, "章节加载失败，请检查网络", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(42.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Rounded.MenuBook,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = book.bookTitle,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "读至：${book.currentChapterTitle}",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (book.isFavorite) {
+                                            Text("已收藏", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        if (book.cachedChapters.isNotEmpty()) {
+                                            Text("已缓存 ${book.cachedChapters.size} 章", fontSize = 11.sp, color = MaterialTheme.colorScheme.tertiary)
+                                        }
+                                        if (book.sourceHost.isNotBlank()) {
+                                            Text(book.sourceHost, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    NovelReaderManager.deleteBook(context, book.id)
+                                    books = NovelReaderManager.getBookshelf(context)
+                                }) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "删除",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun paginateChapter(
+    title: String,
+    paragraphs: List<String>,
+    style: TextStyle,
+    maxWidthPx: Int,
+    maxHeightPx: Int,
+    measure: (String) -> Int
+): List<String> {
+    val safeHeight = (maxHeightPx - 28).coerceAtLeast(120)
+    val items = buildList {
+        add(title)
+        paragraphs.forEach { add("　　$it") }
+    }
+    val pages = mutableListOf<String>()
+    val current = StringBuilder()
+
+    for (item in items) {
+        val candidate = if (current.isEmpty()) item else "${current}\n\n$item"
+        if (measure(candidate) <= safeHeight) {
+            if (current.isNotEmpty()) current.append("\n\n")
+            current.append(item)
+        } else {
+            if (current.isNotEmpty()) {
+                pages.add(current.toString())
+                current.clear()
+            }
+            if (measure(item) <= safeHeight) {
+                current.append(item)
+            } else {
+                // 超长段落按字符二分/逐段切分
+                var start = 0
+                while (start < item.length) {
+                    var lo = 1
+                    var hi = item.length - start
+                    var best = 1
+                    while (lo <= hi) {
+                        val mid = (lo + hi) / 2
+                        val sub = item.substring(start, start + mid)
+                        if (measure(sub) <= safeHeight) {
+                            best = mid
+                            lo = mid + 1
+                        } else {
+                            hi = mid - 1
+                        }
+                    }
+                    pages.add(item.substring(start, start + best))
+                    start += best
+                }
+            }
+        }
+    }
+    if (current.isNotEmpty()) {
+        pages.add(current.toString())
+    }
+    return if (pages.isEmpty()) listOf(title) else pages
+}
