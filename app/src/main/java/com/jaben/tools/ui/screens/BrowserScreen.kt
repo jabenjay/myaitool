@@ -1566,7 +1566,7 @@ fun BrowserScreen(
             // Floating novel reading mode trigger (auto-shown when novel page is detected)
             androidx.compose.animation.AnimatedVisibility(
                 visible = detectedNovelChapter != null && !showBookmarks,
-                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f),
+                enter = fadeIn(tween(180)),
                 exit = fadeOut(tween(150)),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

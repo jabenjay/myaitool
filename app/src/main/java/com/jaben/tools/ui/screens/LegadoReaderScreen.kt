@@ -1512,7 +1512,7 @@ fun LegadoReaderScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     shelfMenuBook = null
-                                    onOpenBrowser(rawWebUrl)
+                                    onOpenBrowser?.invoke(rawWebUrl)
                                 }
                         ) {
                             Text("打开原网页", fontSize = 14.5.sp, modifier = Modifier.padding(14.dp))
