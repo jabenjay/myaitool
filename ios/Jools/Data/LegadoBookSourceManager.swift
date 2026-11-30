@@ -70,6 +70,15 @@ struct LegadoTocChapter: Identifiable, Hashable {
     let url: String
 }
 
+struct LegadoHotRankBook: Identifiable, Hashable {
+    var id: String { "\(rank)|\(title)" }
+    let rank: Int
+    let title: String
+    let author: String
+    let category: String
+    let intro: String
+}
+
 @MainActor
 final class LegadoBookSourceManager {
     static let shared = LegadoBookSourceManager()
@@ -243,12 +252,89 @@ final class LegadoBookSourceManager {
         }
     }
 
-    func searchAllEnabled(sources: [LegadoBookSource], keyword: String, maxSources: Int = 10) async -> [LegadoSearchBook] {
+    func fetchHotRank(boardKey: String = "yuepiao") async -> [LegadoHotRankBook] {
+        let urlStr: String
+        switch boardKey {
+        case "hotsales":
+            urlStr = "https://www.qidian.com/rank/hotsales/"
+        case "recom":
+            urlStr = "https://www.qidian.com/rank/recom/"
+        default:
+            urlStr = "https://www.qidian.com/rank/yuepiao/"
+        }
+        if let html = try? await httpFetch(urlStr: urlStr, method: "GET", body: nil, headersJson: "") {
+            let parsed = parseQidianRankHtml(html)
+            if !parsed.isEmpty { return parsed }
+        }
+        return fallbackHotRankBooks()
+    }
+
+    private func parseQidianRankHtml(_ html: String) -> [LegadoHotRankBook] {
+        guard let blockRegex = try? NSRegularExpression(
+            pattern: "<div class=\"book-mid-info\">([\\s\\S]*?)<p class=\"update\">",
+            options: [.caseInsensitive]
+        ) else { return [] }
+        let matches = blockRegex.matches(in: html, range: NSRange(html.startIndex..., in: html))
+        if matches.isEmpty { return [] }
+        var results: [LegadoHotRankBook] = []
+        for (idx, m) in matches.prefix(20).enumerated() {
+            guard let r = Range(m.range(at: 1), in: html) else { continue }
+            let block = String(html[r])
+            let title = stripHtml(firstMatch(in: block, pattern: "<h[24][^>]*>\\s*<a[^>]*>([\\s\\S]*?)</a>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { continue }
+            let author = stripHtml(firstMatch(in: block, pattern: "<a[^>]*class=\"name\"[^>]*>([\\s\\S]*?)</a>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let category = stripHtml(firstMatch(in: block, pattern: "<a[^>]*data-eid=\"qd_C4[12]\"[^>]*>([\\s\\S]*?)</a>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let intro = stripHtml(firstMatch(in: block, pattern: "<p[^>]*class=\"intro\"[^>]*>([\\s\\S]*?)</p>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            results.append(LegadoHotRankBook(rank: idx + 1, title: title, author: author, category: category, intro: intro))
+        }
+        return results
+    }
+
+    private func firstMatch(in text: String, pattern: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let r = Range(m.range(at: 1), in: text) else { return nil }
+        return String(text[r])
+    }
+
+    private func fallbackHotRankBooks() -> [LegadoHotRankBook] {
+        [
+            LegadoHotRankBook(rank: 1, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。"),
+            LegadoHotRankBook(rank: 2, title: "玄鉴仙族", author: "季越人", category: "仙侠", intro: "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。"),
+            LegadoHotRankBook(rank: 3, title: "夜无疆", author: "辰东", category: "玄幻", intro: "那一天太阳落下再也没有升起。"),
+            LegadoHotRankBook(rank: 4, title: "诡秘之主", author: "爱潜水的乌贼", category: "玄幻", intro: "蒸汽与机械的浪潮中，谁能触及非凡？"),
+            LegadoHotRankBook(rank: 5, title: "请勿高考时渡劫", author: "最白的乌鸦", category: "都市", intro: "妖魔鬼怪与修士藏在现代社会，享受科技便利。"),
+            LegadoHotRankBook(rank: 6, title: "让仙门再次伟大", author: "鹤守月满池", category: "玄幻", intro: "王平成为修士后的修仙日常与吐槽之路。"),
+            LegadoHotRankBook(rank: 7, title: "没钱修什么仙？", author: "熊狼狗", category: "仙侠", intro: "少年逆境崛起，誓要踏上仙途巅峰。"),
+            LegadoHotRankBook(rank: 8, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。"),
+            LegadoHotRankBook(rank: 9, title: "异度旅社", author: "远瞳", category: "科幻", intro: "在日常之下，在理性尽头，探索熟悉世界之外的风景。"),
+            LegadoHotRankBook(rank: 10, title: "1984：从川菜馆开始", author: "轻语江湖", category: "都市", intro: "美食博主重生1984，接盘破产川菜馆的烟火日常。"),
+            LegadoHotRankBook(rank: 11, title: "廓晋", author: "榴弹怕水", category: "历史", intro: "既至东晋十六国，当中流击水，矢志北伐。"),
+            LegadoHotRankBook(rank: 12, title: "有仙则名", author: "金色茉莉花", category: "轻小说", intro: "看见灵气与会发光的树，开启都市修道奇遇。"),
+            LegadoHotRankBook(rank: 13, title: "武道！", author: "田隶", category: "玄幻", intro: "李修文穿越香海，在江湖余温中走出高武之路。"),
+            LegadoHotRankBook(rank: 14, title: "青山", author: "会说话的肘子", category: "玄幻", intro: "当今名利已斩天下九分侠气，这是最后一分侠气的故事。"),
+            LegadoHotRankBook(rank: 15, title: "原来我是仙道天骄", author: "醋六香", category: "仙侠", intro: "陈拙考入炼丹职业技术学院，开启意外修仙之旅。"),
+            LegadoHotRankBook(rank: 16, title: "以神通之名", author: "猪心虾仁", category: "都市", intro: "大灾变后人类坚守自留地，武侯陆昭的异能传奇。"),
+            LegadoHotRankBook(rank: 17, title: "我的魔法没有上限！", author: "瑟瑟发抖梨花猫", category: "奇幻", intro: "转生异世界魔法师，解锁神级天赋技能。"),
+            LegadoHotRankBook(rank: 18, title: "天父", author: "赶茶", category: "玄幻", intro: "一线青刃撕开夜幕，绚丽极光以神迹姿态降临。")
+        ]
+    }
+
+    func searchAllEnabled(sources: [LegadoBookSource], keyword: String, maxSources: Int = 35) async -> [LegadoSearchBook] {
         let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
-        let enabled = Array(sources.filter { $0.enabled && !$0.searchUrl.isEmpty }.prefix(maxSources))
+        let usable = sources.filter {
+            $0.enabled &&
+                !$0.searchUrl.isEmpty &&
+                !$0.searchUrl.localizedCaseInsensitiveContains("@js:") &&
+                !$0.searchUrl.localizedCaseInsensitiveContains("<js>") &&
+                !$0.ruleSearch.bookList.localizedCaseInsensitiveContains("@js:") &&
+                !$0.ruleSearch.bookList.localizedCaseInsensitiveContains("<js>")
+        }
+        let pool = usable.isEmpty ? sources.filter { $0.enabled && !$0.searchUrl.isEmpty } : usable
+        let candidates = Array(pool.prefix(maxSources))
         return await withTaskGroup(of: [LegadoSearchBook].self) { group in
-            for src in enabled {
+            for src in candidates {
                 group.addTask {
                     (try? await self.searchSingleSource(src, keyword: q)) ?? []
                 }
@@ -447,11 +533,31 @@ final class LegadoBookSourceManager {
 
     // Lightweight Legado rule evaluator
     private func selectHtmlBlocks(html: String, rule: String) -> [String] {
-        let cleanRule = rule.components(separatedBy: "##").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let chain = cleanRule.components(separatedBy: "@").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        var current = [html]
+        let branches = rule.components(separatedBy: "||").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        for branch in branches {
+            let res = selectSingleRuleBranch(html: html, rule: branch)
+            if !res.isEmpty { return res }
+        }
+        return []
+    }
+
+    private func selectSingleRuleBranch(html: String, rule: String) -> [String] {
+        var cleanRule = rule.components(separatedBy: "##").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if cleanRule.lowercased().hasPrefix("@css:") {
+            cleanRule = String(cleanRule.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let terminalTokens = Set(["text", "textnodes", "html", "href", "src", "owntext"])
-        for step in chain {
+        let atChain = cleanRule.components(separatedBy: "@").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        var expanded: [String] = []
+        for part in atChain {
+            if terminalTokens.contains(part.lowercased()) {
+                expanded.append(part)
+            } else {
+                expanded.append(contentsOf: part.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty })
+            }
+        }
+        var current = [html]
+        for step in expanded {
             if terminalTokens.contains(step.lowercased()) { break }
             var next: [String] = []
             for chunk in current {

@@ -81,6 +81,14 @@ data class LegadoTocChapter(
     val url: String
 )
 
+data class LegadoHotRankBook(
+    val rank: Int,
+    val title: String,
+    val author: String,
+    val category: String,
+    val intro: String
+)
+
 object LegadoBookSourceManager {
     private const val PREFS_NAME = "jools_legado_reader"
     private const val KEY_SUBSCRIPTION_URL = "subscription_url"
@@ -299,16 +307,89 @@ object LegadoBookSourceManager {
         }
     }
 
+    suspend fun fetchHotRank(boardKey: String = "yuepiao"): List<LegadoHotRankBook> = withContext(Dispatchers.IO) {
+        val url = when (boardKey) {
+            "hotsales" -> "https://www.qidian.com/rank/hotsales/"
+            "recom" -> "https://www.qidian.com/rank/recom/"
+            else -> "https://www.qidian.com/rank/yuepiao/"
+        }
+        val parsed = runCatching {
+            val html = httpFetch(url, "GET", null, "")
+            parseQidianRankHtml(html)
+        }.getOrDefault(emptyList())
+        if (parsed.isNotEmpty()) parsed else fallbackHotRankBooks()
+    }
+
+    private fun parseQidianRankHtml(html: String): List<LegadoHotRankBook> {
+        val blocks = Regex("<div class="book-mid-info">([\s\S]*?)<p class="update">", RegexOption.IGNORE_CASE)
+            .findAll(html)
+            .toList()
+        if (blocks.isEmpty()) return emptyList()
+        val results = mutableListOf<LegadoHotRankBook>()
+        for ((idx, m) in blocks.take(20).withIndex()) {
+            val block = m.groupValues[1]
+            val title = Regex("<h[24][^>]*>\s*<a[^>]*>([\s\S]*?)</a>", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
+            if (title.isBlank()) continue
+            val author = Regex("<a[^>]*class="name"[^>]*>([\s\S]*?)</a>", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
+            val category = Regex("<a[^>]*data-eid="qd_C4[12]"[^>]*>([\s\S]*?)</a>", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
+            val intro = Regex("<p[^>]*class="intro"[^>]*>([\s\S]*?)</p>", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
+            results.add(
+                LegadoHotRankBook(
+                    rank = idx + 1,
+                    title = title,
+                    author = author,
+                    category = category,
+                    intro = intro
+                )
+            )
+        }
+        return results
+    }
+
+    private fun fallbackHotRankBooks(): List<LegadoHotRankBook> = listOf(
+        LegadoHotRankBook(1, "神宠供应商", "轻泉流响", "轻小说", "海洋纪元，人类与变异海兽共存。"),
+        LegadoHotRankBook(2, "玄鉴仙族", "季越人", "仙侠", "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。"),
+        LegadoHotRankBook(3, "夜无疆", "辰东", "玄幻", "那一天太阳落下再也没有升起。"),
+        LegadoHotRankBook(4, "诡秘之主", "爱潜水的乌贼", "玄幻", "蒸汽与机械的浪潮中，谁能触及非凡？"),
+        LegadoHotRankBook(5, "请勿高考时渡劫", "最白的乌鸦", "都市", "妖魔鬼怪与修士藏在现代社会，享受科技便利。"),
+        LegadoHotRankBook(6, "让仙门再次伟大", "鹤守月满池", "玄幻", "王平成为修士后的修仙日常与吐槽之路。"),
+        LegadoHotRankBook(7, "没钱修什么仙？", "熊狼狗", "仙侠", "少年逆境崛起，誓要踏上仙途巅峰。"),
+        LegadoHotRankBook(8, "剑烛大荒", "爱潜水的乌贼", "玄幻", "烛龙、相柳、肥遗……大荒神兽与剑修之路。"),
+        LegadoHotRankBook(9, "异度旅社", "远瞳", "科幻", "在日常之下，在理性尽头，探索熟悉世界之外的风景。"),
+        LegadoHotRankBook(10, "1984：从川菜馆开始", "轻语江湖", "都市", "美食博主重生1984，接盘破产川菜馆的烟火日常。"),
+        LegadoHotRankBook(11, "廓晋", "榴弹怕水", "历史", "既至东晋十六国，当中流击水，矢志北伐。"),
+        LegadoHotRankBook(12, "有仙则名", "金色茉莉花", "轻小说", "看见灵气与会发光的树，开启都市修道奇遇。"),
+        LegadoHotRankBook(13, "武道！", "田隶", "玄幻", "李修文穿越香海，在江湖余温中走出高武之路。"),
+        LegadoHotRankBook(14, "青山", "会说话的肘子", "玄幻", "当今名利已斩天下九分侠气，这是最后一分侠气的故事。"),
+        LegadoHotRankBook(15, "原来我是仙道天骄", "醋六香", "仙侠", "陈拙考入炼丹职业技术学院，开启意外修仙之旅。"),
+        LegadoHotRankBook(16, "以神通之名", "猪心虾仁", "都市", "大灾变后人类坚守自留地，武侯陆昭的异能传奇。"),
+        LegadoHotRankBook(17, "我的魔法没有上限！", "瑟瑟发抖梨花猫", "奇幻", "转生异世界魔法师，解锁神级天赋技能。"),
+        LegadoHotRankBook(18, "天父", "赶茶", "玄幻", "一线青刃撕开夜幕，绚丽极光以神迹姿态降临。")
+    )
+
     suspend fun searchAllEnabled(
         sources: List<LegadoBookSource>,
         keyword: String,
-        maxSources: Int = 10
+        maxSources: Int = 35
     ): List<LegadoSearchBook> = withContext(Dispatchers.IO) {
         val q = keyword.trim()
         if (q.isBlank()) return@withContext emptyList()
-        val enabled = sources.filter { it.enabled && it.searchUrl.isNotBlank() }.take(maxSources)
+        val usable = sources.filter {
+            it.enabled &&
+                it.searchUrl.isNotBlank() &&
+                !it.searchUrl.contains("@js:", ignoreCase = true) &&
+                !it.searchUrl.contains("<js>", ignoreCase = true) &&
+                !it.ruleSearch.bookList.contains("@js:", ignoreCase = true) &&
+                !it.ruleSearch.bookList.contains("<js>", ignoreCase = true)
+        }
+        val candidates = (if (usable.isNotEmpty()) usable else sources.filter { it.enabled && it.searchUrl.isNotBlank() })
+            .take(maxSources)
         coroutineScope {
-            enabled.map { src ->
+            candidates.map { src ->
                 async {
                     runCatching { searchSingleSource(src, q) }.getOrElse { emptyList() }
                 }
@@ -465,7 +546,8 @@ object LegadoBookSourceManager {
     }
 
     private fun splitUrlAndOptions(raw: String): Pair<String, JSONObject?> {
-        val idx = raw.indexOf(",{")
+        val m = Regex(",\s*\{").find(raw) ?: return raw to null
+        val idx = m.range.first
         if (idx <= 0) return raw to null
         val urlPart = raw.substring(0, idx).trim()
         val jsonPart = raw.substring(idx + 1).trim()
@@ -541,11 +623,34 @@ object LegadoBookSourceManager {
 
     // Lightweight Legado CSS/rule evaluator
     private fun selectHtmlBlocks(html: String, rule: String): List<String> {
-        val cleanRule = rule.substringBefore("##").trim()
-        val chain = cleanRule.split("@").map { it.trim() }.filter { it.isNotBlank() }
+        val orBranches = rule.split("||").map { it.trim() }.filter { it.isNotBlank() }
+        for (branch in orBranches) {
+            val res = selectSingleRuleBranch(html, branch)
+            if (res.isNotEmpty()) return res
+        }
+        return emptyList()
+    }
+
+    private fun selectSingleRuleBranch(html: String, rule: String): List<String> {
+        var cleanRule = rule.substringBefore("##").trim()
+        if (cleanRule.startsWith("@css:", ignoreCase = true)) {
+            cleanRule = cleanRule.substring(5).trim()
+        }
+        if (cleanRule.startsWith("$.") || cleanRule.startsWith("$[")) {
+            return selectJsonBlocks(html, cleanRule)
+        }
+        val atChain = cleanRule.split("@").map { it.trim() }.filter { it.isNotBlank() }
+        val expandedChain = ArrayList<String>()
+        for (part in atChain) {
+            if (part.lowercase() in listOf("text", "textnodes", "html", "href", "src", "owntext")) {
+                expandedChain.add(part)
+            } else {
+                part.split(Regex("\s+")).filter { it.isNotBlank() }.forEach { expandedChain.add(it) }
+            }
+        }
         var current = listOf(html)
-        for (step in chain) {
-            if (step in listOf("text", "textNodes", "html", "href", "src", "ownText")) break
+        for (step in expandedChain) {
+            if (step.lowercase() in listOf("text", "textnodes", "html", "href", "src", "owntext")) break
             val next = ArrayList<String>()
             for (chunk in current) {
                 next.addAll(matchSelectorStep(chunk, step))
@@ -556,7 +661,43 @@ object LegadoBookSourceManager {
         return current
     }
 
-    private fun matchSelectorStep(html: String, step: String): List<String> {
+    private fun selectJsonBlocks(raw: String, jsonPath: String): List<String> {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return emptyList()
+        return runCatching {
+            var current: List<Any> = listOf(
+                if (trimmed.startsWith("{")) JSONObject(trimmed) else JSONArray(trimmed)
+            )
+            val path = jsonPath.removePrefix("$").trimStart('.')
+            val tokens = path.split(".").filter { it.isNotBlank() }
+            for (tok in tokens) {
+                val key = tok.replace("[*]", "").replace(Regex("\[\d+]"), "")
+                val next = ArrayList<Any>()
+                for (node in current) {
+                    val v = when (node) {
+                        is JSONObject -> if (key.isNotEmpty()) node.opt(key) else node
+                        else -> null
+                    }
+                    when (v) {
+                        is JSONArray -> for (i in 0 until v.length()) { v.opt(i)?.let { next.add(it) } }
+                        null -> {}
+                        else -> next.add(v)
+                    }
+                }
+                current = next
+            }
+            current.map { it.toString() }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun matchSelectorStep(html: String, rawStep: String): List<String> {
+        // Handle !0 or !0:1 exclusion suffix
+        val exclIdx = rawStep.indexOf("!")
+        val step = if (exclIdx > 0) rawStep.substring(0, exclIdx).trim() else rawStep.trim()
+        val excludeSet = if (exclIdx > 0) {
+            rawStep.substring(exclIdx + 1).split(":").mapNotNull { it.trim().toIntOrNull() }.toSet()
+        } else emptySet()
+
         val idxSplit = step.split(".")
         val basePart: String
         val indexFilter: Int?
@@ -589,12 +730,33 @@ object LegadoBookSourceManager {
                 val id = Regex.escape(basePart.removePrefix("#").trim())
                 findElementsByAttr(html, "id", id)
             }
+            basePart.contains(".") && !basePart.startsWith(".") -> {
+                val dotIdx = basePart.indexOf(".")
+                val tag = Regex.escape(basePart.substring(0, dotIdx))
+                val cls = Regex.escape(basePart.substring(dotIdx + 1))
+                val pat = Regex(
+                    "<($tag)\b[^>]*\bclass=["'][^"']*\b$cls\b[^"']*["'][^>]*>",
+                    RegexOption.IGNORE_CASE
+                )
+                extractMatchedBlocks(html, pat)
+            }
+            basePart.contains("#") && !basePart.startsWith("#") -> {
+                val hashIdx = basePart.indexOf("#")
+                val tag = Regex.escape(basePart.substring(0, hashIdx))
+                val id = Regex.escape(basePart.substring(hashIdx + 1))
+                val pat = Regex(
+                    "<($tag)\b[^>]*\bid=["'][^"']*\b$id\b[^"']*["'][^>]*>",
+                    RegexOption.IGNORE_CASE
+                )
+                extractMatchedBlocks(html, pat)
+            }
             else -> findElementsByTag(html, Regex.escape(basePart))
         }
-        return if (indexFilter != null && indexFilter in matches.indices) {
-            listOf(matches[indexFilter])
+        val filtered = if (excludeSet.isEmpty()) matches else matches.filterIndexed { i, _ -> i !in excludeSet }
+        return if (indexFilter != null && indexFilter in filtered.indices) {
+            listOf(filtered[indexFilter])
         } else {
-            matches
+            filtered
         }
     }
 
@@ -646,10 +808,28 @@ object LegadoBookSourceManager {
     }
 
     private fun evaluateRuleText(html: String, rule: String): String {
+        val branches = rule.split("||").map { it.trim() }.filter { it.isNotBlank() }
+        for (branch in branches) {
+            val res = evaluateSingleRuleText(html, branch)
+            if (res.isNotBlank()) return res
+        }
+        return ""
+    }
+
+    private fun evaluateSingleRuleText(html: String, rule: String): String {
         val r = rule.trim()
         if (r.isBlank()) return ""
         val regexParts = r.split("##")
-        val selectorPart = regexParts[0].trim()
+        var selectorPart = regexParts[0].trim()
+        if (selectorPart.startsWith("@css:", ignoreCase = true)) {
+            selectorPart = selectorPart.substring(5).trim()
+        }
+        if (selectorPart.startsWith("$.")) {
+            val jsonVal = selectJsonBlocks(html, selectorPart).firstOrNull().orEmpty()
+            return if (regexParts.size >= 2) {
+                runCatching { jsonVal.replace(Regex(regexParts[1]), regexParts.getOrElse(2) { "" }) }.getOrDefault(jsonVal)
+            } else jsonVal
+        }
         val steps = selectorPart.split("@").map { it.trim() }.filter { it.isNotBlank() }
         val attrOrMode = steps.lastOrNull()?.lowercase().orEmpty()
         val blocks = if (steps.size <= 1 && attrOrMode in listOf("text", "textnodes", "html", "href", "src", "owntext")) {

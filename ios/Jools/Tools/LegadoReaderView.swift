@@ -12,6 +12,9 @@ struct LegadoReaderView: View {
     @State private var searchQuery = ""
     @State private var isSearching = false
     @State private var searchResults: [LegadoSearchBook] = []
+    @State private var hotBoardKey: String = "yuepiao"
+    @State private var hotBooks: [LegadoHotRankBook] = []
+    @State private var isLoadingHotRank = false
 
     @State private var bookshelf: [NovelBookEntry] = []
     @State private var showSourcesSheet = false
@@ -73,6 +76,11 @@ struct LegadoReaderView: View {
                     isSyncingSources = false
                 }
             }
+        }
+        .task(id: hotBoardKey) {
+            isLoadingHotRank = true
+            hotBooks = await LegadoBookSourceManager.shared.fetchHotRank(boardKey: hotBoardKey)
+            isLoadingHotRank = false
         }
         .onChange(of: selectedTab) { _, tab in
             if tab == 1 { reloadBookshelf() }
@@ -194,31 +202,7 @@ struct LegadoReaderView: View {
                 ProgressView(isSyncingSources ? "正在同步阅读 3.0 书源..." : "正在搜索书源...")
                 Spacer()
             } else if searchResults.isEmpty {
-                Spacer()
-                VStack(spacing: 10) {
-                    Image(systemName: "books.vertical")
-                        .font(.system(size: 40))
-                        .foregroundColor(.accentColor.opacity(0.75))
-                    Text(sources.isEmpty ? "尚未加载书源，请点击下方同步订阅" : "输入书名/作者搜索，或点击上方书城分类")
-                        .font(.system(size: 13.5))
-                        .foregroundColor(.secondary)
-                    if sources.isEmpty {
-                        Button("同步默认阅读 3.0 书源") {
-                            Task {
-                                isSyncingSources = true
-                                if let loaded = try? await LegadoBookSourceManager.shared.syncSubscription() {
-                                    sources = loaded
-                                } else {
-                                    toastMsg = "书源同步失败，请检查网络"
-                                }
-                                isSyncingSources = false
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                }
-                .padding()
-                Spacer()
+                hotRankSection
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
@@ -292,88 +276,240 @@ struct LegadoReaderView: View {
             }
             .padding(.horizontal, 16)
 
-            if bookshelf.isEmpty {
-                Spacer()
-                VStack(spacing: 10) {
-                    Image(systemName: "book.closed")
-                        .font(.system(size: 40))
-                        .foregroundColor(.accentColor.opacity(0.65))
-                    Text("书架暂无书籍")
-                        .font(.system(size: 14.5, weight: .medium))
-                        .foregroundColor(.secondary)
-                    Text("可在左侧书城搜索添加，或在浏览器阅读模式中收藏/缓存")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary.opacity(0.8))
-                        .multilineTextAlignment(.center)
-                }
-                .padding()
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                        ForEach(bookshelf) { item in
-                            bookshelfCard(item: item)
-                        }
+            let rowCount = max(3, (bookshelf.count + 2) / 3)
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    ForEach(0..<rowCount, id: \.self) { rowIdx in
+                        shelfRowView(rowIdx: rowIdx)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 22)
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
             }
         }
     }
 
     @ViewBuilder
-    private func bookshelfCard(item: NovelBookEntry) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top) {
-                bookSpine(title: item.bookTitle, width: 42, height: 56)
-                Spacer()
-                HStack(spacing: 6) {
+    private var hotRankSection: some View {
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                if sources.isEmpty {
+                    HStack {
+                        Text("尚未加载书源，同步后即可点击热榜搜书")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button("同步书源") {
+                            Task {
+                                isSyncingSources = true
+                                if let loaded = try? await LegadoBookSourceManager.shared.syncSubscription() {
+                                    sources = loaded
+                                } else {
+                                    toastMsg = "书源同步失败，请检查网络"
+                                }
+                                isSyncingSources = false
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(12)
+                    .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 16)
+                }
+
+                HStack {
+                    Label("起点中文网 · 阅读热榜", systemImage: "flame.fill")
+                        .font(.system(size: 14.5, weight: .bold))
+                        .foregroundColor(.primary)
+                    Spacer()
+                    Button {
+                        Task {
+                            isLoadingHotRank = true
+                            hotBooks = await LegadoBookSourceManager.shared.fetchHotRank(boardKey: hotBoardKey)
+                            isLoadingHotRank = false
+                        }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13.5, weight: .semibold))
+                    }
+                }
+                .padding(.top, 4)
+
+                HStack(spacing: 8) {
+                    ForEach([("yuepiao", "月票榜"), ("hotsales", "畅销榜"), ("recom", "推荐榜")], id: \.0) { key, title in
+                        Button {
+                            hotBoardKey = key
+                        } label: {
+                            Text(title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(hotBoardKey == key ? Color.accentColor : Color.primary.opacity(0.06))
+                                .foregroundColor(hotBoardKey == key ? .white : .primary)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    Spacer()
+                }
+
+                if isLoadingHotRank && hotBooks.isEmpty {
+                    ProgressView()
+                        .padding(.vertical, 28)
+                } else {
+                    ForEach(hotBooks) { book in
+                        hotRankRow(book: book)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 22)
+        }
+    }
+
+    @ViewBuilder
+    private func hotRankRow(book: LegadoHotRankBook) -> some View {
+        let rankColor: Color = book.rank == 1 ? .orange : (book.rank == 2 ? .gray : (book.rank == 3 ? .brown : .accentColor))
+        HStack(spacing: 10) {
+            Text("\(book.rank)")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(rankColor)
+                .frame(width: 26, height: 26)
+                .background(rankColor.opacity(0.15))
+                .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(book.title)
+                    .font(.system(size: 14.5, weight: .bold))
+                    .lineLimit(1)
+                let meta = [book.author.isEmpty ? nil : book.author, book.category.isEmpty ? nil : book.category].compactMap { $0 }.joined(separator: " · ")
+                if !meta.isEmpty {
+                    Text(meta)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                if !book.intro.isEmpty {
+                    Text(book.intro)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary.opacity(0.8))
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            Text("搜书")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(.accentColor)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Color.accentColor.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 16)
+        .onTapGesture {
+            searchQuery = book.title
+            runSearch()
+        }
+    }
+
+    @ViewBuilder
+    private func shelfRowView(rowIdx: Int) -> some View {
+        VStack(spacing: 6) {
+            HStack(alignment: .bottom, spacing: 10) {
+                ForEach(0..<3, id: \.self) { col in
+                    let idx = rowIdx * 3 + col
+                    if idx < bookshelf.count {
+                        shelfBookSlot(item: bookshelf[idx])
+                    } else {
+                        shelfEmptySlot
+                    }
+                }
+            }
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color(red: 0.84, green: 0.71, blue: 0.55).opacity(0.6), Color(red: 0.65, green: 0.49, blue: 0.32).opacity(0.75)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(height: 10)
+                .shadow(color: .black.opacity(0.15), radius: 2, y: 2)
+        }
+    }
+
+    @ViewBuilder
+    private func shelfBookSlot(item: NovelBookEntry) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                bookSpine(title: item.bookTitle, width: 76, height: 88)
+                    .frame(maxWidth: .infinity)
+                HStack(spacing: 4) {
                     Button {
                         NovelReaderManager.shared.toggleFavorite(id: item.id)
                         reloadBookshelf()
                     } label: {
                         Image(systemName: item.isFavorite ? "star.fill" : "star")
-                            .font(.system(size: 14))
-                            .foregroundColor(item.isFavorite ? .orange : .secondary)
+                            .font(.system(size: 11))
+                            .foregroundColor(item.isFavorite ? .yellow : .white)
                     }
                     Button {
                         NovelReaderManager.shared.deleteBook(bookId: item.id)
                         reloadBookshelf()
                     } label: {
                         Image(systemName: "trash")
-                            .font(.system(size: 13.5))
-                            .foregroundColor(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundColor(.white.opacity(0.9))
                     }
                 }
+                .padding(.horizontal, 5)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.38))
+                .clipShape(Capsule())
+                .padding(4)
             }
             Text(item.bookTitle)
-                .font(.system(size: 14, weight: .bold))
+                .font(.system(size: 12.5, weight: .bold))
                 .lineLimit(1)
-            Text(item.currentChapterTitle.isEmpty ? "点击继续阅读" : item.currentChapterTitle)
-                .font(.system(size: 11.5))
+            Text(item.currentChapterTitle.isEmpty ? "点击阅读" : item.currentChapterTitle)
+                .font(.system(size: 10.5))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
-            HStack {
-                Text(item.sourceHost)
-                    .font(.system(size: 10.5))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                if !item.cachedChapters.isEmpty {
-                    Text("缓存\(item.cachedChapters.count)章")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.accentColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.accentColor.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                }
+            if !item.cachedChapters.isEmpty {
+                Text("缓存\(item.cachedChapters.count)章")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundColor(.accentColor)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
             }
         }
-        .padding(12)
-        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 16)
         .onTapGesture { openShelfEntry(item) }
+    }
+
+    @ViewBuilder
+    private var shelfEmptySlot: some View {
+        VStack(spacing: 4) {
+            Image(systemName: "plus")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundColor(.secondary.opacity(0.55))
+            Text("去书城")
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary.opacity(0.65))
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 138)
+        .background(Color.primary.opacity(0.03))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onTapGesture { selectedTab = 0 }
     }
 
     // MARK: - 书城详情与目录 Sheet

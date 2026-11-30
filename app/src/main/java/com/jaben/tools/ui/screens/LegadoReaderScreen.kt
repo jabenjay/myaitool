@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RssFeed
 import androidx.compose.material.icons.rounded.Search
@@ -83,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jaben.tools.data.LegadoBookSource
 import com.jaben.tools.data.LegadoBookSourceManager
+import com.jaben.tools.data.LegadoHotRankBook
 import com.jaben.tools.data.LegadoSearchBook
 import com.jaben.tools.data.LegadoTocChapter
 import com.jaben.tools.data.NovelBookEntry
@@ -114,6 +116,9 @@ fun LegadoReaderScreen(
     var isSearching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<LegadoSearchBook>>(emptyList()) }
     var selectedExploreSourceIdx by remember { mutableIntStateOf(0) }
+    var hotBoardKey by remember { mutableStateOf("yuepiao") }
+    var hotBooks by remember { mutableStateOf<List<LegadoHotRankBook>>(emptyList()) }
+    var isLoadingHotRank by remember { mutableStateOf(false) }
 
     var bookshelf by remember { mutableStateOf(NovelReaderManager.getBookshelf(context)) }
     var showSourcesSheet by remember { mutableStateOf(false) }
@@ -131,6 +136,12 @@ fun LegadoReaderScreen(
 
     fun reloadBookshelf() {
         bookshelf = NovelReaderManager.getBookshelf(context)
+    }
+
+    LaunchedEffect(hotBoardKey) {
+        isLoadingHotRank = true
+        hotBooks = LegadoBookSourceManager.fetchHotRank(hotBoardKey)
+        isLoadingHotRank = false
     }
 
     LaunchedEffect(Unit) {
@@ -437,34 +448,213 @@ fun LegadoReaderScreen(
                             }
                         }
                     } else if (searchResults.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(24.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.AutoStories,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(48.dp)
-                                )
-                                Text(
-                                    text = if (sources.isEmpty()) "尚未加载书源，请点击下方同步订阅" else "输入书名/作者搜索，或点击上方书城分类",
-                                    fontSize = 13.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (sources.isEmpty()) {
-                                    Button(onClick = {
-                                        scope.launch {
-                                            isSyncingSources = true
-                                            LegadoBookSourceManager.syncSubscription(context)
-                                                .onSuccess { sources = it }
-                                                .onFailure { Toast.makeText(context, "同步失败: ${it.message}", Toast.LENGTH_SHORT).show() }
-                                            isSyncingSources = false
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(bottom = 24.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            if (sources.isEmpty()) {
+                                item {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = visuals.cardContainerColor,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .liquidGlassSurface(18.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "尚未加载书源，同步后即可点击热榜搜书",
+                                                fontSize = 12.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    scope.launch {
+                                                        isSyncingSources = true
+                                                        LegadoBookSourceManager.syncSubscription(context)
+                                                            .onSuccess { sources = it }
+                                                            .onFailure { Toast.makeText(context, "同步失败: ${it.message}", Toast.LENGTH_SHORT).show() }
+                                                        isSyncingSources = false
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                            ) {
+                                                Text("同步书源", fontSize = 12.sp, maxLines = 1)
+                                            }
                                         }
-                                    }) {
-                                        Text("同步默认阅读 3.0 书源")
+                                    }
+                                }
+                            }
+
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.LocalFireDepartment,
+                                            contentDescription = null,
+                                            tint = Color(0xFFEF4444),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "起点中文网 · 阅读热榜",
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = visuals.cardContentColor
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                isLoadingHotRank = true
+                                                hotBooks = LegadoBookSourceManager.fetchHotRank(hotBoardKey)
+                                                isLoadingHotRank = false
+                                            }
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新热榜", modifier = Modifier.size(17.dp))
+                                    }
+                                }
+                            }
+
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(
+                                        "yuepiao" to "月票榜",
+                                        "hotsales" to "畅销榜",
+                                        "recom" to "推荐榜"
+                                    ).forEach { (key, title) ->
+                                        FilterChip(
+                                            selected = hotBoardKey == key,
+                                            onClick = { hotBoardKey = key },
+                                            label = { Text(title, fontSize = 12.sp, maxLines = 1) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isLoadingHotRank && hotBooks.isEmpty()) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 32.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                                    }
+                                }
+                            } else {
+                                items(hotBooks, key = { "${hotBoardKey}_${it.rank}_${it.title}" }) { item ->
+                                    val badgeColor = when (item.rank) {
+                                        1 -> Color(0xFFF59E0B)
+                                        2 -> Color(0xFF94A3B8)
+                                        3 -> Color(0xFFD97706)
+                                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = visuals.cardContainerColor,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .liquidPress(pressedScale = 0.985f)
+                                            .liquidGlassSurface(18.dp)
+                                            .clickable {
+                                                focusManager.clearFocus()
+                                                searchQuery = item.title
+                                                scope.launch {
+                                                    isSearching = true
+                                                    searchResults = LegadoBookSourceManager.searchAllEnabled(sources, item.title)
+                                                    isSearching = false
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(26.dp)
+                                                    .clip(CircleShape)
+                                                    .background(badgeColor.copy(alpha = 0.16f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "${item.rank}",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeColor
+                                                )
+                                            }
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = item.title,
+                                                    fontSize = 14.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = visuals.cardContentColor,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val meta = listOfNotNull(
+                                                    item.author.takeIf { it.isNotBlank() },
+                                                    item.category.takeIf { it.isNotBlank() }
+                                                ).joinToString(" · ")
+                                                if (meta.isNotBlank()) {
+                                                    Text(
+                                                        text = meta,
+                                                        fontSize = 11.5.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (item.intro.isNotBlank()) {
+                                                    Text(
+                                                        text = item.intro,
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                            ) {
+                                                Text(
+                                                    text = "搜书",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -573,134 +763,169 @@ fun LegadoReaderScreen(
                         }
                     }
 
-                    if (bookshelf.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.MenuBook,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                                    modifier = Modifier.size(48.dp)
-                                )
-                                Text("书架暂无书籍", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(
-                                    "可在左侧书城搜索添加，或在浏览器阅读模式中收藏/缓存",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                                )
-                            }
-                        }
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(bookshelf, key = { it.id }) { item ->
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = visuals.cardContainerColor,
+                    val shelfRowCount = maxOf(3, (bookshelf.size + 2) / 3)
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(bottom = 26.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(shelfRowCount) { rowIdx ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .liquidPress(pressedScale = 0.97f)
-                                        .liquidGlassSurface(20.dp)
-                                        .clickable { openShelfEntry(item) }
+                                        .padding(horizontal = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Bottom
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.Top
-                                        ) {
-                                            BookSpineCover(title = item.bookTitle, modifier = Modifier.size(width = 44.dp, height = 58.dp))
-                                            Row {
-                                                IconButton(
-                                                    onClick = {
-                                                        val ch = item.cachedChapters.firstOrNull { it.url == item.currentChapterUrl }
-                                                            ?: item.cachedChapters.firstOrNull()
-                                                            ?: NovelChapterData(
-                                                                url = item.currentChapterUrl,
-                                                                title = item.currentChapterTitle,
-                                                                paragraphs = emptyList(),
-                                                                tocUrl = item.tocUrl
+                                    for (col in 0 until 3) {
+                                        val index = rowIdx * 3 + col
+                                        val item = bookshelf.getOrNull(index)
+                                        if (item != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = visuals.cardContainerColor,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .liquidPress(pressedScale = 0.97f)
+                                                    .liquidGlassSurface(16.dp)
+                                                    .clickable { openShelfEntry(item) }
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                                        BookSpineCover(
+                                                            title = item.bookTitle,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(92.dp)
+                                                        )
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .padding(4.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color.Black.copy(alpha = 0.36f))
+                                                                .padding(horizontal = 2.dp, vertical = 1.dp),
+                                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (item.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                                                contentDescription = "收藏",
+                                                                tint = if (item.isFavorite) Color(0xFFFBBF24) else Color.White,
+                                                                modifier = Modifier
+                                                                    .size(16.dp)
+                                                                    .clickable {
+                                                                        val ch = item.cachedChapters.firstOrNull { it.url == item.currentChapterUrl }
+                                                                            ?: item.cachedChapters.firstOrNull()
+                                                                            ?: NovelChapterData(
+                                                                                url = item.currentChapterUrl,
+                                                                                title = item.currentChapterTitle,
+                                                                                paragraphs = emptyList(),
+                                                                                tocUrl = item.tocUrl
+                                                                            )
+                                                                        NovelReaderManager.toggleFavorite(context, item.bookTitle, ch)
+                                                                        reloadBookshelf()
+                                                                    }
                                                             )
-                                                        NovelReaderManager.toggleFavorite(context, item.bookTitle, ch)
-                                                        reloadBookshelf()
-                                                    },
-                                                    modifier = Modifier.size(28.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (item.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                                        contentDescription = "收藏",
-                                                        tint = if (item.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(18.dp)
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                                contentDescription = "移除",
+                                                                tint = Color.White.copy(alpha = 0.9f),
+                                                                modifier = Modifier
+                                                                    .size(16.dp)
+                                                                    .clickable {
+                                                                        NovelReaderManager.deleteBook(context, item.id)
+                                                                        reloadBookshelf()
+                                                                    }
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = item.bookTitle,
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = visuals.cardContentColor,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
-                                                }
-                                                IconButton(
-                                                    onClick = {
-                                                        NovelReaderManager.deleteBook(context, item.id)
-                                                        reloadBookshelf()
-                                                    },
-                                                    modifier = Modifier.size(28.dp)
-                                                ) {
-                                                    Icon(
-                                                        Icons.Rounded.DeleteOutline,
-                                                        contentDescription = "移除",
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(18.dp)
+                                                    Text(
+                                                        text = item.currentChapterTitle.ifBlank { "点击阅读" },
+                                                        fontSize = 10.5.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
+                                                    if (item.cachedChapters.isNotEmpty()) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(5.dp),
+                                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                        ) {
+                                                            Text(
+                                                                text = "缓存${item.cachedChapters.size}章",
+                                                                fontSize = 9.5.sp,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                                maxLines = 1
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
-                                        }
-                                        Text(
-                                            text = item.bookTitle,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = visuals.cardContentColor,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = item.currentChapterTitle.ifBlank { "点击继续阅读" },
-                                            fontSize = 11.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = item.sourceHost,
-                                                fontSize = 10.5.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            if (item.cachedChapters.isNotEmpty()) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(142.dp)
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                                        shape = RoundedCornerShape(16.dp)
+                                                    )
+                                                    .background(visuals.cardContainerColor.copy(alpha = 0.35f))
+                                                    .clickable { selectedTab = 0 },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
+                                                    Icon(
+                                                        Icons.Rounded.Add,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
                                                     Text(
-                                                        text = "缓存${item.cachedChapters.size}章",
-                                                        fontSize = 10.sp,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        text = "去书城",
+                                                        fontSize = 10.5.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                        maxLines = 1
                                                     )
                                                 }
                                             }
                                         }
                                     }
                                 }
+                                Spacer(Modifier.height(6.dp))
+                                // 书架层板分隔栏
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(10.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color(0xFFD6B48C).copy(alpha = 0.55f),
+                                                    Color(0xFFA67C52).copy(alpha = 0.72f)
+                                                )
+                                            )
+                                        )
+                                )
                             }
                         }
                     }
