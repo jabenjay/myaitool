@@ -70,7 +70,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -192,6 +194,9 @@ fun PushGitScreen(
     val workflowInputValues = remember { mutableStateMapOf<String, String>() }
     var showWorkflowPickerDialog by remember { mutableStateOf(false) }
     var showRunWorkflowDialog by remember { mutableStateOf(false) }
+    var buildAndroidEnabled by remember { mutableStateOf(true) }
+    var buildIosEnabled by remember { mutableStateOf(true) }
+    var latestReleaseStatus by remember { mutableStateOf<com.jaben.tools.tools.git.LatestReleaseStatus?>(null) }
     var isLoadingWorkflowInputs by remember { mutableStateOf(false) }
     var isDispatchingWorkflow by remember { mutableStateOf(false) }
     var hasPendingBuildAfterPush by remember { mutableStateOf(false) }
@@ -295,6 +300,10 @@ fun PushGitScreen(
         selectedWorkflow = wf
         scope.launch {
             isLoadingWorkflowInputs = true
+            val releaseStatus = engine.fetchLatestReleaseStatus(pat, targetRepo)
+            latestReleaseStatus = releaseStatus
+            buildAndroidEnabled = releaseStatus?.defaultBuildAndroid ?: true
+            buildIosEnabled = releaseStatus?.defaultBuildIos ?: true
             val nextVer = engine.fetchNextReleaseVersion(pat, targetRepo)
             val androidChangelog = engine.fetchChangelogContent(pat, targetRepo, branch, "CHANGELOG_ANDROID.md")
             val iosChangelog = engine.fetchChangelogContent(pat, targetRepo, branch, "CHANGELOG_IOS.md")
@@ -305,6 +314,8 @@ fun PushGitScreen(
                     fields.forEach { f ->
                         val k = f.key.lowercase()
                         val prefill = when {
+                            k == "build_android" -> if (buildAndroidEnabled) "true" else "false"
+                            k == "build_ios" -> if (buildIosEnabled) "true" else "false"
                             f.options.isNotEmpty() -> f.defaultValue.takeIf { it in f.options } ?: f.options.first()
                             k.contains("version") && !nextVer.isNullOrBlank() -> nextVer
                             k.contains("android") && k.contains("changelog") && !androidChangelog.isNullOrBlank() -> androidChangelog
@@ -1923,7 +1934,88 @@ fun PushGitScreen(
                     if (workflowInputs.isEmpty()) {
                         Text("该工作流无需额外参数，可直接运行。", fontSize = 13.sp)
                     } else {
+                        val hasPlatformToggles = workflowInputs.any {
+                            val k = it.key.lowercase()
+                            k == "build_android" || k == "build_ios" || k.contains("android") || k.contains("ios")
+                        }
+                        if (hasPlatformToggles) {
+                            val relStatus = latestReleaseStatus
+                            if (relStatus != null && relStatus.isPartial) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (relStatus.hasApk) {
+                                            "上一版 ${relStatus.tagName} 已有 APK，缺 IPA，默认仅补充构建 iOS"
+                                        } else {
+                                            "上一版 ${relStatus.tagName} 已有 IPA，缺 APK，默认仅补充构建 Android"
+                                        },
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("构建 Android (APK)", fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                            if (relStatus?.isPartial == true && relStatus.hasApk && !buildAndroidEnabled) {
+                                                Text("已有安装包，默认跳过（开启可重构建）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                            }
+                                        }
+                                        Switch(
+                                            checked = buildAndroidEnabled,
+                                            onCheckedChange = { checked ->
+                                                buildAndroidEnabled = checked
+                                                workflowInputValues["build_android"] = if (checked) "true" else "false"
+                                            }
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("构建 iOS (IPA)", fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                            if (relStatus?.isPartial == true && relStatus.hasIpa && !buildIosEnabled) {
+                                                Text("已有安装包，默认跳过（开启可重构建）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                            }
+                                        }
+                                        Switch(
+                                            checked = buildIosEnabled,
+                                            onCheckedChange = { checked ->
+                                                buildIosEnabled = checked
+                                                workflowInputValues["build_ios"] = if (checked) "true" else "false"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         workflowInputs.forEach { field ->
+                            val fk = field.key.lowercase()
+                            if (fk == "build_android" || fk == "build_ios") return@forEach
+                            val isFieldVisible = when {
+                                fk.contains("android") -> buildAndroidEnabled
+                                fk.contains("ios") -> buildIosEnabled
+                                else -> true
+                            }
+                            AnimatedVisibility(visible = isFieldVisible) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                             if (field.options.isNotEmpty()) {
                                 var expanded by remember(field.key) { mutableStateOf(false) }
                                 val currentVal = workflowInputValues[field.key] ?: field.defaultValue.ifBlank { field.options.first() }
@@ -2001,18 +2093,35 @@ fun PushGitScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
+                            }
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = !isDispatchingWorkflow && wf != null,
+                    enabled = !isDispatchingWorkflow && wf != null && (buildAndroidEnabled || buildIosEnabled),
                     onClick = {
                         val targetWf = wf ?: return@Button
                         scope.launch {
                             isDispatchingWorkflow = true
-                            val inputsMap = workflowInputValues.toMap()
+                            val inputsMap = workflowInputValues.toMutableMap().apply {
+                                if (workflowInputs.any { it.key.equals("build_android", true) }) {
+                                    put("build_android", if (buildAndroidEnabled) "true" else "false")
+                                }
+                                if (workflowInputs.any { it.key.equals("build_ios", true) }) {
+                                    put("build_ios", if (buildIosEnabled) "true" else "false")
+                                }
+                                if (!buildAndroidEnabled) {
+                                    keys.filter { it.lowercase().contains("android") && it.lowercase().contains("changelog") }
+                                        .forEach { put(it, "") }
+                                }
+                                if (!buildIosEnabled) {
+                                    keys.filter { it.lowercase().contains("ios") && it.lowercase().contains("changelog") }
+                                        .forEach { put(it, "") }
+                                }
+                            }
                             engine.dispatchWorkflow(pat, targetRepo, targetWf.id, branch, inputsMap)
                                 .onSuccess {
                                     showRunWorkflowDialog = false

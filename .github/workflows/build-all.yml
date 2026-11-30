@@ -25,6 +25,16 @@ on:
         description: 'iOS 更新日志（留空则自动读取仓库根目录的 CHANGELOG_IOS.md）'
         required: false
         default: ''
+      build_android:
+        description: '构建 Android APK'
+        type: boolean
+        required: true
+        default: true
+      build_ios:
+        description: '构建 iOS IPA'
+        type: boolean
+        required: true
+        default: true
       ios_runner:
         description: '选择 iOS macOS 构建节点（arm64 拥堵时选 intel）'
         type: choice
@@ -52,6 +62,8 @@ jobs:
       version_name: ${{ steps.ver.outputs.version_name }}
       version_code: ${{ steps.ver.outputs.version_code }}
       cfg: ${{ steps.ver.outputs.cfg }}
+      build_android: ${{ steps.ver.outputs.build_android }}
+      build_ios: ${{ steps.ver.outputs.build_ios }}
       changelog: ${{ steps.ver.outputs.changelog }}
       has_changelog: ${{ steps.ver.outputs.has_changelog }}
     steps:
@@ -63,6 +75,8 @@ jobs:
         env:
           INPUT_TYPE: ${{ github.event.inputs.build_type }}
           INPUT_VERSION: ${{ github.event.inputs.release_version }}
+          INPUT_BUILD_ANDROID: ${{ github.event.inputs.build_android }}
+          INPUT_BUILD_IOS: ${{ github.event.inputs.build_ios }}
           INPUT_ANDROID_CHANGELOG: ${{ github.event.inputs.android_changelog }}
           INPUT_IOS_CHANGELOG: ${{ github.event.inputs.ios_changelog }}
         run: |
@@ -119,8 +133,19 @@ jobs:
             fi
           }
 
-          ANDROID_CL=$(format_cl "$INPUT_ANDROID_CHANGELOG" "CHANGELOG_ANDROID.md")
-          IOS_CL=$(format_cl "$INPUT_IOS_CHANGELOG" "CHANGELOG_IOS.md")
+          BUILD_ANDROID="${INPUT_BUILD_ANDROID:-true}"
+          BUILD_IOS="${INPUT_BUILD_IOS:-true}"
+          echo "build_android=${BUILD_ANDROID}" >> "$GITHUB_OUTPUT"
+          echo "build_ios=${BUILD_IOS}" >> "$GITHUB_OUTPUT"
+
+          ANDROID_CL=""
+          if [ "$BUILD_ANDROID" = "true" ]; then
+            ANDROID_CL=$(format_cl "$INPUT_ANDROID_CHANGELOG" "CHANGELOG_ANDROID.md")
+          fi
+          IOS_CL=""
+          if [ "$BUILD_IOS" = "true" ]; then
+            IOS_CL=$(format_cl "$INPUT_IOS_CHANGELOG" "CHANGELOG_IOS.md")
+          fi
           COMBINED_CL=""
           if [ -n "$ANDROID_CL" ]; then
             COMBINED_CL="## Android 更新日志"$'\n'"${ANDROID_CL}"
@@ -148,6 +173,7 @@ jobs:
   build_android:
     name: Build Android APK
     needs: prepare
+    if: needs.prepare.outputs.build_android == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -232,6 +258,7 @@ jobs:
   build_ios:
     name: Build iOS IPA
     needs: prepare
+    if: needs.prepare.outputs.build_ios == 'true'
     runs-on: ${{ github.event.inputs.ios_runner || 'macos-26-intel' }}
 
     steps:
@@ -284,19 +311,69 @@ jobs:
           name: Jools-iOS-IPA
           path: release_files
 
+      - name: Merge Existing Release Changelog
+        id: merge_cl
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag }}
+          NEW_CL: ${{ needs.prepare.outputs.changelog }}
+          BUILD_ANDROID: ${{ needs.prepare.outputs.build_android }}
+          BUILD_IOS: ${{ needs.prepare.outputs.build_ios }}
+        run: |
+          EXISTING_BODY=$(gh release view "$TAG_NAME" --json body -q .body 2>/dev/null || true)
+          MERGED_BODY="$NEW_CL"
+          if [ -n "$EXISTING_BODY" ]; then
+            if [ "$BUILD_ANDROID" = "true" ] && [ "$BUILD_IOS" != "true" ]; then
+              EXISTING_IOS=$(printf '%s\n' "$EXISTING_BODY" | awk '/^## iOS 更新日志/{flag=1} /^## Android 更新日志/{flag=0} flag')
+              if [ -n "$EXISTING_IOS" ]; then
+                if [ -n "$NEW_CL" ]; then
+                  MERGED_BODY="${NEW_CL}"$'\n\n'"${EXISTING_IOS}"
+                else
+                  MERGED_BODY="$EXISTING_BODY"
+                fi
+              elif [ -z "$NEW_CL" ]; then
+                MERGED_BODY="$EXISTING_BODY"
+              fi
+            elif [ "$BUILD_IOS" = "true" ] && [ "$BUILD_ANDROID" != "true" ]; then
+              EXISTING_ANDROID=$(printf '%s\n' "$EXISTING_BODY" | awk '/^## Android 更新日志/{flag=1} /^## iOS 更新日志/{flag=0} flag')
+              if [ -n "$EXISTING_ANDROID" ]; then
+                if [ -n "$NEW_CL" ]; then
+                  MERGED_BODY="${EXISTING_ANDROID}"$'\n\n'"${NEW_CL}"
+                else
+                  MERGED_BODY="$EXISTING_BODY"
+                fi
+              elif [ -z "$NEW_CL" ]; then
+                MERGED_BODY="$EXISTING_BODY"
+              fi
+            elif [ -z "$NEW_CL" ]; then
+              MERGED_BODY="$EXISTING_BODY"
+            fi
+          fi
+          if [ -n "$MERGED_BODY" ]; then
+            {
+              echo "body<<EOF_MERGED_CL"
+              printf '%s\n' "$MERGED_BODY"
+              echo "EOF_MERGED_CL"
+            } >> "$GITHUB_OUTPUT"
+            echo "has_body=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "body=" >> "$GITHUB_OUTPUT"
+            echo "has_body=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish to GitHub Release (with Changelog)
-        if: needs.prepare.outputs.has_changelog == 'true'
+        if: steps.merge_cl.outputs.has_body == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: Jools ${{ needs.prepare.outputs.tag }}
-          body: ${{ needs.prepare.outputs.changelog }}
+          body: ${{ steps.merge_cl.outputs.body }}
           files: release_files/*
           prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
           generate_release_notes: false
 
       - name: Publish to GitHub Release (Auto Notes)
-        if: needs.prepare.outputs.has_changelog != 'true'
+        if: steps.merge_cl.outputs.has_body != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}

@@ -286,6 +286,9 @@ struct PushGitView: View {
     @State private var workflowInputs: [WorkflowInputField] = []
     @State private var workflowInputValues: [String: String] = [:]
     @State private var showRunWorkflowSheet = false
+    @State private var buildAndroidEnabled = true
+    @State private var buildIosEnabled = true
+    @State private var latestReleaseStatus: LatestReleaseStatus? = nil
     @State private var isDispatching = false
 
     @State private var workflowRuns: [WorkflowRunInfo] = []
@@ -888,6 +891,10 @@ struct PushGitView: View {
             return
         }
         selectedWorkflow = wf
+        let relStatus = await engine.fetchLatestReleaseStatus(pat, repo: targetRepo)
+        latestReleaseStatus = relStatus
+        buildAndroidEnabled = relStatus?.defaultBuildAndroid ?? true
+        buildIosEnabled = relStatus?.defaultBuildIos ?? true
         let nextVer = await engine.fetchNextReleaseVersion(pat, repo: targetRepo)
         async let androidClTask = engine.fetchChangelog(pat, repo: targetRepo, branch: branch, file: "CHANGELOG_ANDROID.md")
         async let iosClTask = engine.fetchChangelog(pat, repo: targetRepo, branch: branch, file: "CHANGELOG_IOS.md")
@@ -897,7 +904,11 @@ struct PushGitView: View {
         workflowInputValues = [:]
         for f in fields {
             let k = f.key.lowercased()
-            if !f.options.isEmpty {
+            if k == "build_android" {
+                workflowInputValues[f.key] = buildAndroidEnabled ? "true" : "false"
+            } else if k == "build_ios" {
+                workflowInputValues[f.key] = buildIosEnabled ? "true" : "false"
+            } else if !f.options.isEmpty {
                 workflowInputValues[f.key] = f.options.contains(f.defaultValue) ? f.defaultValue : f.options[0]
             } else if k.contains("version"), let nextVer {
                 workflowInputValues[f.key] = nextVer
@@ -968,8 +979,56 @@ struct PushGitView: View {
     private var runWorkflowSheet: some View {
         NavigationStack {
             Form {
+                if workflowInputs.contains(where: {
+                    let k = $0.key.lowercased()
+                    return k == "build_android" || k == "build_ios" || k.contains("android") || k.contains("ios")
+                }) {
+                    Section("构建平台") {
+                        if let relStatus = latestReleaseStatus, relStatus.isPartial {
+                            Text(relStatus.hasApk
+                                 ? "上一版 \(relStatus.tagName) 已有 APK，缺 IPA，默认仅补充构建 iOS"
+                                 : "上一版 \(relStatus.tagName) 已有 IPA，缺 APK，默认仅补充构建 Android")
+                            .font(.system(size: 12))
+                            .foregroundColor(.accentColor)
+                        }
+                        Toggle(isOn: Binding(
+                            get: { buildAndroidEnabled },
+                            set: { v in
+                                buildAndroidEnabled = v
+                                workflowInputValues["build_android"] = v ? "true" : "false"
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("构建 Android (APK)").font(.system(size: 14, weight: .medium)).lineLimit(1)
+                                if let relStatus = latestReleaseStatus, relStatus.isPartial, relStatus.hasApk, !buildAndroidEnabled {
+                                    Text("已有安装包，默认跳过（开启可重构建）").font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
+                                }
+                            }
+                        }
+                        Toggle(isOn: Binding(
+                            get: { buildIosEnabled },
+                            set: { v in
+                                buildIosEnabled = v
+                                workflowInputValues["build_ios"] = v ? "true" : "false"
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("构建 iOS (IPA)").font(.system(size: 14, weight: .medium)).lineLimit(1)
+                                if let relStatus = latestReleaseStatus, relStatus.isPartial, relStatus.hasIpa, !buildIosEnabled {
+                                    Text("已有安装包，默认跳过（开启可重构建）").font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+                }
                 Section("分支: \(branch)") {
-                    ForEach(workflowInputs) { field in
+                    ForEach(workflowInputs.filter { field in
+                        let fk = field.key.lowercased()
+                        if fk == "build_android" || fk == "build_ios" { return false }
+                        if fk.contains("android") { return buildAndroidEnabled }
+                        if fk.contains("ios") { return buildIosEnabled }
+                        return true
+                    }) { field in
                         if !field.options.isEmpty {
                             Picker(field.key, selection: Binding(
                                 get: { workflowInputValues[field.key] ?? field.options[0] },
@@ -1015,7 +1074,24 @@ struct PushGitView: View {
                         isDispatching = true
                         Task {
                             do {
-                                try await engine.dispatchWorkflow(pat, repo: targetRepo, workflowId: wf.id, branch: branch, inputs: workflowInputValues)
+                                var finalInputs = workflowInputValues
+                                if workflowInputs.contains(where: { $0.key.lowercased() == "build_android" }) {
+                                    finalInputs["build_android"] = buildAndroidEnabled ? "true" : "false"
+                                }
+                                if workflowInputs.contains(where: { $0.key.lowercased() == "build_ios" }) {
+                                    finalInputs["build_ios"] = buildIosEnabled ? "true" : "false"
+                                }
+                                if !buildAndroidEnabled {
+                                    for k in finalInputs.keys where k.lowercased().contains("android") && k.lowercased().contains("changelog") {
+                                        finalInputs[k] = ""
+                                    }
+                                }
+                                if !buildIosEnabled {
+                                    for k in finalInputs.keys where k.lowercased().contains("ios") && k.lowercased().contains("changelog") {
+                                        finalInputs[k] = ""
+                                    }
+                                }
+                                try await engine.dispatchWorkflow(pat, repo: targetRepo, workflowId: wf.id, branch: branch, inputs: finalInputs)
                                 showRunWorkflowSheet = false
                                 hasPendingBuildAfterPush = false
                                 toastMsg = "已触发构建"
@@ -1032,7 +1108,7 @@ struct PushGitView: View {
                             isDispatching = false
                         }
                     }
-                    .disabled(isDispatching)
+                    .disabled(isDispatching || (!buildAndroidEnabled && !buildIosEnabled))
                 }
             }
         }

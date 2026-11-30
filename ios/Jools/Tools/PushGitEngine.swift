@@ -41,6 +41,16 @@ struct WorkflowInputField: Identifiable, Equatable {
     let options: [String]
 }
 
+struct LatestReleaseStatus: Equatable {
+    let tagName: String
+    let versionName: String
+    let hasApk: Bool
+    let hasIpa: Bool
+    var isPartial: Bool { hasApk != hasIpa }
+    var defaultBuildAndroid: Bool { isPartial ? !hasApk : true }
+    var defaultBuildIos: Bool { isPartial ? !hasIpa : true }
+}
+
 struct WorkflowRunInfo: Identifiable, Equatable {
     let id: Int64
     let runNumber: Int
@@ -305,19 +315,52 @@ final class PushGitEngine: ObservableObject {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
-    func fetchNextReleaseVersion(_ pat: String, repo: String) async -> String? {
+    private func normalizeVersionName(_ tag: String) -> String? {
+        let clean = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            .split(separator: "-", maxSplits: 1)
+            .first
+            .map(String.init) ?? ""
+        var parts = clean.split(separator: ".").compactMap { Int($0) }
+        guard !parts.isEmpty else { return nil }
+        while parts.count < 3 { parts.append(0) }
+        return parts.map(String.init).joined(separator: ".")
+    }
+
+    private func incrementPatchVersion(_ versionName: String) -> String {
+        var parts = versionName.split(separator: ".").compactMap { Int($0) }
+        guard !parts.isEmpty else { return versionName }
+        while parts.count < 3 { parts.append(0) }
+        parts[parts.count - 1] += 1
+        return parts.map(String.init).joined(separator: ".")
+    }
+
+    func fetchLatestReleaseStatus(_ pat: String, repo: String) async -> LatestReleaseStatus? {
         if let d = try? await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/releases/latest", pat: pat, body: nil),
            let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-           let tag = obj["tag_name"] as? String, !tag.isEmpty {
-            let clean = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-            var parts = clean.split(separator: ".").compactMap { Int($0) }
-            if !parts.isEmpty {
-                while parts.count < 3 { parts.append(0) }
-                parts[parts.count - 1] += 1
-                return parts.map(String.init).joined(separator: ".")
+           let tag = obj["tag_name"] as? String,
+           let ver = normalizeVersionName(tag) {
+            let assets = (obj["assets"] as? [[String: Any]]) ?? []
+            var hasApk = false
+            var hasIpa = false
+            for asset in assets {
+                let name = (asset["name"] as? String ?? "").lowercased()
+                if name.hasSuffix(".apk") { hasApk = true }
+                if name.hasSuffix(".ipa") { hasIpa = true }
             }
+            return LatestReleaseStatus(tagName: tag, versionName: ver, hasApk: hasApk, hasIpa: hasIpa)
+        }
+        if let d = try? await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/tags?per_page=1", pat: pat, body: nil),
+           let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]],
+           let tag = arr.first?["name"] as? String,
+           let ver = normalizeVersionName(tag) {
+            return LatestReleaseStatus(tagName: tag, versionName: ver, hasApk: false, hasIpa: false)
         }
         return nil
+    }
+
+    func fetchNextReleaseVersion(_ pat: String, repo: String) async -> String? {
+        guard let status = await fetchLatestReleaseStatus(pat, repo: repo) else { return nil }
+        return status.isPartial ? status.versionName : incrementPatchVersion(status.versionName)
     }
 
     func fetchChangelog(_ pat: String, repo: String, branch: String, file: String = "CHANGELOG_IOS.md") async -> String? {

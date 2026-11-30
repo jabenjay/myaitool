@@ -70,6 +70,17 @@ data class WorkflowInputField(
     val options: List<String> = emptyList()
 )
 
+data class LatestReleaseStatus(
+    val tagName: String,
+    val versionName: String,
+    val hasApk: Boolean,
+    val hasIpa: Boolean
+) {
+    val isPartial: Boolean get() = hasApk != hasIpa
+    val defaultBuildAndroid: Boolean get() = if (isPartial) !hasApk else true
+    val defaultBuildIos: Boolean get() = if (isPartial) !hasIpa else true
+}
+
 data class RepoContentItem(
     val name: String,
     val path: String,
@@ -622,23 +633,52 @@ class PushGitEngine(private val context: Context) {
         }.getOrNull()
     }
 
-    suspend fun fetchNextReleaseVersion(pat: String, ownerRepoInput: String): String? = withContext(Dispatchers.IO) {
+    private fun normalizeVersionName(tag: String): String? {
+        val clean = tag.trim().removePrefix("v").removePrefix("V").substringBefore("-")
+        val parts = clean.split(".").mapNotNull { it.toIntOrNull() }.toMutableList()
+        if (parts.isEmpty()) return null
+        while (parts.size < 3) parts.add(0)
+        return parts.joinToString(".")
+    }
+
+    private fun incrementPatchVersion(versionName: String): String {
+        val parts = versionName.split(".").mapNotNull { it.toIntOrNull() }.toMutableList()
+        if (parts.isEmpty()) return versionName
+        while (parts.size < 3) parts.add(0)
+        parts[parts.lastIndex] = parts.last() + 1
+        return parts.joinToString(".")
+    }
+
+    suspend fun fetchLatestReleaseStatus(pat: String, ownerRepoInput: String): LatestReleaseStatus? = withContext(Dispatchers.IO) {
         runCatching {
             val repo = parseOwnerRepo(ownerRepoInput)
-            val latestTag = runCatching {
+            val releaseObj = runCatching {
                 val resp = apiRequest("GET", "https://api.github.com/repos/$repo/releases/latest", pat, null)
-                JSONObject(resp).optString("tag_name")
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: run {
-                val tagsResp = apiRequest("GET", "https://api.github.com/repos/$repo/tags?per_page=1", pat, null)
-                JSONArray(tagsResp).optJSONObject(0)?.optString("name").orEmpty()
+                JSONObject(resp)
+            }.getOrNull()
+            if (releaseObj != null) {
+                val tag = releaseObj.optString("tag_name")
+                val ver = normalizeVersionName(tag) ?: return@runCatching null
+                val assets = releaseObj.optJSONArray("assets") ?: JSONArray()
+                var hasApk = false
+                var hasIpa = false
+                for (i in 0 until assets.length()) {
+                    val name = assets.optJSONObject(i)?.optString("name").orEmpty().lowercase()
+                    if (name.endsWith(".apk")) hasApk = true
+                    if (name.endsWith(".ipa")) hasIpa = true
+                }
+                return@runCatching LatestReleaseStatus(tag, ver, hasApk, hasIpa)
             }
-            val clean = latestTag.trim().removePrefix("v").removePrefix("V")
-            val parts = clean.split(".").mapNotNull { it.toIntOrNull() }.toMutableList()
-            if (parts.isEmpty()) return@runCatching null
-            while (parts.size < 3) parts.add(0)
-            parts[parts.lastIndex] = parts.last() + 1
-            parts.joinToString(".")
+            val tagsResp = apiRequest("GET", "https://api.github.com/repos/$repo/tags?per_page=1", pat, null)
+            val latestTag = JSONArray(tagsResp).optJSONObject(0)?.optString("name").orEmpty()
+            val ver = normalizeVersionName(latestTag) ?: return@runCatching null
+            LatestReleaseStatus(latestTag, ver, hasApk = false, hasIpa = false)
         }.getOrNull()
+    }
+
+    suspend fun fetchNextReleaseVersion(pat: String, ownerRepoInput: String): String? = withContext(Dispatchers.IO) {
+        val status = fetchLatestReleaseStatus(pat, ownerRepoInput) ?: return@withContext null
+        if (status.isPartial) status.versionName else incrementPatchVersion(status.versionName)
     }
 
     suspend fun cancelWorkflowRun(
