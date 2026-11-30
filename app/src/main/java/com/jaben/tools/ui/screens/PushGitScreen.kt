@@ -1624,6 +1624,36 @@ fun PushGitScreen(
                                                 )
                                             )
                                         }
+                                        if (pat.isNotBlank()) {
+                                            IconButton(
+                                                onClick = {
+                                                    expandedHistoryRunId = run.id
+                                                    historyLogsCache.remove(run.id)
+                                                    loadingLogRunId = run.id
+                                                    scope.launch {
+                                                        engine.fetchFailedRunLog(pat, targetRepo, run.id)
+                                                            .onSuccess { logText ->
+                                                                historyLogsCache[run.id] = logText
+                                                                if (expandedHistoryRunId == run.id && logText.lines().size > 500) {
+                                                                    pendingSaveOversizedRun = run to logText
+                                                                }
+                                                            }
+                                                            .onFailure { err ->
+                                                                historyLogsCache[run.id] = "获取日志失败: ${err.message}"
+                                                            }
+                                                        if (loadingLogRunId == run.id) loadingLogRunId = null
+                                                    }
+                                                },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Refresh,
+                                                    contentDescription = "刷新日志",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                     if (isActiveRun) {
                                         LinearProgressIndicator(
@@ -1661,6 +1691,31 @@ fun PushGitScreen(
                                                         fontWeight = FontWeight.SemiBold,
                                                         modifier = Modifier.weight(1f)
                                                     )
+                                                    if (!isFetchingThisLog && pat.isNotBlank()) {
+                                                        TextButton(
+                                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                            onClick = {
+                                                                loadingLogRunId = run.id
+                                                                historyLogsCache.remove(run.id)
+                                                                scope.launch {
+                                                                    engine.fetchFailedRunLog(pat, targetRepo, run.id)
+                                                                        .onSuccess { logText ->
+                                                                            historyLogsCache[run.id] = logText
+                                                                            if (expandedHistoryRunId == run.id && logText.lines().size > 500) {
+                                                                                pendingSaveOversizedRun = run to logText
+                                                                            }
+                                                                        }
+                                                                        .onFailure { err ->
+                                                                            historyLogsCache[run.id] = "获取日志失败: ${err.message}"
+                                                                        }
+                                                                    if (loadingLogRunId == run.id) loadingLogRunId = null
+                                                                }
+                                                            },
+                                                            modifier = Modifier.height(26.dp)
+                                                        ) {
+                                                            Text("刷新", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
+                                                        }
+                                                    }
                                                     if (cachedLog.isNotBlank()) {
                                                         if (!isOversizedLog) {
                                                             TextButton(

@@ -1297,6 +1297,16 @@ struct BuildHistorySheet: View {
                                         .padding(.vertical, 3)
                                         .background(statusColor.opacity(0.14))
                                         .cornerRadius(6)
+                                    Button {
+                                        logsCache.removeValue(forKey: run.id)
+                                        expandAndFetchLog(for: run, forceRefresh: true)
+                                    } label: {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundColor(.accentColor)
+                                            .frame(width: 26, height: 26)
+                                    }
+                                    .buttonStyle(.borderless)
                                 }
                                 if isActiveRun {
                                     ProgressView()
@@ -1318,6 +1328,11 @@ struct BuildHistorySheet: View {
                                         .foregroundColor(.accentColor)
                                     Spacer()
                                     if !logText.isEmpty {
+                                        Button("刷新") {
+                                            logsCache.removeValue(forKey: run.id)
+                                            expandAndFetchLog(for: run, forceRefresh: true)
+                                        }
+                                        .font(.system(size: 11))
                                         if !isOversized {
                                             Button("复制") { UIPasteboard.general.string = logText }
                                                 .font(.system(size: 11))
