@@ -13,6 +13,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jaben.tools.MainActivity
@@ -24,12 +31,16 @@ import com.jaben.tools.tools.git.BuildMonitorManager
 
 class BuildMonitorService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
+    private val tickerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var tickerJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             isRunning = false
+            tickerJob?.cancel()
+            tickerJob = null
             releaseWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -54,6 +65,7 @@ class BuildMonitorService : Service() {
             startForeground(NOTIF_ID, notif)
         }
         acquireWakeLock()
+        startTicker()
         if (intent == null) {
             AppLogManager.log("BuildMonitorService", "系统重启监听服务，恢复构建轮询")
             BuildMonitorManager.resumeFromServiceRestart(applicationContext)
@@ -63,8 +75,21 @@ class BuildMonitorService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        tickerJob?.cancel()
+        tickerJob = null
         releaseWakeLock()
         super.onDestroy()
+    }
+
+    private fun startTicker() {
+        if (tickerJob?.isActive == true) return
+        tickerJob = tickerScope.launch {
+            while (isActive && isRunning) {
+                delay(1000L)
+                if (!isRunning) break
+                refreshIfRunning(applicationContext)
+            }
+        }
     }
 
     private fun acquireWakeLock() {
@@ -109,12 +134,8 @@ class BuildMonitorService : Service() {
 
         private fun shortChipTextFor(subtitle: String): String {
             return when {
-                subtitle.contains("构建中") -> "构建中"
-                subtitle.contains("排队中") -> "排队中"
-                subtitle.contains("等待") -> "等待中"
-                subtitle.contains("重试") -> "重试中"
                 subtitle.contains("完成") || subtitle.contains("成功") -> "已完成"
-                else -> "监听中"
+                else -> "构建中"
             }
         }
 
@@ -166,16 +187,24 @@ class BuildMonitorService : Service() {
             )
             val useFluidCloud = NotificationPreferences.isFluidCloudEnabled(context)
             val progress = forcedProgress ?: progressFor(subtitle)
+            val elapsedSec = ((System.currentTimeMillis() - sessionStartTimeMs) / 1000L).coerceAtLeast(0L)
+            val chipText = shortChipTextFor(subtitle)
+            val dynamicTitle = "PushGit $chipText"
+            val formattedBody = if (subtitle.contains("\n")) {
+                "$subtitle · 已构建 ${elapsedSec}秒"
+            } else {
+                "$subtitle\n$chipText · 已构建 ${elapsedSec}秒"
+            }
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
                 val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_jools)
                     .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
-                    .setContentTitle("PushGit 构建监听中")
-                    .setContentText(subtitle)
+                    .setContentTitle(dynamicTitle)
+                    .setContentText(formattedBody)
                     .setStyle(
                         Notification.BigTextStyle()
-                            .bigText(subtitle)
-                            .setBigContentTitle("PushGit 构建监听中")
+                            .bigText(formattedBody)
+                            .setBigContentTitle(dynamicTitle)
                     )
                     .setContentIntent(pi)
                     .setOngoing(true)
@@ -184,7 +213,7 @@ class BuildMonitorService : Service() {
                     .setWhen(sessionStartTimeMs)
                     .setUsesChronometer(true)
                     .setCategory(Notification.CATEGORY_PROGRESS)
-                    .setShortCriticalText(shortChipTextFor(subtitle))
+                    .setShortCriticalText(chipText)
                     .setRequestPromotedOngoing(true)
 
                 val extras = Bundle().apply {
@@ -198,11 +227,14 @@ class BuildMonitorService : Service() {
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_jools)
                 .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
-                .setContentTitle("PushGit 构建监听中")
-                .setContentText(subtitle)
+                .setContentTitle(dynamicTitle)
+                .setContentText(formattedBody)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(formattedBody))
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setUsesChronometer(true)
+                .setWhen(sessionStartTimeMs)
                 .setProgress(100, progress, false)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
@@ -211,7 +243,7 @@ class BuildMonitorService : Service() {
         fun postTestLiveUpdate(context: Context): String {
             sessionStartTimeMs = System.currentTimeMillis()
             val nm = ensureChannel(context)
-            val notif = buildNotification(context, "#测试 · Jools Release (构建中 55%)", forcedProgress = 55)
+            val notif = buildNotification(context, "#测试 · Jools Release\n构建中 · ${java.text.SimpleDateFormat(\"HH:mm:ss\", java.util.Locale.getDefault()).format(java.util.Date())}", forcedProgress = 55)
             nm.notify(TEST_NOTIF_ID, notif)
             val canPromoted = NotificationPreferences.canPostPromotedNotifications(context)
             val hasChar = if (Build.VERSION.SDK_INT >= 36) {

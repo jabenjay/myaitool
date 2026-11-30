@@ -266,16 +266,16 @@ object BuildMonitorManager {
                         if (activeRun != null) {
                             gracePollsRemaining.set(0)
                             setMonitoringWindow(appCtx, activeRepo, 5 * 60 * 1000L)
-                            val stLabel = if (activeRun.status == "in_progress") "构建中" else "排队中"
+                            val stLabel = "构建中"
                             BuildMonitorService.updateSubtitle(
                                 appCtx,
-                                "#${activeRun.runNumber} · ${activeRun.name} ($stLabel · ${nowTimeStr()})"
+                                "#${activeRun.runNumber} · ${activeRun.name}\n$stLabel · ${nowTimeStr()}"
                             )
                         } else if (gracePollsRemaining.get() > 0) {
                             val left = gracePollsRemaining.decrementAndGet()
                             BuildMonitorService.updateSubtitle(
                                 appCtx,
-                                "等待工作流启动 ($left · ${nowTimeStr()})"
+                                "等待工作流启动\n构建中 · ${nowTimeStr()}"
                             )
                         } else {
                             AppLogManager.log("BuildMonitor", "无活跃构建任务，停止后台监听")
@@ -286,7 +286,7 @@ object BuildMonitorManager {
                         AppLogManager.log("BuildMonitor", "轮询 GitHub Actions 失败 ($consecutiveErrors/12)")
                         BuildMonitorService.updateSubtitle(
                             appCtx,
-                            "网络探测重试中 ($consecutiveErrors/12 · ${nowTimeStr()})"
+                            "网络探测重试中\n构建中 · ${nowTimeStr()}"
                         )
                         if (gracePollsRemaining.get() > 0) {
                             gracePollsRemaining.decrementAndGet()

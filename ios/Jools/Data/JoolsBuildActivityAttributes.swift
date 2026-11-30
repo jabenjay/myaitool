@@ -10,6 +10,7 @@ struct JoolsBuildActivityAttributes: ActivityAttributes {
         var branch: String
         var isCompleted: Bool
         var isSuccess: Bool
+        var startedAt: Date
         var updatedAt: Date
     }
 

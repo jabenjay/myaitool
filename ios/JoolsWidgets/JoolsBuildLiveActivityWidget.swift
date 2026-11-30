@@ -12,42 +12,46 @@ struct JoolsWidgetsBundle: WidgetBundle {
 struct JoolsBuildLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: JoolsBuildActivityAttributes.self) { context in
-            // Lock screen / banner UI
+            // 锁屏 / 横幅卡片
             HStack(spacing: 12) {
-                Image(systemName: statusIcon(for: context.state))
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(statusColor(for: context.state))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("PushGit \(context.state.shortBadge)")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(context.attributes.repo)
-                            .font(.system(size: 13, weight: .bold))
+                    Text(workflowLine(for: context.state))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.86))
+                        .lineLimit(1)
+
+                    HStack(spacing: 4) {
+                        Text("\(context.state.shortBadge) · \(formatTime(context.state.updatedAt)) · 已构建")
+                            .font(.system(size: 12))
+                            .foregroundColor(.white.opacity(0.72))
                             .lineLimit(1)
-                        if context.state.runNumber > 0 {
-                            Text("#\(context.state.runNumber)")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.secondary)
+                        if context.state.isCompleted {
+                            Text("\(max(0, Int(context.state.updatedAt.timeIntervalSince(context.state.startedAt))))秒")
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                .foregroundColor(.white.opacity(0.72))
+                        } else {
+                            Text(context.state.startedAt, style: .timer)
+                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                .foregroundColor(.white.opacity(0.88))
+                                .frame(minWidth: 36, alignment: .leading)
                         }
                     }
-                    Text(context.state.statusText)
-                        .font(.system(size: 12.5))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
                 }
 
-                Spacer()
+                Spacer(minLength: 8)
 
-                Text(context.state.shortBadge)
-                    .font(.system(size: 11.5, weight: .bold))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(statusColor(for: context.state).opacity(0.18))
-                    .foregroundColor(statusColor(for: context.state))
-                    .clipShape(Capsule())
+                Image(systemName: "briefcase.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
-            .activityBackgroundTint(Color.black.opacity(0.82))
+            .activityBackgroundTint(Color.black.opacity(0.86))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
@@ -55,8 +59,9 @@ struct JoolsBuildLiveActivityWidget: Widget {
                     HStack(spacing: 6) {
                         Image(systemName: statusIcon(for: context.state))
                             .foregroundColor(statusColor(for: context.state))
-                        Text(context.state.runNumber > 0 ? "#\(context.state.runNumber)" : "PushGit")
-                            .font(.system(size: 13, weight: .bold))
+                        Text("PushGit \(context.state.shortBadge)")
+                            .font(.system(size: 14, weight: .bold))
+                            .lineLimit(1)
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
@@ -66,13 +71,25 @@ struct JoolsBuildLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("\(context.attributes.repo) · \(context.state.workflowName)")
-                            .font(.system(size: 12, weight: .semibold))
+                        Text(workflowLine(for: context.state))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
-                        Text(context.state.statusText)
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text("\(context.state.shortBadge) · \(formatTime(context.state.updatedAt)) · 已构建")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                            if context.state.isCompleted {
+                                Text("\(max(0, Int(context.state.updatedAt.timeIntervalSince(context.state.startedAt))))秒")
+                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                    .foregroundColor(.secondary)
+                            } else {
+                                Text(context.state.startedAt, style: .timer)
+                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                    .foregroundColor(.primary)
+                                    .frame(minWidth: 34, alignment: .leading)
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -80,14 +97,34 @@ struct JoolsBuildLiveActivityWidget: Widget {
                 Image(systemName: statusIcon(for: context.state))
                     .foregroundColor(statusColor(for: context.state))
             } compactTrailing: {
-                Text(context.state.shortBadge)
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(statusColor(for: context.state))
+                if context.state.isCompleted {
+                    Text(context.state.shortBadge)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(statusColor(for: context.state))
+                } else {
+                    Text(context.state.startedAt, style: .timer)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundColor(statusColor(for: context.state))
+                        .frame(maxWidth: 42)
+                }
             } minimal: {
                 Image(systemName: statusIcon(for: context.state))
                     .foregroundColor(statusColor(for: context.state))
             }
         }
+    }
+
+    private func workflowLine(for state: JoolsBuildActivityAttributes.ContentState) -> String {
+        if state.runNumber > 0 {
+            return "#\(state.runNumber) · \(state.workflowName)"
+        }
+        return state.workflowName
+    }
+
+    private func formatTime(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: date)
     }
 
     private func statusIcon(for state: JoolsBuildActivityAttributes.ContentState) -> String {

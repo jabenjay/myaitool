@@ -11,6 +11,7 @@ final class IosBuildMonitorManager {
     private var hasSeeded = false
     private var pollTask: Task<Void, Never>?
     private var currentActivity: Activity<JoolsBuildActivityAttributes>?
+    private var sessionStartDate: Date = Date()
 
     private init() {}
 
@@ -30,12 +31,10 @@ final class IosBuildMonitorManager {
             let isOk = r.conclusion == "success"
             let badge: String
             switch key {
-            case "queued": badge = "排队中"
-            case "in_progress": badge = "构建中"
             case "completed:success": badge = "成功"
             case "completed:failure": badge = "失败"
             case "completed:cancelled": badge = "已取消"
-            default: badge = isDone ? "完成" : "运行中"
+            default: badge = isDone ? "完成" : "构建中"
             }
             state = JoolsBuildActivityAttributes.ContentState(
                 statusText: Self.formatStatusBody(key, branch: r.branch),
@@ -45,17 +44,19 @@ final class IosBuildMonitorManager {
                 branch: r.branch,
                 isCompleted: isDone,
                 isSuccess: isOk,
+                startedAt: sessionStartDate,
                 updatedAt: Date()
             )
         } else {
             state = JoolsBuildActivityAttributes.ContentState(
                 statusText: fallbackText ?? "正在等待工作流启动...",
-                shortBadge: "监听中",
+                shortBadge: "构建中",
                 runNumber: 0,
                 workflowName: "GitHub Actions",
                 branch: "main",
                 isCompleted: false,
                 isSuccess: false,
+                startedAt: sessionStartDate,
                 updatedAt: Date()
             )
         }
@@ -150,6 +151,7 @@ final class IosBuildMonitorManager {
             branch: "main",
             isCompleted: false,
             isSuccess: false,
+            startedAt: sessionStartDate,
             updatedAt: Date()
         )
         if let act = currentActivity ?? Activity<JoolsBuildActivityAttributes>.activities.first {
@@ -174,6 +176,7 @@ final class IosBuildMonitorManager {
     func startMonitoringAfterDispatch(pat: String, repo: String, engine: PushGitEngine) {
         guard !pat.isEmpty, !repo.isEmpty else { return }
         guard IosNotificationPreferences.shared.buildMonitorEnabled else { return }
+        sessionStartDate = Date()
         syncLiveActivity(repo: repo, run: nil, fallbackText: "已触发工作流，等待启动...")
         ensurePolling(pat: pat, repo: repo, engine: engine, gracePolls: 24)
     }
