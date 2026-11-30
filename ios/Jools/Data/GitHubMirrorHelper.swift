@@ -25,6 +25,12 @@ enum GitHubMirrorHelper {
             lower.hasPrefix("https://objects.githubusercontent.com/")
     }
 
+    static func buildFallbackMirrorURLs(_ rawUrl: String) -> [String] {
+        let baseUrl = unwrapMirrorUrl(rawUrl)
+        guard isGitHubUrl(baseUrl) else { return [] }
+        return mirrorPrefixes.map { $0 + baseUrl }
+    }
+
     @MainActor
     static func buildCandidateURLs(_ rawUrl: String) -> [String] {
         let baseUrl = unwrapMirrorUrl(rawUrl)

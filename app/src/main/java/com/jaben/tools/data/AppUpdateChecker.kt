@@ -24,7 +24,8 @@ enum class UpdateChannel(val key: String, val label: String) {
     RELEASE("release", "release"),
     PRERELEASE("prerelease", "prerelease"),
     BETA("beta", "beta"),
-    DEBUG("debug", "debug");
+    DEBUG("debug", "debug"),
+    NONE("none", "不更新");
 
     companion object {
         fun fromKey(key: String?): UpdateChannel =
@@ -79,6 +80,7 @@ object AppUpdateChecker {
             UpdateChannel.PRERELEASE -> tag.contains("-pre") || (isPre && !tag.contains("beta") && !tag.contains("debug"))
             UpdateChannel.BETA -> tag.contains("beta")
             UpdateChannel.DEBUG -> tag.contains("debug")
+            UpdateChannel.NONE -> false
         }
     }
 
@@ -89,6 +91,9 @@ object AppUpdateChecker {
     ): UpdateCheckResult =
         withContext(Dispatchers.IO) {
             val current = getCurrentVersionName(context)
+            if (channel == UpdateChannel.NONE) {
+                return@withContext UpdateCheckResult.UpToDate(current)
+            }
             var conn: HttpURLConnection? = null
             try {
                 val url = URL(RELEASES_LIST_API)

@@ -107,7 +107,8 @@ data class LegadoSavedImport(
     val name: String,
     val jsonText: String,
     val sourceCount: Int,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val sourceUrl: String = ""
 )
 
 object LegadoBookSourceManager {
@@ -120,22 +121,22 @@ object LegadoBookSourceManager {
     private const val SOURCES_FILE = "legado_book_sources.json"
     private const val SAVED_IMPORTS_FILE = "legado_saved_imports.json"
 
-    const val DEFAULT_SUBSCRIPTION_URL = "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json"
+    const val DEFAULT_SUBSCRIPTION_URL = "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json"
     private val FALLBACK_SUBSCRIPTION_URLS = listOf(
-        "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
-        "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
-        "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
+        "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
+        "https://cdn.jsdmirror.com/gh/shidahuilang/shuyuan-bak@main/good.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/main/good.json",
         "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
         "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan"
     )
 
     val PRESET_SUBSCRIPTIONS = listOf(
         LegadoPresetSubscription(
-            name = "默认书源 (20260925)",
+            name = "默认书源",
             urls = listOf(
-                "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
-                "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
-                "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json"
+                "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
+                "https://cdn.jsdmirror.com/gh/shidahuilang/shuyuan-bak@main/good.json",
+                "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/main/good.json"
             )
         ),
         LegadoPresetSubscription(
@@ -226,9 +227,9 @@ object LegadoBookSourceManager {
 
     fun getActiveSourceName(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_ACTIVE_SOURCE_NAME, "默认书源 (20260925)")
-            ?.ifBlank { "默认书源 (20260925)" }
-            ?: "默认书源 (20260925)"
+        return prefs.getString(KEY_ACTIVE_SOURCE_NAME, "默认书源")
+            ?.ifBlank { "默认书源" }
+            ?: "默认书源"
     }
 
     fun setActiveSourceName(context: Context, name: String) {
@@ -464,7 +465,8 @@ object LegadoBookSourceManager {
                     name = name,
                     jsonText = jsonText,
                     sourceCount = o.optInt("sourceCount", 0),
-                    updatedAt = o.optLong("updatedAt", 0L)
+                    updatedAt = o.optLong("updatedAt", 0L),
+                    sourceUrl = o.optString("sourceUrl", "").trim()
                 )
             }.sortedByDescending { it.updatedAt }
         }.getOrElse { emptyList() }
@@ -480,6 +482,7 @@ object LegadoBookSourceManager {
                     put("jsonText", item.jsonText)
                     put("sourceCount", item.sourceCount)
                     put("updatedAt", item.updatedAt)
+                    put("sourceUrl", item.sourceUrl)
                 })
             }
             File(context.applicationContext.filesDir, SAVED_IMPORTS_FILE).writeText(arr.toString())
@@ -494,6 +497,109 @@ object LegadoBookSourceManager {
         }
         saveSavedImports(context, updated)
         return updated
+    }
+
+    fun updateSavedImportConfig(
+        context: Context,
+        id: String,
+        newName: String,
+        newJsonText: String
+    ): Result<List<LegadoBookSource>> {
+        return runCatching {
+            val parsed = parseSourcesJson(newJsonText)
+            require(parsed.isNotEmpty()) { "未解析到有效书源 JSON" }
+            val cleanName = newName.trim().ifBlank { "自定义导入" }
+            val now = System.currentTimeMillis()
+            val curList = loadSavedImports(context)
+            val oldName = curList.firstOrNull { it.id == id }?.name
+            val updated = curList.map {
+                if (it.id == id) it.copy(name = cleanName, jsonText = newJsonText, sourceCount = parsed.size, updatedAt = now)
+                else it
+            }
+            saveSavedImports(context, updated)
+            if (oldName != null && getActiveSourceName(context) == oldName) {
+                saveSources(context, parsed)
+                setActiveSourceName(context, cleanName)
+            }
+            parsed
+        }
+    }
+
+    suspend fun updateSavedImportFromUrl(
+        context: Context,
+        id: String,
+        newName: String,
+        newUrl: String,
+        onStatus: ((String) -> Unit)? = null
+    ): Result<List<LegadoBookSource>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanUrl = newUrl.trim()
+            require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) { "请输入有效的 http/https 订阅链接" }
+            onStatus?.invoke("正在连接订阅地址...")
+            val progressCb: (Long, Long) -> Unit = { downloaded, total ->
+                ensureActive()
+                val dlMb = String.format(java.util.Locale.US, "%.2f MB", downloaded / (1024.0 * 1024.0))
+                if (total > 0L) {
+                    val totMb = String.format(java.util.Locale.US, "%.2f MB", total / (1024.0 * 1024.0))
+                    val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                    onStatus?.invoke("正在下载 $pct% ($dlMb / $totMb)")
+                } else {
+                    onStatus?.invoke("正在下载 ($dlMb)...")
+                }
+            }
+            val isGitHub = GitHubMirrorHelper.isGitHubResourceUrl(cleanUrl)
+            val raw = try {
+                httpGetSubscription(
+                    urlStr = cleanUrl,
+                    connectTimeoutMs = if (isGitHub) 8_000 else 20_000,
+                    readTimeoutMs = if (isGitHub) 10_000 else 60_000,
+                    onProgress = progressCb
+                )
+            } catch (directErr: Throwable) {
+                if (directErr is kotlinx.coroutines.CancellationException) throw directErr
+                val mirrors = GitHubMirrorHelper.buildFallbackMirrorUrls(cleanUrl)
+                if (mirrors.isEmpty()) throw directErr
+                var mirrorResult: String? = null
+                var lastErr: Throwable = directErr
+                for ((idx, mUrl) in mirrors.withIndex()) {
+                    ensureActive()
+                    onStatus?.invoke("直连超时，正在尝试 GitHub 加速节点 (${idx + 1}/${mirrors.size})...")
+                    try {
+                        mirrorResult = httpGetSubscription(
+                            urlStr = mUrl,
+                            connectTimeoutMs = 15_000,
+                            readTimeoutMs = 60_000,
+                            onProgress = progressCb
+                        )
+                        break
+                    } catch (e: Throwable) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        lastErr = e
+                    }
+                }
+                mirrorResult ?: throw lastErr
+            }
+            ensureActive()
+            onStatus?.invoke("正在解析并保存书源...")
+            val parsed = parseSourcesJson(raw)
+            require(parsed.isNotEmpty()) { "未解析到有效书源 JSON" }
+            val cleanName = newName.trim().ifBlank {
+                runCatching { URI(cleanUrl).host?.removePrefix("www.") }.getOrNull()?.takeIf { it.isNotBlank() } ?: "订阅链接"
+            }
+            val now = System.currentTimeMillis()
+            val curList = loadSavedImports(context)
+            val oldName = curList.firstOrNull { it.id == id }?.name
+            val updated = curList.map {
+                if (it.id == id) it.copy(name = cleanName, jsonText = raw, sourceCount = parsed.size, updatedAt = now, sourceUrl = cleanUrl)
+                else it
+            }
+            saveSavedImports(context, updated)
+            if (oldName != null && getActiveSourceName(context) == oldName) {
+                saveSources(context, parsed)
+                setActiveSourceName(context, cleanName)
+            }
+            parsed
+        }
     }
 
     data class LegadoSubscriptionItem(
@@ -585,7 +691,7 @@ object LegadoBookSourceManager {
             val cleanUrl = url.trim()
             require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) { "请输入有效的 http/https 订阅链接" }
             onStatus?.invoke("正在连接订阅地址...")
-            val raw = httpGetSubscription(cleanUrl) { downloaded, total ->
+            val progressCb: (Long, Long) -> Unit = { downloaded, total ->
                 ensureActive()
                 val dlMb = String.format(java.util.Locale.US, "%.2f MB", downloaded / (1024.0 * 1024.0))
                 if (total > 0L) {
@@ -596,25 +702,59 @@ object LegadoBookSourceManager {
                     onStatus?.invoke("正在下载 ($dlMb)...")
                 }
             }
+            val isGitHub = GitHubMirrorHelper.isGitHubResourceUrl(cleanUrl)
+            val raw = try {
+                httpGetSubscription(
+                    urlStr = cleanUrl,
+                    connectTimeoutMs = if (isGitHub) 8_000 else 20_000,
+                    readTimeoutMs = if (isGitHub) 10_000 else 60_000,
+                    onProgress = progressCb
+                )
+            } catch (directErr: Throwable) {
+                if (directErr is kotlinx.coroutines.CancellationException) throw directErr
+                val mirrors = GitHubMirrorHelper.buildFallbackMirrorUrls(cleanUrl)
+                if (mirrors.isEmpty()) throw directErr
+                var mirrorResult: String? = null
+                var lastErr: Throwable = directErr
+                for ((idx, mUrl) in mirrors.withIndex()) {
+                    ensureActive()
+                    onStatus?.invoke("直连超时，正在尝试 GitHub 加速节点 (${idx + 1}/${mirrors.size})...")
+                    try {
+                        mirrorResult = httpGetSubscription(
+                            urlStr = mUrl,
+                            connectTimeoutMs = 15_000,
+                            readTimeoutMs = 60_000,
+                            onProgress = progressCb
+                        )
+                        break
+                    } catch (e: Throwable) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        lastErr = e
+                    }
+                }
+                mirrorResult ?: throw lastErr
+            }
             ensureActive()
             onStatus?.invoke("正在解析并保存书源...")
             val fallbackName = importName?.trim()?.takeIf { it.isNotBlank() }
                 ?: runCatching { URI(cleanUrl).host?.removePrefix("www.") }.getOrNull()?.takeIf { it.isNotBlank() }
                 ?: "订阅链接"
-            importSourcesFromText(context, raw, fallbackName).getOrThrow()
+            importSourcesFromText(context, raw, fallbackName, cleanUrl).getOrThrow()
         }
     }
 
     private fun httpGetSubscription(
         urlStr: String,
+        connectTimeoutMs: Int = 20_000,
+        readTimeoutMs: Int = 60_000,
         onProgress: ((Long, Long) -> Unit)? = null
     ): String {
         var cur = urlStr
         for (hop in 0 until 6) {
             val conn = (URL(cur).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 20_000
-                readTimeout = 60_000
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
                 setRequestProperty("Accept", "application/json, text/plain, */*")
@@ -668,7 +808,8 @@ object LegadoBookSourceManager {
     fun importSourcesFromText(
         context: Context,
         jsonText: String,
-        importName: String? = null
+        importName: String? = null,
+        sourceUrl: String = ""
     ): Result<List<LegadoBookSource>> {
         return runCatching {
             val parsed = parseSourcesJson(jsonText)
@@ -689,7 +830,8 @@ object LegadoBookSourceManager {
                     name = cleanName,
                     jsonText = jsonText,
                     sourceCount = parsed.size,
-                    updatedAt = now
+                    updatedAt = now,
+                    sourceUrl = sourceUrl.trim()
                 )
             )
             saveSavedImports(context, current)

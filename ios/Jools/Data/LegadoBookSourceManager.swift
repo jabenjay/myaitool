@@ -89,31 +89,55 @@ struct LegadoPresetSubscription: Identifiable, Equatable {
 struct LegadoSavedImport: Codable, Identifiable, Equatable {
     let id: String
     var name: String
-    let jsonText: String
-    let sourceCount: Int
-    let updatedAt: TimeInterval
+    var jsonText: String
+    var sourceCount: Int
+    var updatedAt: TimeInterval
+    var sourceUrl: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, jsonText, sourceCount, updatedAt, sourceUrl
+    }
+
+    init(id: String, name: String, jsonText: String, sourceCount: Int, updatedAt: TimeInterval, sourceUrl: String = "") {
+        self.id = id
+        self.name = name
+        self.jsonText = jsonText
+        self.sourceCount = sourceCount
+        self.updatedAt = updatedAt
+        self.sourceUrl = sourceUrl
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        jsonText = try c.decode(String.self, forKey: .jsonText)
+        sourceCount = try c.decode(Int.self, forKey: .sourceCount)
+        updatedAt = try c.decode(TimeInterval.self, forKey: .updatedAt)
+        sourceUrl = try c.decodeIfPresent(String.self, forKey: .sourceUrl) ?? ""
+    }
 }
 
 @MainActor
 final class LegadoBookSourceManager {
     static let shared = LegadoBookSourceManager()
 
-    static let defaultSubscriptionUrl = "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json"
+    static let defaultSubscriptionUrl = "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json"
     private let fallbackSubscriptionUrls = [
-        "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
-        "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
-        "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
+        "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
+        "https://cdn.jsdmirror.com/gh/shidahuilang/shuyuan-bak@main/good.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/main/good.json",
         "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
         "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan"
     ]
 
     static let presetSubscriptions: [LegadoPresetSubscription] = [
         LegadoPresetSubscription(
-            name: "默认书源 (20260925)",
+            name: "默认书源",
             urls: [
-                "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
-                "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
-                "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json"
+                "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
+                "https://cdn.jsdmirror.com/gh/shidahuilang/shuyuan-bak@main/good.json",
+                "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/main/good.json"
             ]
         ),
         LegadoPresetSubscription(
@@ -221,7 +245,7 @@ final class LegadoBookSourceManager {
     var activeSourceName: String {
         get {
             let v = UserDefaults.standard.string(forKey: keyActiveName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return v.isEmpty ? "默认书源 (20260925)" : v
+            return v.isEmpty ? "默认书源" : v
         }
         set {
             UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: keyActiveName)
@@ -443,6 +467,121 @@ final class LegadoBookSourceManager {
         return list
     }
 
+    func updateSavedImportConfig(id: String, newName: String, newJsonText: String) async throws -> [LegadoBookSource] {
+        let parsed = try await Task.detached(priority: .userInitiated) {
+            Self.parseSourcesJsonStatic(newJsonText)
+        }.value
+        guard !parsed.isEmpty else {
+            throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "未解析到有效书源 JSON"])
+        }
+        let cleanName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = cleanName.isEmpty ? "自定义导入" : cleanName
+        var list = loadSavedImports()
+        var oldName: String?
+        let now = Date().timeIntervalSince1970
+        for i in list.indices where list[i].id == id {
+            oldName = list[i].name
+            list[i].name = finalName
+            list[i].jsonText = newJsonText
+            list[i].sourceCount = parsed.count
+            list[i].updatedAt = now
+        }
+        let iURL = savedImportsFileURL
+        let snapshot = list
+        await Task.detached(priority: .userInitiated) {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: iURL, options: .atomic)
+            }
+        }.value
+        if let old = oldName, activeSourceName == old {
+            saveSources(parsed)
+            activeSourceName = finalName
+        }
+        return parsed
+    }
+
+    func updateSavedImportFromUrl(id: String, newName: String, newUrl: String) async throws -> [LegadoBookSource] {
+        let cleanUrl = newUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanUrl.hasPrefix("http://") || cleanUrl.hasPrefix("https://"),
+              let url = URL(string: cleanUrl) else {
+            throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "请输入有效的 http/https 订阅链接"])
+        }
+        let (raw, parsed): (String, [LegadoBookSource]) = try await Task.detached(priority: .userInitiated) {
+            func fetchData(targetUrl: URL, timeout: TimeInterval) async throws -> Data {
+                var req = URLRequest(url: targetUrl, timeoutInterval: timeout)
+                req.httpMethod = "GET"
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
+                req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw NSError(domain: "Legado", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
+                }
+                return data
+            }
+            let isGitHub = GitHubMirrorHelper.isGitHubUrl(cleanUrl)
+            let data: Data
+            do {
+                data = try await fetchData(targetUrl: url, timeout: isGitHub ? 8 : 60)
+            } catch {
+                let mirrors = GitHubMirrorHelper.buildFallbackMirrorURLs(cleanUrl)
+                guard !mirrors.isEmpty else { throw error }
+                var mirrorData: Data?
+                var lastErr: Error = error
+                for mStr in mirrors {
+                    guard let mUrl = URL(string: mStr) else { continue }
+                    do {
+                        mirrorData = try await fetchData(targetUrl: mUrl, timeout: 60)
+                        break
+                    } catch let e {
+                        lastErr = e
+                    }
+                }
+                guard let okData = mirrorData else { throw lastErr }
+                data = okData
+            }
+            var text = ""
+            if let utf8 = String(data: data, encoding: .utf8), !utf8.prefix(2048).lowercased().contains("charset=gb") {
+                text = utf8
+            } else {
+                let cfEnc = CFStringEncodings.GB_18030_2000
+                let nsEnc = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(cfEnc.rawValue))
+                text = String(data: data, encoding: String.Encoding(rawValue: nsEnc)) ?? String(data: data, encoding: .utf8) ?? ""
+            }
+            if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+            let list = Self.parseSourcesJsonStatic(text)
+            guard !list.isEmpty else {
+                throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "未解析到有效书源 JSON"])
+            }
+            return (text, list)
+        }.value
+
+        let cleanName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = cleanName.isEmpty ? (url.host?.replacingOccurrences(of: "www.", with: "") ?? "订阅链接") : cleanName
+        var list = loadSavedImports()
+        var oldName: String?
+        let now = Date().timeIntervalSince1970
+        for i in list.indices where list[i].id == id {
+            oldName = list[i].name
+            list[i].name = finalName
+            list[i].jsonText = raw
+            list[i].sourceCount = parsed.count
+            list[i].updatedAt = now
+            list[i].sourceUrl = cleanUrl
+        }
+        let iURL = savedImportsFileURL
+        let snapshot = list
+        await Task.detached(priority: .userInitiated) {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: iURL, options: .atomic)
+            }
+        }.value
+        if let old = oldName, activeSourceName == old {
+            saveSources(parsed)
+            activeSourceName = finalName
+        }
+        return parsed
+    }
+
     struct LegadoSubscriptionItem: Identifiable, Equatable {
         let id: String
         let isPreset: Bool
@@ -532,13 +671,38 @@ final class LegadoBookSourceManager {
         let fallbackName = !trimmedName.isEmpty ? trimmedName : (url.host?.replacingOccurrences(of: "www.", with: "") ?? "订阅链接")
 
         let (raw, parsed): (String, [LegadoBookSource]) = try await Task.detached(priority: .userInitiated) {
-            var req = URLRequest(url: url, timeoutInterval: 60)
-            req.httpMethod = "GET"
-            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
-            req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                throw NSError(domain: "Legado", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
+            func fetchData(targetUrl: URL, timeout: TimeInterval) async throws -> Data {
+                var req = URLRequest(url: targetUrl, timeoutInterval: timeout)
+                req.httpMethod = "GET"
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
+                req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw NSError(domain: "Legado", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
+                }
+                return data
+            }
+
+            let isGitHub = GitHubMirrorHelper.isGitHubUrl(cleanUrl)
+            let data: Data
+            do {
+                data = try await fetchData(targetUrl: url, timeout: isGitHub ? 8 : 60)
+            } catch {
+                let mirrors = GitHubMirrorHelper.buildFallbackMirrorURLs(cleanUrl)
+                guard !mirrors.isEmpty else { throw error }
+                var mirrorData: Data?
+                var lastErr: Error = error
+                for mStr in mirrors {
+                    guard let mUrl = URL(string: mStr) else { continue }
+                    do {
+                        mirrorData = try await fetchData(targetUrl: mUrl, timeout: 60)
+                        break
+                    } catch let e {
+                        lastErr = e
+                    }
+                }
+                guard let okData = mirrorData else { throw lastErr }
+                data = okData
             }
             var text = ""
             if let utf8 = String(data: data, encoding: .utf8), !utf8.prefix(2048).lowercased().contains("charset=gb") {
@@ -556,10 +720,10 @@ final class LegadoBookSourceManager {
             return (text, list)
         }.value
 
-        return try await commitImportedSources(rawText: raw, parsed: parsed, importName: fallbackName)
+        return try await commitImportedSources(rawText: raw, parsed: parsed, importName: fallbackName, sourceUrl: cleanUrl)
     }
 
-    private func commitImportedSources(rawText: String, parsed: [LegadoBookSource], importName: String) async throws -> [LegadoBookSource] {
+    private func commitImportedSources(rawText: String, parsed: [LegadoBookSource], importName: String, sourceUrl: String = "") async throws -> [LegadoBookSource] {
         let sURL = sourcesFileURL
         let iURL = savedImportsFileURL
         let existingImports = loadSavedImports()
@@ -569,7 +733,8 @@ final class LegadoBookSourceManager {
             name: importName,
             jsonText: rawText,
             sourceCount: parsed.count,
-            updatedAt: now
+            updatedAt: now,
+            sourceUrl: sourceUrl
         )
         var updatedImports = existingImports
         updatedImports.insert(newImport, at: 0)

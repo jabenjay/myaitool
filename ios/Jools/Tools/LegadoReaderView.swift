@@ -40,7 +40,11 @@ struct LegadoReaderView: View {
     @State private var pasteSubUrl = ""
     @State private var isImportingSubUrl = false
     @State private var renamingImport: LegadoSavedImport?
+    @State private var deletingSubscriptionTarget: LegadoBookSourceManager.LegadoSubscriptionItem? = nil
     @State private var renameImportDraft = ""
+    @State private var editImportUrlDraft = ""
+    @State private var editImportJsonDraft = ""
+    @State private var isSavingEditedImport = false
     @State private var pasteJsonText = ""
     @State private var toastMsg: String?
 
@@ -773,16 +777,8 @@ struct LegadoReaderView: View {
             .sheet(isPresented: $showPasteJsonAlert) {
                 pasteJsonSheetContent
             }
-            .alert("修改订阅名称", isPresented: Binding(get: { renamingImport != nil }, set: { if !$0 { renamingImport = nil } })) {
-                TextField("订阅名称", text: $renameImportDraft)
-                Button("保存") {
-                    if let target = renamingImport {
-                        savedImports = LegadoBookSourceManager.shared.renameSavedImport(id: target.id, newName: renameImportDraft)
-                        orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
-                    }
-                    renamingImport = nil
-                }
-                Button("取消", role: .cancel) { renamingImport = nil }
+            .sheet(item: $renamingImport) { target in
+                editSavedImportSheetContent(target)
             }
         }
     }
@@ -864,6 +860,8 @@ struct LegadoReaderView: View {
                                     toastMsg = "默认源不允许编辑"
                                 } else if let imp = item.savedImport {
                                     renameImportDraft = imp.name
+                                    editImportUrlDraft = imp.sourceUrl
+                                    editImportJsonDraft = imp.jsonText
                                     renamingImport = imp
                                 }
                             } label: {
@@ -873,14 +871,7 @@ struct LegadoReaderView: View {
                             }
                             .buttonStyle(.borderless)
                             Button(role: .destructive) {
-                                if item.isPreset {
-                                    LegadoBookSourceManager.shared.deletePresetSubscription(name: item.name)
-                                    orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
-                                    toastMsg = "已删除默认源「\(item.name)」"
-                                } else if let imp = item.savedImport {
-                                    savedImports = LegadoBookSourceManager.shared.deleteSavedImport(id: imp.id)
-                                    orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
-                                }
+                                deletingSubscriptionTarget = item
                             } label: {
                                 Image(systemName: "trash").font(.system(size: 14)).foregroundColor(.red)
                             }
@@ -899,6 +890,32 @@ struct LegadoReaderView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { showSourcePickerSheet = false }
                 }
+            }
+            .alert(
+                "确认删除订阅源",
+                isPresented: Binding(
+                    get: { deletingSubscriptionTarget != nil },
+                    set: { if !$0 { deletingSubscriptionTarget = nil } }
+                ),
+                presenting: deletingSubscriptionTarget
+            ) { target in
+                Button("删除", role: .destructive) {
+                    if target.isPreset {
+                        LegadoBookSourceManager.shared.deletePresetSubscription(name: target.name)
+                        orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
+                        toastMsg = "已删除默认源「\(target.name)」"
+                    } else if let imp = target.savedImport {
+                        savedImports = LegadoBookSourceManager.shared.deleteSavedImport(id: imp.id)
+                        orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
+                        toastMsg = "已删除「\(target.name)」"
+                    }
+                    deletingSubscriptionTarget = nil
+                }
+                Button("取消", role: .cancel) {
+                    deletingSubscriptionTarget = nil
+                }
+            } message: { target in
+                Text("确定要删除「\(target.name)」吗？")
             }
         }
     }
@@ -1025,6 +1042,105 @@ struct LegadoReaderView: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder
+    private func editSavedImportSheetContent(_ target: LegadoSavedImport) -> some View {
+        let isUrlSource = !target.sourceUrl.isEmpty
+        NavigationStack {
+            VStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("订阅名称")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.secondary)
+                    TextField("订阅名称", text: $renameImportDraft)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                if isUrlSource {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("订阅链接")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.secondary)
+                        TextField("https://.../bookSource.json", text: $editImportUrlDraft)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    Spacer()
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("JSON 配置")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.secondary)
+                        TextEditor(text: $editImportJsonDraft)
+                            .font(.system(size: 13))
+                            .padding(8)
+                            .background(Color.primary.opacity(0.05))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                            )
+                    }
+                }
+
+                if isSavingEditedImport {
+                    ProgressView("正在更新订阅...")
+                }
+            }
+            .padding(16)
+            .navigationTitle(isUrlSource ? "编辑订阅链接" : "编辑订阅配置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { renamingImport = nil }
+                        .disabled(isSavingEditedImport)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isSavingEditedImport ? "保存中..." : "保存") {
+                        isSavingEditedImport = true
+                        Task {
+                            do {
+                                let parsed: [LegadoBookSource]
+                                if isUrlSource {
+                                    parsed = try await LegadoBookSourceManager.shared.updateSavedImportFromUrl(
+                                        id: target.id,
+                                        newName: renameImportDraft,
+                                        newUrl: editImportUrlDraft
+                                    )
+                                } else {
+                                    parsed = try await LegadoBookSourceManager.shared.updateSavedImportConfig(
+                                        id: target.id,
+                                        newName: renameImportDraft,
+                                        newJsonText: editImportJsonDraft
+                                    )
+                                }
+                                if activeSourceName == target.name || activeSourceName == renameImportDraft.trimmingCharacters(in: .whitespacesAndNewlines) {
+                                    sources = parsed
+                                    activeSourceName = LegadoBookSourceManager.shared.activeSourceName
+                                }
+                                savedImports = await LegadoBookSourceManager.shared.loadSavedImportsAsync()
+                                orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
+                                renamingImport = nil
+                                toastMsg = "已更新订阅 (\(parsed.count)条)"
+                            } catch {
+                                toastMsg = "更新失败: \(error.localizedDescription)"
+                            }
+                            isSavingEditedImport = false
+                        }
+                    }
+                    .disabled(
+                        isSavingEditedImport ||
+                        renameImportDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                        (isUrlSource ? editImportUrlDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : editImportJsonDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    )
+                }
+            }
+        }
+        .presentationDetents(isUrlSource ? [.height(270)] : [.medium, .large])
+        .interactiveDismissDisabled(isSavingEditedImport)
     }
 
     private func reloadBookshelf() {

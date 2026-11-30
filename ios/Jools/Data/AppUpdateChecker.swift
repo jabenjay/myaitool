@@ -6,6 +6,7 @@ enum UpdateChannel: String, CaseIterable, Identifiable {
     case prerelease = "prerelease"
     case beta = "beta"
     case debug = "debug"
+    case none = "none"
 
     var id: String { rawValue }
     var label: String {
@@ -15,6 +16,7 @@ enum UpdateChannel: String, CaseIterable, Identifiable {
         case .prerelease: return "prerelease"
         case .beta: return "beta"
         case .debug: return "debug"
+        case .none: return "不更新"
         }
     }
 }
@@ -54,6 +56,9 @@ final class AppUpdateChecker {
     static func checkLatestRelease(channel: UpdateChannel? = nil) async -> UpdateCheckResult {
         let resolvedChannel = channel ?? getSelectedChannel()
         let current = currentVersionName
+        if resolvedChannel == .none {
+            return .upToDate(current: current)
+        }
         guard let url = URL(string: releasesAPI) else { return .error(message: "无效的检查地址") }
         var req = URLRequest(url: url, timeoutInterval: 12)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -145,6 +150,7 @@ final class AppUpdateChecker {
         case .prerelease: return tag.contains("-pre") || (isPre && !tag.contains("beta") && !tag.contains("debug"))
         case .beta: return tag.contains("beta")
         case .debug: return tag.contains("debug")
+        case .none: return false
         }
     }
 

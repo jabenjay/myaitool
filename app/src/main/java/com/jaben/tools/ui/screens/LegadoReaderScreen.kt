@@ -168,7 +168,12 @@ fun LegadoReaderScreen(
     var subImportJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var pasteJsonText by remember { mutableStateOf("") }
     var renamingImport by remember { mutableStateOf<LegadoSavedImport?>(null) }
+    var deletingSubscriptionTarget by remember { mutableStateOf<LegadoBookSourceManager.LegadoSubscriptionItem?>(null) }
     var renameImportDraft by remember { mutableStateOf("") }
+    var editImportUrlDraft by remember { mutableStateOf("") }
+    var editImportJsonDraft by remember { mutableStateOf("") }
+    var isSavingEditedImport by remember { mutableStateOf(false) }
+    var editImportStatusText by remember { mutableStateOf("") }
     val jsonFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -1446,6 +1451,8 @@ fun LegadoReaderScreen(
                                         } else if (item.savedImport != null) {
                                             renamingImport = item.savedImport
                                             renameImportDraft = item.savedImport.name
+                                            editImportUrlDraft = item.savedImport.sourceUrl
+                                            editImportJsonDraft = item.savedImport.jsonText
                                         }
                                     },
                                     modifier = Modifier.size(30.dp)
@@ -1459,14 +1466,7 @@ fun LegadoReaderScreen(
                                 }
                                 IconButton(
                                     onClick = {
-                                        if (item.isPreset) {
-                                            LegadoBookSourceManager.deletePresetSubscription(context, item.name)
-                                            orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context)
-                                            Toast.makeText(context, "已删除默认源「${item.name}」", Toast.LENGTH_SHORT).show()
-                                        } else if (item.savedImport != null) {
-                                            savedImports = LegadoBookSourceManager.deleteSavedImport(context, item.savedImport.id)
-                                            orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context)
-                                        }
+                                        deletingSubscriptionTarget = item
                                     },
                                     modifier = Modifier.size(30.dp)
                                 ) {
@@ -1483,30 +1483,142 @@ fun LegadoReaderScreen(
         )
     }
 
-    renamingImport?.let { target ->
+    deletingSubscriptionTarget?.let { target ->
         AlertDialog(
-            onDismissRequest = { renamingImport = null },
-            title = { Text("修改订阅名称") },
-            text = {
-                OutlinedTextField(
-                    value = renameImportDraft,
-                    onValueChange = { renameImportDraft = it },
-                    label = { Text("订阅名称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
+            onDismissRequest = { deletingSubscriptionTarget = null },
+            title = { Text("确认删除订阅源") },
+            text = { Text("确定要删除「${target.name}」吗？") },
             confirmButton = {
-                Button(onClick = {
-                    savedImports = LegadoBookSourceManager.renameSavedImport(context, target.id, renameImportDraft)
-                    orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context)
-                    renamingImport = null
-                }) {
-                    Text("保存")
+                TextButton(
+                    onClick = {
+                        if (target.isPreset) {
+                            LegadoBookSourceManager.deletePresetSubscription(context, target.name)
+                            orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context)
+                            Toast.makeText(context, "已删除默认源「${target.name}」", Toast.LENGTH_SHORT).show()
+                        } else if (target.savedImport != null) {
+                            savedImports = LegadoBookSourceManager.deleteSavedImport(context, target.savedImport.id)
+                            orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context)
+                            Toast.makeText(context, "已删除「${target.name}」", Toast.LENGTH_SHORT).show()
+                        }
+                        deletingSubscriptionTarget = null
+                    }
+                ) {
+                    Text("删除", color = Color(0xFFEF4444))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { renamingImport = null }) { Text("取消") }
+                TextButton(onClick = { deletingSubscriptionTarget = null }) { Text("取消") }
+            }
+        )
+    }
+
+    renamingImport?.let { target ->
+        val isUrlSource = target.sourceUrl.isNotBlank()
+        AlertDialog(
+            onDismissRequest = { if (!isSavingEditedImport) renamingImport = null },
+            title = { Text(if (isUrlSource) "编辑订阅链接" else "编辑订阅配置") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = renameImportDraft,
+                        onValueChange = { renameImportDraft = it },
+                        label = { Text("订阅名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (isUrlSource) {
+                        OutlinedTextField(
+                            value = editImportUrlDraft,
+                            onValueChange = { editImportUrlDraft = it },
+                            label = { Text("订阅链接") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = editImportJsonDraft,
+                            onValueChange = { editImportJsonDraft = it },
+                            label = { Text("JSON 配置") },
+                            minLines = 5,
+                            maxLines = 9,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (isSavingEditedImport) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        if (editImportStatusText.isNotBlank()) {
+                            Text(
+                                text = editImportStatusText,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isSavingEditedImport && renameImportDraft.isNotBlank() &&
+                        (if (isUrlSource) editImportUrlDraft.isNotBlank() else editImportJsonDraft.isNotBlank()),
+                    onClick = {
+                        if (isUrlSource) {
+                            isSavingEditedImport = true
+                            editImportStatusText = "准备拉取订阅..."
+                            scope.launch {
+                                LegadoBookSourceManager.updateSavedImportFromUrl(
+                                    context = context,
+                                    id = target.id,
+                                    newName = renameImportDraft,
+                                    newUrl = editImportUrlDraft,
+                                    onStatus = { st -> scope.launch { editImportStatusText = st } }
+                                ).onSuccess { parsed ->
+                                    if (activeSourceName == target.name || activeSourceName == renameImportDraft.trim()) {
+                                        sources = parsed
+                                        activeSourceName = LegadoBookSourceManager.getActiveSourceName(context)
+                                    }
+                                    savedImports = LegadoBookSourceManager.loadSavedImports(context)
+                                    orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context)
+                                    renamingImport = null
+                                    Toast.makeText(context, "已更新订阅 (${parsed.size}条)", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "更新失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                }
+                                isSavingEditedImport = false
+                                editImportStatusText = ""
+                            }
+                        } else {
+                            isSavingEditedImport = true
+                            scope.launch {
+                                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    LegadoBookSourceManager.updateSavedImportConfig(
+                                        context = context,
+                                        id = target.id,
+                                        newName = renameImportDraft,
+                                        newJsonText = editImportJsonDraft
+                                    )
+                                }
+                                res.onSuccess { parsed ->
+                                    if (activeSourceName == target.name || activeSourceName == renameImportDraft.trim()) {
+                                        sources = parsed
+                                        activeSourceName = LegadoBookSourceManager.getActiveSourceName(context)
+                                    }
+                                    savedImports = LegadoBookSourceManager.loadSavedImports(context)
+                                    orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context)
+                                    renamingImport = null
+                                    Toast.makeText(context, "已更新配置 (${parsed.size}条)", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "配置无效: ${err.message}", Toast.LENGTH_SHORT).show()
+                                }
+                                isSavingEditedImport = false
+                            }
+                        }
+                    }
+                ) { Text(if (isSavingEditedImport) "保存中..." else "保存") }
+            },
+            dismissButton = {
+                if (!isSavingEditedImport) {
+                    TextButton(onClick = { renamingImport = null }) { Text("取消") }
+                }
             }
         )
     }

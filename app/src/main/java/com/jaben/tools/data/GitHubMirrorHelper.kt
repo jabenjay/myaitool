@@ -44,6 +44,12 @@ object GitHubMirrorHelper {
         return "${MIRROR_PREFIXES.first()}$originalUrl"
     }
 
+    fun buildFallbackMirrorUrls(originalUrl: String): List<String> {
+        if (!isGitHubResourceUrl(originalUrl)) return emptyList()
+        if (MIRROR_PREFIXES.any { originalUrl.startsWith(it, ignoreCase = true) }) return emptyList()
+        return MIRROR_PREFIXES.map { "$it$originalUrl" }
+    }
+
     fun buildCandidateUrls(context: Context, originalUrl: String): List<String> {
         if (!isEnabled(context) || !isGitHubResourceUrl(originalUrl)) return listOf(originalUrl)
         if (MIRROR_PREFIXES.any { originalUrl.startsWith(it, ignoreCase = true) }) return listOf(originalUrl)
