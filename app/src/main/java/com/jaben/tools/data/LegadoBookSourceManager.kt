@@ -726,6 +726,8 @@ object LegadoBookSourceManager {
 
             val html = if (method == "POST") {
                 httpPost(resolvedUrl, body, source.header, charsetName)
+            } else if (source.bookSourceUrl.contains("ixdzs8.com")) {
+                httpGetIxdzs8(resolvedUrl, source.header, charsetName)
             } else {
                 httpGet(resolvedUrl, source.header, charsetName)
             }
@@ -745,7 +747,11 @@ object LegadoBookSourceManager {
             val charsetName = optJson?.optString("charset", "utf-8")?.ifBlank { "utf-8" } ?: "utf-8"
             val resolved = resolveUrl(source.bookSourceUrl, rawUrlPart.replace("{{page}}", "1"))
             if (!resolved.startsWith("http://") && !resolved.startsWith("https://")) return@runCatching emptyList()
-            val html = httpGet(resolved, source.header, charsetName)
+            val html = if (source.bookSourceUrl.contains("ixdzs8.com")) {
+                httpGetIxdzs8(resolved, source.header, charsetName)
+            } else {
+                httpGet(resolved, source.header, charsetName)
+            }
             if (source.bookSourceUrl.contains("ixdzs8.com")) {
                 parseIxdzs8BookList(html, source, resolved)
             } else {
@@ -884,7 +890,11 @@ object LegadoBookSourceManager {
             if (!resolvedBookUrl.startsWith("http://") && !resolvedBookUrl.startsWith("https://")) {
                 return@runCatching LegadoBookDetail(book, emptyList())
             }
-            var tocPageHtml = httpGet(resolvedBookUrl, source.header)
+            var tocPageHtml = if (source.bookSourceUrl.contains("ixdzs8.com") || resolvedBookUrl.contains("ixdzs8.com")) {
+                httpGetIxdzs8(resolvedBookUrl, source.header)
+            } else {
+                httpGet(resolvedBookUrl, source.header)
+            }
             val parsedAuthor = evaluateRuleText(tocPageHtml, source.ruleBookInfo.author)
                 .ifBlank { extractMetaContent(tocPageHtml, "og:novel:author") }
                 .ifBlank { book.author }
@@ -1242,6 +1252,38 @@ object LegadoBookSourceManager {
         return runCatching { URI(base).resolve(r).toString() }.getOrElse { r }
     }
 
+    private val ixdzs8Cookies = ConcurrentHashMap<String, String>()
+
+    private fun buildCookieHeader(): String {
+        if (ixdzs8Cookies.isEmpty()) return ""
+        return ixdzs8Cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun captureCookies(conn: HttpURLConnection) {
+        val setCookies = conn.headerFields["Set-Cookie"] ?: conn.headerFields["set-cookie"] ?: return
+        for (raw in setCookies) {
+            val firstPart = raw.substringBefore(";").trim()
+            val eqIdx = firstPart.indexOf('=')
+            if (eqIdx > 0) {
+                val k = firstPart.substring(0, eqIdx).trim()
+                val v = firstPart.substring(eqIdx + 1).trim()
+                if (k.isNotEmpty()) ixdzs8Cookies[k] = v
+            }
+        }
+    }
+
+    private fun httpGetIxdzs8(urlStr: String, headersJson: String, defaultCharset: String = "utf-8"): String {
+        var html = httpGet(urlStr, headersJson, defaultCharset)
+        val tokenMatch = Regex("""token\s*=\s*["']([^"']+)["']""").find(html)
+        if (tokenMatch != null) {
+            val token = tokenMatch.groupValues[1]
+            val sep = if (urlStr.contains("?")) "&" else "?"
+            val challengeUrl = urlStr + sep + "challenge=" + URLEncoder.encode(token, "UTF-8")
+            html = httpGet(challengeUrl, headersJson, defaultCharset)
+        }
+        return html
+    }
+
     private fun httpGet(urlStr: String, headersJson: String, defaultCharset: String = "utf-8"): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -1249,6 +1291,11 @@ object LegadoBookSourceManager {
             readTimeout = 15_000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
+            if (urlStr.contains("ixdzs8.com")) {
+                val ck = buildCookieHeader()
+                if (ck.isNotBlank()) setRequestProperty("Cookie", ck)
+                setRequestProperty("Referer", "https://ixdzs8.com/")
+            }
             applyHeaders(this, headersJson)
         }
         return readResponse(conn, defaultCharset)
@@ -1263,6 +1310,11 @@ object LegadoBookSourceManager {
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=$defaultCharset")
+            if (urlStr.contains("ixdzs8.com")) {
+                val ck = buildCookieHeader()
+                if (ck.isNotBlank()) setRequestProperty("Cookie", ck)
+                setRequestProperty("Referer", "https://ixdzs8.com/")
+            }
             applyHeaders(this, headersJson)
         }
         conn.outputStream.use { it.write(body.toByteArray(Charset.forName(defaultCharset))) }
@@ -1283,6 +1335,7 @@ object LegadoBookSourceManager {
 
     private fun readResponse(conn: HttpURLConnection, defaultCharset: String): String {
         return try {
+            captureCookies(conn)
             val bytes = conn.inputStream.use { it.readBytes() }
             val ct = conn.contentType.orEmpty()
             val charset = when {

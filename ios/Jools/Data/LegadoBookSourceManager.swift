@@ -656,7 +656,12 @@ final class LegadoBookSourceManager {
         let body = (opt?["body"] as? String)?
             .replacingOccurrences(of: "{{key}}", with: encoded)
             .replacingOccurrences(of: "{{page}}", with: "1")
-        let html = try await httpFetch(urlStr: urlStr, method: method, body: body, headersJson: source.header)
+        let html: String
+        if source.bookSourceUrl.contains("ixdzs8.com") && method == "GET" {
+            html = try await httpFetchIxdzs8(urlStr: urlStr, headersJson: source.header)
+        } else {
+            html = try await httpFetch(urlStr: urlStr, method: method, body: body, headersJson: source.header)
+        }
         if source.bookSourceUrl.contains("ixdzs8.com") {
             return parseIxdzs8BookList(html: html, source: source, baseUrl: urlStr)
         }
@@ -666,7 +671,13 @@ final class LegadoBookSourceManager {
     func fetchExploreBooks(source: LegadoBookSource, categoryUrl: String) async -> [LegadoSearchBook] {
         let (rawUrl, _) = splitUrlAndOptions(categoryUrl)
         let urlStr = resolveUrl(base: source.bookSourceUrl, rel: rawUrl.replacingOccurrences(of: "{{page}}", with: "1"))
-        guard let html = try? await httpFetch(urlStr: urlStr, method: "GET", body: nil, headersJson: source.header) else {
+        let htmlOpt: String?
+        if source.bookSourceUrl.contains("ixdzs8.com") {
+            htmlOpt = try? await httpFetchIxdzs8(urlStr: urlStr, headersJson: source.header)
+        } else {
+            htmlOpt = try? await httpFetch(urlStr: urlStr, method: "GET", body: nil, headersJson: source.header)
+        }
+        guard let html = htmlOpt else {
             return []
         }
         if source.bookSourceUrl.contains("ixdzs8.com") {
@@ -678,8 +689,17 @@ final class LegadoBookSourceManager {
     func fetchBookDetailAndToc(source: LegadoBookSource, book: LegadoSearchBook) async -> (book: LegadoSearchBook, toc: [LegadoTocChapter]) {
         let (cleanBookUrl, _) = splitUrlAndOptions(book.bookUrl)
         let resolvedBookUrl = resolveUrl(base: source.bookSourceUrl, rel: cleanBookUrl)
-        guard resolvedBookUrl.hasPrefix("http"),
-              var html = try? await httpFetch(urlStr: resolvedBookUrl, method: "GET", body: nil, headersJson: source.header) else {
+        let detailHtmlOpt: String?
+        if resolvedBookUrl.hasPrefix("http") {
+            if source.bookSourceUrl.contains("ixdzs8.com") || resolvedBookUrl.contains("ixdzs8.com") {
+                detailHtmlOpt = try? await httpFetchIxdzs8(urlStr: resolvedBookUrl, headersJson: source.header)
+            } else {
+                detailHtmlOpt = try? await httpFetch(urlStr: resolvedBookUrl, method: "GET", body: nil, headersJson: source.header)
+            }
+        } else {
+            detailHtmlOpt = nil
+        }
+        guard resolvedBookUrl.hasPrefix("http"), var html = detailHtmlOpt else {
             return (book, [])
         }
         let parsedAuthor = evaluateRuleText(html: html, rule: source.ruleBookInfo.author)
@@ -1122,6 +1142,16 @@ final class LegadoBookSourceManager {
         return r
     }
 
+    private func httpFetchIxdzs8(urlStr: String, headersJson: String) async throws -> String {
+        var html = try await httpFetch(urlStr: urlStr, method: "GET", body: nil, headersJson: headersJson)
+        if let token = firstMatch(in: html, pattern: #"token\s*=\s*["']([^"']+)["']"#), !token.isEmpty {
+            let enc = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
+            let sep = urlStr.contains("?") ? "&" : "?"
+            html = try await httpFetch(urlStr: "\(urlStr)\(sep)challenge=\(enc)", method: "GET", body: nil, headersJson: headersJson)
+        }
+        return html
+    }
+
     private func httpFetch(urlStr: String, method: String, body: String?, headersJson: String) async throws -> String {
         guard let url = URL(string: urlStr) else {
             throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效链接"])
@@ -1129,6 +1159,9 @@ final class LegadoBookSourceManager {
         var req = URLRequest(url: url, timeoutInterval: 14)
         req.httpMethod = method
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", forHTTPHeaderField: "User-Agent")
+        if urlStr.contains("ixdzs8.com") {
+            req.setValue("https://ixdzs8.com/", forHTTPHeaderField: "Referer")
+        }
         if let body, method == "POST" {
             req.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
             req.httpBody = body.data(using: .utf8)
