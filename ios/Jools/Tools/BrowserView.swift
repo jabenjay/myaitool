@@ -1170,111 +1170,11 @@ struct BrowserView: View {
                     }
 
                     if let banner = undoBlockedBanner {
-                        HStack(spacing: 12) {
-                            Image(systemName: "hand.raised.slash.fill")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.white)
-                            Text("已屏蔽该则广告")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Button("撤销") {
-                                undoDismissTask?.cancel()
-                                let bHost = banner.host
-                                let bSel = banner.selector
-                                undoBlockedBanner = nil
-                                if !bHost.isEmpty {
-                                    JoolsAdBlockSelectorStore.remove(host: bHost, selector: bSel)
-                                    blockedRecordsVersion += 1
-                                }
-                                if let restoreJs = JoolsAdBlockSelectorStore.restoreScript(for: bHost, selector: bSel) {
-                                    webViewMap[activeTabId]?.evaluateJavaScript(restoreJs, completionHandler: nil)
-                                }
-                                toastMsg = "已撤销屏蔽"
-                            }
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(.yellow)
-                            .lineLimit(1)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.black.opacity(0.84))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
-                        .padding(.horizontal, 10)
-                        .padding(.bottom, 12)
-                        .offset(x: undoBannerDragX)
-                        .opacity(max(0.25, 1.0 - abs(undoBannerDragX) / 220.0))
-                        .gesture(
-                            DragGesture()
-                                .onChanged { value in
-                                    undoBannerDragX = value.translation.width
-                                }
-                                .onEnded { value in
-                                    if abs(value.translation.width) > 80 {
-                                        undoDismissTask?.cancel()
-                                        undoBlockedBanner = nil
-                                    }
-                                    undoBannerDragX = 0
-                                }
-                        )
-                        .transition(.opacity)
+                        undoBlockedBannerView(banner: banner)
                     }
 
                     if (detectedVideoUrl != nil || !detectedVideos.isEmpty) && !isBlank {
-                        VStack {
-                            Spacer()
-                            HStack {
-                                Spacer()
-                                ZStack(alignment: .topTrailing) {
-                                    Button {
-                                        if detectedVideos.count > 1 {
-                                            showVideoPickerSheet = true
-                                        } else if let target = detectedVideos.first {
-                                            activeVideoTitle = target.title.isEmpty ? detectedVideoTitle : target.title
-                                            detectedVideoAnchor = target.anchor
-                                            activeVideoUrl = target.url
-                                        } else if let dUrl = detectedVideoUrl {
-                                            activeVideoTitle = detectedVideoTitle
-                                            activeVideoUrl = dUrl
-                                        }
-                                    } label: {
-                                        Image(systemName: "play.circle.fill")
-                                            .font(.system(size: 24))
-                                            .foregroundColor(.white)
-                                            .frame(width: 46, height: 46)
-                                            .background(Color.accentColor)
-                                            .clipShape(Circle())
-                                            .shadow(color: .black.opacity(0.28), radius: 6, y: 3)
-                                    }
-                                    if detectedVideos.count > 1 {
-                                        Text("\(min(99, detectedVideos.count))")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundColor(.white)
-                                            .frame(width: 18, height: 18)
-                                            .background(Color.red)
-                                            .clipShape(Circle())
-                                            .offset(x: 3, y: -3)
-                                    }
-                                }
-                                .offset(floatingBtnOffset)
-                                .gesture(
-                                    DragGesture()
-                                        .onChanged { value in
-                                            floatingBtnOffset = CGSize(
-                                                width: min(0, floatingBtnDragStart.width + value.translation.width),
-                                                height: min(0, floatingBtnDragStart.height + value.translation.height)
-                                            )
-                                        }
-                                        .onEnded { _ in
-                                            floatingBtnDragStart = floatingBtnOffset
-                                        }
-                                )
-                                .padding(.trailing, 14)
-                                .padding(.bottom, 14)
-                            }
-                        }
+                        floatingVideoPlayButton
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1297,48 +1197,6 @@ struct BrowserView: View {
                         pendingDownloadPrompt = PendingBrowserDownload(urlStr: dl, fileName: guessed, mimeType: "video/mp4", refererUrl: currentUrl)
                     }
                 )
-            }
-            .sheet(isPresented: $showVideoPickerSheet) {
-                NavigationView {
-                    List(Array(detectedVideos.enumerated()), id: \.element.id) { idx, item in
-                        Button {
-                            showVideoPickerSheet = false
-                            detectedVideoUrl = item.url
-                            detectedVideoTitle = item.title
-                            detectedVideoAnchor = item.anchor
-                            activeVideoTitle = item.title.isEmpty ? "视频 \(idx + 1)" : item.title
-                            activeVideoUrl = item.url
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 22))
-                                    .foregroundColor(.accentColor)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.title.isEmpty ? "视频 \(idx + 1)" : item.title)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundColor(.primary)
-                                        .lineLimit(1)
-                                    let res = item.height > 0 ? "\(item.height)p" : ""
-                                    let dur = formatIosVideoDuration(item.durationSec)
-                                    let fmt = item.url.lowercased().contains(".m3u8") ? "HLS" : "视频"
-                                    Text([dur, res, fmt].filter { !$0.isEmpty }.joined(separator: " · "))
-                                        .font(.system(size: 12))
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                    .navigationTitle("选择视频（\(detectedVideos.count)）")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("取消") { showVideoPickerSheet = false }
-                        }
-                    }
-                }
-                .presentationDetents([.medium, .large])
             }
         }
         .coordinateSpace(name: "browserRoot")
@@ -1395,6 +1253,7 @@ struct BrowserView: View {
         .sheet(isPresented: $showDevToolsSheet) { devToolsSheet }
         .sheet(isPresented: $showLibrarySheet) { librarySheet }
         .sheet(isPresented: $showDownloadsSheet) { downloadsSheet }
+        .sheet(isPresented: $showVideoPickerSheet) { videoPickerSheet }
         .sheet(item: $pendingDownloadPrompt) { prompt in
             BrowserDownloadConfirmSheet(
                 prompt: prompt,
@@ -1440,6 +1299,160 @@ struct BrowserView: View {
         .alert(toastMsg ?? "", isPresented: Binding(get: { toastMsg != nil }, set: { if !$0 { toastMsg = nil } })) {
             Button("确定", role: .cancel) {}
         }
+    }
+
+    @ViewBuilder
+    private func undoBlockedBannerView(banner: (host: String, selector: String)) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "hand.raised.slash.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+            Text("已屏蔽该则广告")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button("撤销") {
+                undoDismissTask?.cancel()
+                let bHost = banner.host
+                let bSel = banner.selector
+                undoBlockedBanner = nil
+                if !bHost.isEmpty {
+                    JoolsAdBlockSelectorStore.remove(host: bHost, selector: bSel)
+                    blockedRecordsVersion += 1
+                }
+                if let restoreJs = JoolsAdBlockSelectorStore.restoreScript(for: bHost, selector: bSel) {
+                    webViewMap[activeTabId]?.evaluateJavaScript(restoreJs, completionHandler: nil)
+                }
+                toastMsg = "已撤销屏蔽"
+            }
+            .font(.system(size: 13, weight: .bold))
+            .foregroundColor(.yellow)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.black.opacity(0.84))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 12)
+        .offset(x: undoBannerDragX)
+        .opacity(max(0.25, 1.0 - abs(undoBannerDragX) / 220.0))
+        .gesture(
+            DragGesture()
+                .onChanged { value in
+                    undoBannerDragX = value.translation.width
+                }
+                .onEnded { value in
+                    if abs(value.translation.width) > 80 {
+                        undoDismissTask?.cancel()
+                        undoBlockedBanner = nil
+                    }
+                    undoBannerDragX = 0
+                }
+        )
+        .transition(.opacity)
+    }
+
+    @ViewBuilder
+    private var floatingVideoPlayButton: some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                ZStack(alignment: .topTrailing) {
+                    Button {
+                        if detectedVideos.count > 1 {
+                            showVideoPickerSheet = true
+                        } else if let target = detectedVideos.first {
+                            activeVideoTitle = target.title.isEmpty ? detectedVideoTitle : target.title
+                            detectedVideoAnchor = target.anchor
+                            activeVideoUrl = target.url
+                        } else if let dUrl = detectedVideoUrl {
+                            activeVideoTitle = detectedVideoTitle
+                            activeVideoUrl = dUrl
+                        }
+                    } label: {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 24))
+                            .foregroundColor(.white)
+                            .frame(width: 46, height: 46)
+                            .background(Color.accentColor)
+                            .clipShape(Circle())
+                            .shadow(color: .black.opacity(0.28), radius: 6, y: 3)
+                    }
+                    if detectedVideos.count > 1 {
+                        Text("\(min(99, detectedVideos.count))")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 18, height: 18)
+                            .background(Color.red)
+                            .clipShape(Circle())
+                            .offset(x: 3, y: -3)
+                    }
+                }
+                .offset(floatingBtnOffset)
+                .gesture(
+                    DragGesture()
+                        .onChanged { value in
+                            floatingBtnOffset = CGSize(
+                                width: min(0, floatingBtnDragStart.width + value.translation.width),
+                                height: min(0, floatingBtnDragStart.height + value.translation.height)
+                            )
+                        }
+                        .onEnded { _ in
+                            floatingBtnDragStart = floatingBtnOffset
+                        }
+                )
+                .padding(.trailing, 14)
+                .padding(.bottom, 14)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var videoPickerSheet: some View {
+        NavigationView {
+            List(Array(detectedVideos.enumerated()), id: \.element.id) { idx, item in
+                Button {
+                    showVideoPickerSheet = false
+                    detectedVideoUrl = item.url
+                    detectedVideoTitle = item.title
+                    detectedVideoAnchor = item.anchor
+                    activeVideoTitle = item.title.isEmpty ? "视频 \(idx + 1)" : item.title
+                    activeVideoUrl = item.url
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 22))
+                            .foregroundColor(.accentColor)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title.isEmpty ? "视频 \(idx + 1)" : item.title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            let res = item.height > 0 ? "\(item.height)p" : ""
+                            let dur = formatIosVideoDuration(item.durationSec)
+                            let fmt = item.url.lowercased().contains(".m3u8") ? "HLS" : "视频"
+                            Text([dur, res, fmt].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            .navigationTitle("选择视频（\(detectedVideos.count)）")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showVideoPickerSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     // MARK: - Top Minimal Chrome

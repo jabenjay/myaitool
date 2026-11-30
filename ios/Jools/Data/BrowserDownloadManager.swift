@@ -191,10 +191,10 @@ final class BrowserDownloadManager: ObservableObject {
                         }
                     }
 
-                    var storedName = (customDirURL != nil || targetDir != downloadsDir)
+                    let storedName = (customDirURL != nil || targetDir != downloadsDir)
                         ? resolvedName
                         : "\(Int(Date().timeIntervalSince1970))_\(resolvedName)"
-                    var destURL = targetDir.appendingPathComponent(storedName)
+                    let destURL = targetDir.appendingPathComponent(storedName)
                     destURLToClean = destURL
                     if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
                     fm.createFile(atPath: destURL.path, contents: nil)

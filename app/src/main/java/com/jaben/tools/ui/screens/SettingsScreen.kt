@@ -55,6 +55,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -250,9 +252,11 @@ fun SettingsScreen(
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = visuals.cardContainerColor,
-                    tonalElevation = visuals.cardTonalElevation,
-                    border = visuals.cardBorder,
-                    modifier = Modifier.fillMaxWidth()
+                    contentColor = visuals.cardContentColor,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.large)
+                        .liquidGlassSurface(26.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(

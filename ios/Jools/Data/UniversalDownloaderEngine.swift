@@ -556,7 +556,7 @@ final class UniversalDownloaderEngine: ObservableObject {
         req.setValue("https://www.xiaohongshu.com/", forHTTPHeaderField: "Referer")
         let (data, _) = try await URLSession.shared.data(for: req)
         let html = String(data: data, encoding: .utf8) ?? ""
-        let noteTitle = firstMatch(html, pattern: "<meta[^>]+(?:name|property)=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']")?
+        let noteTitle = firstMatch(in: html, pattern: "<meta[^>]+(?:name|property)=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']")?
             .replacingOccurrences(of: " - 小红书", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? "小红书笔记"
 
@@ -764,7 +764,7 @@ final class UniversalDownloaderEngine: ObservableObject {
         return String(text[r])
     }
 
-    private static let defaultUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    private nonisolated static let defaultUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 }
 
 private actor ChunkByteCounter {

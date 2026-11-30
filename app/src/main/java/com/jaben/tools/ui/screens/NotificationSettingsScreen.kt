@@ -46,7 +46,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jaben.tools.data.NotificationPreferences
 import com.jaben.tools.service.BuildMonitorService
+import androidx.compose.ui.draw.clip
 import com.jaben.tools.ui.theme.LocalAppThemeVisuals
+import com.jaben.tools.ui.theme.liquidGlassSurface
 
 @Composable
 fun NotificationSettingsScreen(
@@ -105,9 +107,11 @@ fun NotificationSettingsScreen(
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = visuals.cardContainerColor,
-                    tonalElevation = visuals.cardTonalElevation,
-                    border = visuals.cardBorder,
-                    modifier = Modifier.fillMaxWidth()
+                    contentColor = visuals.cardContentColor,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.large)
+                        .liquidGlassSurface(26.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
@@ -242,9 +246,11 @@ private fun NotificationToggleCard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = visuals.cardContainerColor,
-        tonalElevation = visuals.cardTonalElevation,
-        border = visuals.cardBorder,
-        modifier = Modifier.fillMaxWidth()
+        contentColor = visuals.cardContentColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .liquidGlassSurface(26.dp)
     ) {
         Row(
             modifier = Modifier
