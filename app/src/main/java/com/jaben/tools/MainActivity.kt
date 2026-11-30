@@ -109,6 +109,7 @@ import com.jaben.tools.ui.screens.PushGitScreen
 import com.jaben.tools.ui.screens.DownloaderScreen
 import com.jaben.tools.ui.screens.FormatFactoryScreen
 import com.jaben.tools.ui.screens.StorageSettingsScreen
+import com.jaben.tools.ui.screens.NotificationSettingsScreen
 import com.jaben.tools.ui.screens.LayoutSettingsScreen
 import com.jaben.tools.ui.screens.LogViewerScreen
 import com.jaben.tools.ui.screens.ProxySettingsScreen
@@ -427,6 +428,7 @@ fun PocketToolboxApp(
                                 onOpenLayoutSettings = { navController.navigate("settings/layout") },
                                 onOpenProxySettings = { navController.navigate("settings/proxy") },
                                 onOpenStorageSettings = { navController.navigate("settings/storage") },
+                                onOpenNotificationSettings = { navController.navigate("settings/notifications") },
                                 onOpenAbout = { navController.navigate("settings/about") },
                                 onOpenUpdateUrl = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") },
                                 activeJavaProxy = { proxyManager.activeJavaProxy() }
@@ -588,6 +590,11 @@ fun PocketToolboxApp(
                         onBack = { navController.popBackStack() },
                         onSelectOutputRoot = { uri, label -> themePreferences.setOutputRoot(uri, label) },
                         onResetOutputRoot = { themePreferences.resetOutputRoot() }
+                    )
+                }
+                composable("settings/notifications") {
+                    NotificationSettingsScreen(
+                        onBack = { navController.popBackStack() }
                     )
                 }
                 composable("settings/about") {

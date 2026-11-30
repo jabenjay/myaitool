@@ -4,8 +4,10 @@ import PhotosUI
 struct SettingsView: View {
     @ObservedObject var prefs: AppPreferences
     @ObservedObject private var bookmarkManager = BookmarkManager.shared
+    @ObservedObject private var notifPrefs = IosNotificationPreferences.shared
     let onOpenProxy: () -> Void
     let onOpenStorage: () -> Void
+    let onOpenNotifications: () -> Void
     let onOpenAbout: () -> Void
     var onOpenBrowser: ((String) -> Void)? = nil
 
@@ -194,6 +196,30 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("网络代理").font(.system(size: 15, weight: .medium)).foregroundColor(.primary)
                                 Text(ProxyManager.shared.statusMessage)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 15)
+                        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 20)
+                    }
+                    .buttonStyle(JoolsScaleButtonStyle())
+
+                    // 消息通知
+                    Button(action: onOpenNotifications) {
+                        HStack(spacing: 14) {
+                            Image(systemName: "bell.badge.fill")
+                                .foregroundColor(.accentColor)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("消息通知").font(.system(size: 15, weight: .medium)).foregroundColor(.primary)
+                                let liveText = notifPrefs.liveActivityEnabled ? "灵动岛实时活动已开启" : "灵动岛实时活动已关闭"
+                                Text(liveText)
                                     .font(.system(size: 11.5))
                                     .foregroundColor(.secondary)
                             }

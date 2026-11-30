@@ -5,6 +5,7 @@ enum JoolsRoute: Hashable {
     case browserWithUrl(String)
     case proxy
     case storage
+    case notifications
     case about
     case logs
 }
@@ -41,6 +42,7 @@ struct MainTabView: View {
                         prefs: prefs,
                         onOpenProxy: { path.append(.proxy) },
                         onOpenStorage: { path.append(.storage) },
+                        onOpenNotifications: { path.append(.notifications) },
                         onOpenAbout: { path.append(.about) },
                         onOpenBrowser: { url in path.append(.browserWithUrl(url)) }
                     )
@@ -69,6 +71,8 @@ struct MainTabView: View {
                         ProxySettingsView(prefs: prefs, proxyManager: proxyManager)
                     case .storage:
                         StorageSettingsView(prefs: prefs)
+                    case .notifications:
+                        NotificationSettingsView(prefs: prefs)
                     case .about:
                         AboutView(
                             prefs: prefs,

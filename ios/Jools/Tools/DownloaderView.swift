@@ -244,7 +244,8 @@ struct DownloaderView: View {
                         case .youtube: fallback = "https://www.y2mate.com/"
                         case .tiktok: fallback = "https://ssstik.io/"
                         case .instagram: fallback = "https://snapinsta.app/"
-                        case .bilibili, .xiaohongshu: fallback = "https://snapany.com/zh"
+                        case .bilibili: fallback = "https://snapany.com/zh"
+                        case .xiaohongshu: fallback = "https://greenvideo.cc/xiaohongshu"
                         default: fallback = "https://cobalt.tools/"
                         }
                         onOpenInBrowser(fallback)

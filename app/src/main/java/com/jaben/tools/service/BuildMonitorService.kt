@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import com.jaben.tools.data.NotificationPreferences
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -92,16 +94,32 @@ class BuildMonitorService : Service() {
         var isRunning: Boolean = false
             private set
 
+        @Volatile
+        private var lastSubtitle: String = "正在持续监听工作流构建状态..."
+
+        private fun shortChipTextFor(subtitle: String): String {
+            return when {
+                subtitle.contains("构建中") -> "构建中"
+                subtitle.contains("排队中") -> "排队中"
+                subtitle.contains("等待") -> "等待中"
+                subtitle.contains("重试") -> "重试中"
+                else -> "监听中"
+            }
+        }
+
         private fun buildNotification(context: Context, subtitle: String): Notification {
+            lastSubtitle = subtitle
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val ch = NotificationChannel(
                     CHANNEL_ID,
                     "构建后台监听",
-                    NotificationManager.IMPORTANCE_LOW
+                    NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "工作流构建期间保持后台状态监听"
+                    description = "工作流构建期间保持后台状态监听（支持 ColorOS 流体云）"
                     setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
                 }
                 nm.createNotificationChannel(ch)
             }
@@ -117,6 +135,24 @@ class BuildMonitorService : Service() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val useFluidCloud = NotificationPreferences.isFluidCloudEnabled(context)
+            if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
+                val extras = Bundle().apply {
+                    putBoolean("android.requestPromotedOngoing", true)
+                }
+                return Notification.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_jools)
+                    .setContentTitle("PushGit 构建监听中")
+                    .setContentText(subtitle)
+                    .setContentIntent(pi)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setShowWhen(true)
+                    .setWhen(System.currentTimeMillis())
+                    .setShortCriticalText(shortChipTextFor(subtitle))
+                    .addExtras(extras)
+                    .build()
+            }
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_jools)
                 .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
@@ -127,6 +163,11 @@ class BuildMonitorService : Service() {
                 .setOnlyAlertOnce(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .build()
+        }
+
+        fun refreshIfRunning(context: Context) {
+            if (!isRunning) return
+            updateSubtitle(context, lastSubtitle)
         }
 
         fun start(context: Context, subtitle: String = "正在持续监听工作流构建状态...") {

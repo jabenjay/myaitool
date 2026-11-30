@@ -43,6 +43,12 @@
 		D1E2F3A4B5C6000100000001 /* StorageSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6000100000002 /* Views/StorageSettingsView.swift */; };
 		B1F9BF170B9E0A298A78A28B /* ToolboxHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 619D9424A68456E6BA7221D5 /* Views/ToolboxHomeView.swift */; };
 		8E10783256CBF56EFCE4D3F2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C2B90A5DCA5D29F2BEC039 /* Assets.xcassets */; };
+		B1C2D3E4F500010000000001 /* JoolsBuildActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1C2D3E4F500010000000001 /* Data/JoolsBuildActivityAttributes.swift */; };
+		B1C2D3E4F500010000000002 /* JoolsBuildActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1C2D3E4F500010000000001 /* Data/JoolsBuildActivityAttributes.swift */; };
+		B1C2D3E4F500010000000003 /* NotificationPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1C2D3E4F500010000000002 /* Data/NotificationPreferences.swift */; };
+		B1C2D3E4F500010000000004 /* NotificationSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1C2D3E4F500010000000003 /* Views/NotificationSettingsView.swift */; };
+		B1C2D3E4F500010000000005 /* JoolsBuildLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1C2D3E4F500010000000004 /* JoolsBuildLiveActivityWidget.swift */; };
+		B1C2D3E4F500010000000006 /* JoolsWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = F1C2D3E4F500010000000006 /* JoolsWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -81,6 +87,12 @@
 		E9C2B90A5DCA5D29F2BEC039 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		51570F093954B65F706F7C19 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		0AFD14C7D5CF0DDFD2199B9C /* Jools.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Jools.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F1C2D3E4F500010000000001 /* Data/JoolsBuildActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "JoolsBuildActivityAttributes.swift"; path = "Data/JoolsBuildActivityAttributes.swift"; sourceTree = "<group>"; };
+		F1C2D3E4F500010000000002 /* Data/NotificationPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NotificationPreferences.swift"; path = "Data/NotificationPreferences.swift"; sourceTree = "<group>"; };
+		F1C2D3E4F500010000000003 /* Views/NotificationSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NotificationSettingsView.swift"; path = "Views/NotificationSettingsView.swift"; sourceTree = "<group>"; };
+		F1C2D3E4F500010000000004 /* JoolsBuildLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "JoolsBuildLiveActivityWidget.swift"; sourceTree = "<group>"; };
+		F1C2D3E4F500010000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
+		F1C2D3E4F500010000000006 /* JoolsWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "JoolsWidgets.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -94,6 +106,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		T1C2D3E4F500010000000003 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -101,6 +120,7 @@
 			isa = PBXGroup;
 			children = (
 				FAB2D35B1D8D42F7AF1F7D19 /* Jools */,
+				G1C2D3E4F500010000000001 /* JoolsWidgets */,
 				6D159F361021D92BC3E10E55 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -144,6 +164,9 @@
 				619D9424A68456E6BA7221D5,
 				A7E1C2D3E4F5000100000003,
 				A7E1C2D3E4F5000100000004,
+				F1C2D3E4F500010000000001,
+				F1C2D3E4F500010000000002,
+				F1C2D3E4F500010000000003,
 			);
 			path = Jools;
 			sourceTree = "<group>";
@@ -152,8 +175,18 @@
 			isa = PBXGroup;
 			children = (
 				0AFD14C7D5CF0DDFD2199B9C /* Jools.app */,
+				F1C2D3E4F500010000000006 /* JoolsWidgets.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		G1C2D3E4F500010000000001 /* JoolsWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				F1C2D3E4F500010000000004 /* JoolsBuildLiveActivityWidget.swift */,
+				F1C2D3E4F500010000000005 /* Info.plist */,
+			);
+			path = JoolsWidgets;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -166,10 +199,12 @@
 				A7BB88F141516E17F21602B2 /* Sources */,
 				71FE200D317990948E24D8EE /* Frameworks */,
 				AF5FE74DAAF3C2BCB23F9A40 /* Resources */,
+				T1C2D3E4F500010000000005 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				T1C2D3E4F500010000000006 /* PBXTargetDependency */,
 			);
 			name = Jools;
 			packageProductDependencies = (
@@ -180,6 +215,23 @@
 			productName = Jools;
 			productReference = 0AFD14C7D5CF0DDFD2199B9C /* Jools.app */;
 			productType = "com.apple.product-type.application";
+		};
+		T1C2D3E4F500010000000001 /* JoolsWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = T1C2D3E4F500010000000008 /* Build configuration list for PBXNativeTarget "JoolsWidgets" */;
+			buildPhases = (
+				T1C2D3E4F500010000000002 /* Sources */,
+				T1C2D3E4F500010000000003 /* Frameworks */,
+				T1C2D3E4F500010000000004 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = JoolsWidgets;
+			productName = JoolsWidgets;
+			productReference = F1C2D3E4F500010000000006 /* JoolsWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -215,6 +267,7 @@
 			projectRoot = "";
 			targets = (
 				4CD356154490B41FC9F45CC6 /* Jools */,
+				T1C2D3E4F500010000000001 /* JoolsWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -228,7 +281,46 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		T1C2D3E4F500010000000004 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		T1C2D3E4F500010000000005 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B1C2D3E4F500010000000006 /* JoolsWidgets.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXContainerItemProxy section */
+		T1C2D3E4F500010000000007 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5CD759D4193846E4910FD9BB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T1C2D3E4F500010000000001;
+			remoteInfo = JoolsWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		T1C2D3E4F500010000000006 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T1C2D3E4F500010000000001 /* JoolsWidgets */;
+			targetProxy = T1C2D3E4F500010000000007 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXSourcesBuildPhase section */
 		A7BB88F141516E17F21602B2 /* Sources */ = {
@@ -267,6 +359,18 @@
 				8948F34F61D5421EFB07DBA0 /* SettingsView.swift in Sources */,
 				D1E2F3A4B5C6000100000001 /* StorageSettingsView.swift in Sources */,
 				B1F9BF170B9E0A298A78A28B /* ToolboxHomeView.swift in Sources */,
+				B1C2D3E4F500010000000001 /* JoolsBuildActivityAttributes.swift in Sources */,
+				B1C2D3E4F500010000000003 /* NotificationPreferences.swift in Sources */,
+				B1C2D3E4F500010000000004 /* NotificationSettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		T1C2D3E4F500010000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B1C2D3E4F500010000000002 /* JoolsBuildActivityAttributes.swift in Sources */,
+				B1C2D3E4F500010000000005 /* JoolsBuildLiveActivityWidget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -348,6 +452,50 @@
 			};
 			name = Release;
 		};
+		T1C2D3E4F500010000000009 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = JoolsWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jaben.tools.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		T1C2D3E4F50001000000000A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = JoolsWidgets/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.jaben.tools.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -365,6 +513,15 @@
 			buildConfigurations = (
 				E3324E6535F6EE4A0C5A0A0E /* Debug */,
 				FBCA43AC43F6F97EA267EAB6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		T1C2D3E4F500010000000008 /* Build configuration list for PBXNativeTarget "JoolsWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				T1C2D3E4F500010000000009 /* Debug */,
+				T1C2D3E4F50001000000000A /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

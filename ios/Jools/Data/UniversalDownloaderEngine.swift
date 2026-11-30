@@ -101,7 +101,9 @@ final class UniversalDownloaderEngine: ObservableObject {
 
     let onlineParserSites: [OnlineParserSite] = [
         OnlineParserSite(name: "Cobalt Tools", desc: "支持 X / YouTube / TikTok / IG / B站等无水印解析", url: "https://cobalt.tools/", platforms: "全平台"),
-        OnlineParserSite(name: "SnapAny", desc: "支持 B站 / 小红书 / 抖音 / X / YouTube 视频提取", url: "https://snapany.com/zh", platforms: "全平台"),
+        OnlineParserSite(name: "GreenVideo (小红书)", desc: "专精小红书无水印视频与高清图文原图提取", url: "https://greenvideo.cc/xiaohongshu", platforms: "小红书"),
+        OnlineParserSite(name: "存图喵", desc: "小红书 / 抖音无水印视频与高清原图在线解析", url: "https://tools.emmmm.dev/media-saver", platforms: "小红书 / 抖音"),
+        OnlineParserSite(name: "SnapAny", desc: "支持 B站 / 抖音 / X / YouTube 视频提取", url: "https://snapany.com/zh", platforms: "全平台"),
         OnlineParserSite(name: "SSSTwitter", desc: "专精 X (Twitter) 视频/GIF 多清晰度下载", url: "https://ssstwitter.com/", platforms: "X / Twitter"),
         OnlineParserSite(name: "TwitSave", desc: "X (Twitter) 帖子视频直链解析下载", url: "https://twitsave.com/", platforms: "X / Twitter"),
         OnlineParserSite(name: "Y2Mate", desc: "YouTube 高清视频与 MP3 音频在线转换下载", url: "https://www.y2mate.com/", platforms: "YouTube"),
@@ -536,9 +538,86 @@ final class UniversalDownloaderEngine: ObservableObject {
             return try await parseBilibili(trimmed)
         case .tiktok:
             return try await parseTikTokOrCobalt(trimmed)
+        case .xiaohongshu:
+            return try await parseXiaohongshu(trimmed)
         default:
             return try await parseViaCobalt(trimmed)
         }
+    }
+
+
+    private func parseXiaohongshu(_ rawInput: String) async throws -> [ParsedMediaCandidate] {
+        guard let urlStr = firstMatch(in: rawInput, pattern: "(https?://[^\\s\\u4e00-\\u9fa5\"'<>]+)"),
+              let url = URL(string: urlStr) else {
+            throw NSError(domain: "Parser", code: -2, userInfo: [NSLocalizedDescriptionKey: "未识别到有效的小红书链接"])
+        }
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.xiaohongshu.com/", forHTTPHeaderField: "Referer")
+        let (data, _) = try await URLSession.shared.data(for: req)
+        let html = String(data: data, encoding: .utf8) ?? ""
+        let noteTitle = firstMatch(html, pattern: "<meta[^>]+(?:name|property)=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']")?
+            .replacingOccurrences(of: " - 小红书", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "小红书笔记"
+
+        var out: [ParsedMediaCandidate] = []
+        var seen = Set<String>()
+        func addItem(_ rawUrl: String, type: String, quality: String, ext: String) {
+            let clean = rawUrl
+                .replacingOccurrences(of: "\\u002F", with: "/")
+                .replacingOccurrences(of: "\\/", with: "/")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard clean.hasPrefix("http"), !seen.contains(clean) else { return }
+            seen.insert(clean)
+            out.append(ParsedMediaCandidate(
+                title: String(noteTitle.prefix(40)),
+                quality: quality,
+                type: type,
+                url: clean,
+                fileName: "xhs_\(Int(Date().timeIntervalSince1970) % 100000)_\(out.count + 1).\(ext)"
+            ))
+        }
+
+        if let regex = try? NSRegularExpression(pattern: "\"originVideoKey\"\\s*:\\s*\"([^\"]+)\"") {
+            let matches = regex.matches(in: html, range: NSRange(html.startIndex..., in: html))
+            for m in matches {
+                if let r = Range(m.range(at: 1), in: html) {
+                    let key = String(html[r]).replacingOccurrences(of: "\\u002F", with: "/").replacingOccurrences(of: "\\/", with: "/")
+                    if !key.isEmpty {
+                        addItem("https://sns-video-bd.xhscdn.com/\(key)", type: "video", quality: "无水印原画 MP4", ext: "mp4")
+                    }
+                }
+            }
+        }
+        if let regex = try? NSRegularExpression(pattern: "\"masterUrl\"\\s*:\\s*\"([^\"]+)\"") {
+            let matches = regex.matches(in: html, range: NSRange(html.startIndex..., in: html))
+            for m in matches {
+                if let r = Range(m.range(at: 1), in: html) {
+                    addItem(String(html[r]), type: "video", quality: "高清 MP4", ext: "mp4")
+                }
+            }
+        }
+        if let ogVid = firstMatch(in: html, pattern: "<meta[^>]+(?:name|property)=[\"']og:video[\"'][^>]+content=[\"']([^\"']+)[\"']") {
+            addItem(ogVid, type: "video", quality: "视频 MP4", ext: "mp4")
+        }
+        if out.isEmpty {
+            if let regex = try? NSRegularExpression(pattern: "\"urlDefault\"\\s*:\\s*\"([^\"]+)\"") {
+                let matches = regex.matches(in: html, range: NSRange(html.startIndex..., in: html))
+                for m in matches {
+                    if let r = Range(m.range(at: 1), in: html) {
+                        addItem(String(html[r]), type: "image", quality: "高清原图", ext: "jpg")
+                    }
+                }
+            }
+            if out.isEmpty, let ogImg = firstMatch(in: html, pattern: "<meta[^>]+(?:name|property)=[\"']og:image[\"'][^>]+content=[\"']([^\"']+)[\"']") {
+                addItem(ogImg, type: "image", quality: "原图", ext: "jpg")
+            }
+        }
+        if out.isEmpty {
+            throw NSError(domain: "Parser", code: -4, userInfo: [NSLocalizedDescriptionKey: "未能直接提取小红书媒体，请点击「去解析站打开」使用在线解析"])
+        }
+        return out
     }
 
     private func parseTwitterX(_ rawUrl: String) async throws -> [ParsedMediaCandidate] {

@@ -1,3 +1,4 @@
+import ActivityKit
 import SwiftUI
 import UserNotifications
 import UniformTypeIdentifiers
@@ -9,8 +10,71 @@ final class IosBuildMonitorManager {
     private var lastKnownRunStates: [Int64: String] = [:]
     private var hasSeeded = false
     private var pollTask: Task<Void, Never>?
+    private var currentActivity: Activity<JoolsBuildActivityAttributes>?
 
     private init() {}
+
+    private func syncLiveActivity(repo: String, run: WorkflowRunInfo?, fallbackText: String? = nil) {
+        guard IosNotificationPreferences.shared.liveActivityEnabled,
+              ActivityAuthorizationInfo().areActivitiesEnabled else {
+            if let act = currentActivity {
+                currentActivity = nil
+                Task { await act.end(nil, dismissalPolicy: .immediate) }
+            }
+            return
+        }
+        let state: JoolsBuildActivityAttributes.ContentState
+        if let r = run {
+            let key = Self.normalizeStateKey(r)
+            let isDone = r.status == "completed"
+            let isOk = r.conclusion == "success"
+            let badge: String
+            switch key {
+            case "queued": badge = "排队中"
+            case "in_progress": badge = "构建中"
+            case "completed:success": badge = "成功"
+            case "completed:failure": badge = "失败"
+            case "completed:cancelled": badge = "已取消"
+            default: badge = isDone ? "完成" : "运行中"
+            }
+            state = JoolsBuildActivityAttributes.ContentState(
+                statusText: Self.formatStatusBody(key, branch: r.branch),
+                shortBadge: badge,
+                runNumber: r.runNumber,
+                workflowName: r.name,
+                branch: r.branch,
+                isCompleted: isDone,
+                isSuccess: isOk,
+                updatedAt: Date()
+            )
+        } else {
+            state = JoolsBuildActivityAttributes.ContentState(
+                statusText: fallbackText ?? "正在等待工作流启动...",
+                shortBadge: "监听中",
+                runNumber: 0,
+                workflowName: "GitHub Actions",
+                branch: "main",
+                isCompleted: false,
+                isSuccess: false,
+                updatedAt: Date()
+            )
+        }
+        if let act = currentActivity {
+            Task {
+                if state.isCompleted {
+                    await act.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(20)))
+                    await MainActor.run { self.currentActivity = nil }
+                } else {
+                    await act.update(ActivityContent(state: state, staleDate: nil))
+                }
+            }
+        } else if !state.isCompleted {
+            let attrs = JoolsBuildActivityAttributes(repo: repo)
+            if let created = try? Activity.request(attributes: attrs, content: ActivityContent(state: state, staleDate: nil), pushType: nil) {
+                currentActivity = created
+            }
+        }
+    }
 
     static func normalizeStateKey(_ r: WorkflowRunInfo) -> String {
         switch r.status {
@@ -67,6 +131,8 @@ final class IosBuildMonitorManager {
 
     func startMonitoringAfterDispatch(pat: String, repo: String, engine: PushGitEngine) {
         guard !pat.isEmpty, !repo.isEmpty else { return }
+        guard IosNotificationPreferences.shared.buildMonitorEnabled else { return }
+        syncLiveActivity(repo: repo, run: nil, fallbackText: "已触发工作流，等待启动...")
         ensurePolling(pat: pat, repo: repo, engine: engine, gracePolls: 24)
     }
 
@@ -100,11 +166,15 @@ final class IosBuildMonitorManager {
                 if let runs = try? await engine.listWorkflowRuns(pat, repo: repo) {
                     consecutiveErrors = 0
                     self?.onRunsObserved(pat: pat, repo: repo, runs: runs, engine: engine)
-                    if runs.contains(where: { $0.status != "completed" }) {
+                    if let active = runs.first(where: { $0.status != "completed" }) {
                         remainingGrace = 0
+                        self?.syncLiveActivity(repo: repo, run: active)
                     } else if remainingGrace > 0 {
                         remainingGrace -= 1
                     } else {
+                        if let latest = runs.first {
+                            self?.syncLiveActivity(repo: repo, run: latest)
+                        }
                         break
                     }
                 } else {
@@ -122,6 +192,7 @@ final class IosBuildMonitorManager {
     }
 
     private func sendNotification(id: String, runId: Int64, title: String, body: String) {
+        guard IosNotificationPreferences.shared.buildStatusAlertsEnabled else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -1401,11 +1472,12 @@ struct BuildHistorySheet: View {
             withAnimation(.easeInOut(duration: 0.35)) {
                 proxy.scrollTo(targetId, anchor: .top)
             }
+            try? await Task.sleep(nanoseconds: 350_000_000)
             flashingRunId = targetId
             flashOpacity = 0
             for _ in 0..<2 {
                 withAnimation(.easeInOut(duration: 0.28)) {
-                    flashOpacity = 0.24
+                    flashOpacity = 0.38
                 }
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 withAnimation(.easeInOut(duration: 0.28)) {

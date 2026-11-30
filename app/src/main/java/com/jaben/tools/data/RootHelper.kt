@@ -45,7 +45,7 @@ object RootHelper {
             .edit()
             .putLong(KEY_PENDING_CLEANUP_DM_ID, downloadId)
             .putString(KEY_PENDING_CLEANUP_APK, path)
-            .apply()
+            .commit()
     }
 
     fun cleanupPendingApkIfNeeded(context: Context) {
@@ -55,11 +55,6 @@ object RootHelper {
         val dmId = prefs.getLong(KEY_PENDING_CLEANUP_DM_ID, -1L)
         if (path == null && dmId < 0L) return
 
-        prefs.edit()
-            .remove(KEY_PENDING_CLEANUP_APK)
-            .remove(KEY_PENDING_CLEANUP_DM_ID)
-            .apply()
-
         val appCtx = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             if (dmId >= 0L) {
@@ -68,8 +63,14 @@ object RootHelper {
                     dm.remove(dmId)
                 }
             }
-            if (!path.isNullOrBlank()) {
+            val deleted = if (!path.isNullOrBlank()) {
                 deleteFileWithRootFallback(File(path))
+            } else true
+            if (deleted) {
+                prefs.edit()
+                    .remove(KEY_PENDING_CLEANUP_APK)
+                    .remove(KEY_PENDING_CLEANUP_DM_ID)
+                    .commit()
             }
         }
     }
@@ -105,7 +106,11 @@ object RootHelper {
             val escaped = apkFile.absolutePath.replace("'", "'\\''")
             val size = apkFile.length()
             val installCmd = "(pm install -r -d '$escaped' || cat '$escaped' | pm install -r -d -S $size)"
-            val cmd = if (deleteAfterInstall) "$installCmd && rm -f '$escaped'" else installCmd
+            val cmd = if (deleteAfterInstall) {
+                "nohup sh -c \"$installCmd && rm -f '$escaped'\" >/dev/null 2>&1 </dev/null &"
+            } else {
+                installCmd
+            }
             runCatching {
                 val process = ProcessBuilder("su", "-c", cmd)
                     .redirectErrorStream(true)

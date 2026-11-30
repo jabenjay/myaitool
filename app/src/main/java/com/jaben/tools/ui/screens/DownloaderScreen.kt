@@ -470,7 +470,8 @@ fun DownloaderScreen(
                                         DownloaderSourceMode.YOUTUBE -> "https://www.y2mate.com/"
                                         DownloaderSourceMode.TIKTOK -> "https://ssstik.io/"
                                         DownloaderSourceMode.INSTAGRAM -> "https://snapinsta.app/"
-                                        DownloaderSourceMode.BILIBILI, DownloaderSourceMode.XIAOHONGSHU -> "https://snapany.com/zh"
+                                        DownloaderSourceMode.BILIBILI -> "https://snapany.com/zh"
+                                        DownloaderSourceMode.XIAOHONGSHU -> "https://greenvideo.cc/xiaohongshu"
                                         else -> "https://cobalt.tools/"
                                     }
                                     onOpenInBrowser(fallbackUrl)

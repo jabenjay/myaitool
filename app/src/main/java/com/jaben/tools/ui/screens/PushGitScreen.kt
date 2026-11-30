@@ -1414,13 +1414,14 @@ fun PushGitScreen(
             if (targetIndex < 0) return@LaunchedEffect
             pendingFocusRunId = null
             expandedHistoryRunId = targetId
-            launch {
+            scope.launch {
                 runCatching { historyListState.animateScrollToItem(targetIndex) }
+                kotlinx.coroutines.delay(180)
                 flashingRunId = targetId
                 flashAlpha.snapTo(0f)
                 repeat(2) {
-                    flashAlpha.animateTo(0.28f, animationSpec = tween(durationMillis = 260))
-                    flashAlpha.animateTo(0f, animationSpec = tween(durationMillis = 260))
+                    flashAlpha.animateTo(0.38f, animationSpec = tween(durationMillis = 280))
+                    flashAlpha.animateTo(0f, animationSpec = tween(durationMillis = 280))
                 }
                 if (flashingRunId == targetId) {
                     flashingRunId = null

@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import com.jaben.tools.MainActivity
 import com.jaben.tools.R
 import com.jaben.tools.data.AppLogManager
+import com.jaben.tools.data.NotificationPreferences
 import com.jaben.tools.data.AppShortcutHelper
 import com.jaben.tools.service.BuildMonitorService
 import kotlinx.coroutines.CancellationException
@@ -230,10 +231,14 @@ object BuildMonitorManager {
             }
         }
         if (pollJob?.isActive == true) {
+            if (NotificationPreferences.isBuildMonitorServiceEnabled(appCtx)) {
             BuildMonitorService.start(appCtx, "正在实时监听 $repo (${nowTimeStr()})")
+        }
             return
         }
-        BuildMonitorService.start(appCtx, "正在实时监听 $repo (${nowTimeStr()})")
+        if (NotificationPreferences.isBuildMonitorServiceEnabled(appCtx)) {
+            BuildMonitorService.start(appCtx, "正在实时监听 $repo (${nowTimeStr()})")
+        }
         pollJob = scope.launch {
             try {
                 val engine = PushGitEngine(appCtx)
@@ -306,6 +311,9 @@ object BuildMonitorManager {
         title: String,
         body: String
     ) {
+        if (!NotificationPreferences.isBuildStatusAlertsEnabled(context)) {
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {

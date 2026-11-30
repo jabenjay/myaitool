@@ -214,10 +214,17 @@ object AppUpdateChecker {
                                 val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
                                 val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else -1
                                 if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                                    val apkFile = File(
-                                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                                        "Jools/$fileName"
-                                    )
+                                    val localUriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                                    val localUriStr = if (localUriIdx >= 0) cursor.getString(localUriIdx) else null
+                                    val resolvedPath = localUriStr?.let { runCatching { Uri.parse(it).path }.getOrNull() }
+                                    val apkFile = if (!resolvedPath.isNullOrBlank()) {
+                                        File(resolvedPath)
+                                    } else {
+                                        File(
+                                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                                            "Jools/$fileName"
+                                        )
+                                    }
                                     val silent = RootHelper.isSilentInstallEnabled(appCtx)
                                     val autoDel = RootHelper.isAutoDeleteApkEnabled(appCtx)
                                     if (autoDel) {

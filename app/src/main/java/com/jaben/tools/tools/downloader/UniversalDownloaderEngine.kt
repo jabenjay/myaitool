@@ -105,7 +105,9 @@ class UniversalDownloaderEngine(
 
     val onlineParserSites: List<OnlineParserSite> = listOf(
         OnlineParserSite("Cobalt Tools", "支持 X / YouTube / TikTok / IG / B站等无水印解析", "https://cobalt.tools/", "全平台"),
-        OnlineParserSite("SnapAny", "支持 B站 / 小红书 / 抖音 / X / YouTube 视频提取", "https://snapany.com/zh", "全平台"),
+        OnlineParserSite("GreenVideo (小红书)", "专精小红书无水印视频与高清图文原图提取", "https://greenvideo.cc/xiaohongshu", "小红书"),
+        OnlineParserSite("存图喵", "小红书 / 抖音无水印视频与高清原图在线解析", "https://tools.emmmm.dev/media-saver", "小红书 / 抖音"),
+        OnlineParserSite("SnapAny", "支持 B站 / 抖音 / X / YouTube 视频提取", "https://snapany.com/zh", "全平台"),
         OnlineParserSite("SSSTwitter", "专精 X (Twitter) 视频/GIF 多清晰度下载", "https://ssstwitter.com/", "X / Twitter"),
         OnlineParserSite("TwitSave", "X (Twitter) 帖子视频直链解析下载", "https://twitsave.com/", "X / Twitter"),
         OnlineParserSite("Y2Mate", "YouTube 高清视频与 MP3 音频在线转换下载", "https://www.y2mate.com/", "YouTube"),
@@ -592,6 +594,7 @@ class UniversalDownloaderEngine(
                     DownloaderSourceMode.TWITTER_X -> parseTwitterX(url, proxy)
                     DownloaderSourceMode.BILIBILI -> parseBilibili(url, proxy)
                     DownloaderSourceMode.TIKTOK -> parseTikTokOrCobalt(url, proxy)
+                    DownloaderSourceMode.XIAOHONGSHU -> parseXiaohongshu(url, proxy)
                     else -> parseViaCobalt(url, proxy)
                 }
             }
@@ -611,6 +614,76 @@ class UniversalDownloaderEngine(
         } finally {
             c.disconnect()
         }
+    }
+
+
+    private fun parseXiaohongshu(rawInput: String, proxy: Proxy?): List<ParsedMediaCandidate> {
+        val urlMatch = Regex("https?://[^\\s\\u4e00-\\u9fa5\"'<>]+").find(rawInput)
+            ?: throw IllegalArgumentException("未识别到有效的小红书链接")
+        val targetUrl = urlMatch.value
+        val html = httpGetText(
+            targetUrl,
+            proxy,
+            headers = mapOf(
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language" to "zh-CN,zh;q=0.9",
+                "Referer" to "https://www.xiaohongshu.com/"
+            )
+        )
+        val rawTitle = Regex("<meta[^>]+(?:name|property)=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)
+            ?.replace(" - 小红书", "")
+            ?.trim()
+            ?.take(40)
+            ?.ifBlank { "小红书笔记" }
+            ?: "小红书笔记"
+
+        val out = mutableListOf<ParsedMediaCandidate>()
+        val seenUrls = LinkedHashSet<String>()
+
+        fun addCandidate(url: String, type: String, quality: String, ext: String) {
+            val clean = url.replace("\\u002F", "/").replace("\\/", "/").replace("&amp;", "&").trim()
+            if (!clean.startsWith("http") || !seenUrls.add(clean)) return
+            val idx = out.size + 1
+            out.add(
+                ParsedMediaCandidate(
+                    title = rawTitle,
+                    quality = quality,
+                    type = type,
+                    url = clean,
+                    fileName = "xhs_${System.currentTimeMillis() % 100000}_$idx.$ext"
+                )
+            )
+        }
+
+        Regex("\"originVideoKey\"\\s*:\\s*\"([^\"]+)\"").findAll(html).forEach { m ->
+            val key = m.groupValues[1].replace("\\u002F", "/").replace("\\/", "/").trim()
+            if (key.isNotBlank()) {
+                addCandidate("https://sns-video-bd.xhscdn.com/$key", "video", "无水印原画 MP4", "mp4")
+            }
+        }
+        Regex("\"masterUrl\"\\s*:\\s*\"([^\"]+)\"").findAll(html).forEach { m ->
+            addCandidate(m.groupValues[1], "video", "高清 MP4", "mp4")
+        }
+        Regex("<meta[^>]+(?:name|property)=[\"']og:video[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+            .findAll(html).forEach { m ->
+                addCandidate(m.groupValues[1], "video", "视频 MP4", "mp4")
+            }
+        if (out.isEmpty()) {
+            Regex("\"urlDefault\"\\s*:\\s*\"([^\"]+)\"").findAll(html).forEach { m ->
+                addCandidate(m.groupValues[1], "image", "高清原图", "jpg")
+            }
+            if (out.isEmpty()) {
+                Regex("<meta[^>]+(?:name|property)=[\"']og:image[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                    .findAll(html).forEach { m ->
+                        addCandidate(m.groupValues[1], "image", "原图", "jpg")
+                    }
+            }
+        }
+        if (out.isEmpty()) {
+            throw IllegalStateException("未能直接提取小红书媒体，请点击「去解析站打开」使用在线解析")
+        }
+        return out
     }
 
     private fun parseTwitterX(rawUrl: String, proxy: Proxy?): List<ParsedMediaCandidate> {
