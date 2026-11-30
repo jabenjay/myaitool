@@ -314,28 +314,28 @@ object LegadoBookSourceManager {
             else -> "https://www.qidian.com/rank/yuepiao/"
         }
         val parsed = runCatching {
-            val html = httpFetch(url, "GET", null, "")
+            val html = httpGet(url, "")
             parseQidianRankHtml(html)
         }.getOrDefault(emptyList())
         if (parsed.isNotEmpty()) parsed else fallbackHotRankBooks()
     }
 
     private fun parseQidianRankHtml(html: String): List<LegadoHotRankBook> {
-        val blocks = Regex("<div class="book-mid-info">([\s\S]*?)<p class="update">", RegexOption.IGNORE_CASE)
+        val blocks = Regex("<div class=\"book-mid-info\">([\\s\\S]*?)<p class=\"update\">", RegexOption.IGNORE_CASE)
             .findAll(html)
             .toList()
         if (blocks.isEmpty()) return emptyList()
         val results = mutableListOf<LegadoHotRankBook>()
         for ((idx, m) in blocks.take(20).withIndex()) {
             val block = m.groupValues[1]
-            val title = Regex("<h[24][^>]*>\s*<a[^>]*>([\s\S]*?)</a>", RegexOption.IGNORE_CASE)
+            val title = Regex("<h[24][^>]*>\\s*<a[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
                 .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
             if (title.isBlank()) continue
-            val author = Regex("<a[^>]*class="name"[^>]*>([\s\S]*?)</a>", RegexOption.IGNORE_CASE)
+            val author = Regex("<a[^>]*class=\"name\"[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
                 .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
-            val category = Regex("<a[^>]*data-eid="qd_C4[12]"[^>]*>([\s\S]*?)</a>", RegexOption.IGNORE_CASE)
+            val category = Regex("<a[^>]*data-eid=\"qd_C4[12]\"[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
                 .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
-            val intro = Regex("<p[^>]*class="intro"[^>]*>([\s\S]*?)</p>", RegexOption.IGNORE_CASE)
+            val intro = Regex("<p[^>]*class=\"intro\"[^>]*>([\\s\\S]*?)</p>", RegexOption.IGNORE_CASE)
                 .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it).trim() }.orEmpty()
             results.add(
                 LegadoHotRankBook(
@@ -546,7 +546,7 @@ object LegadoBookSourceManager {
     }
 
     private fun splitUrlAndOptions(raw: String): Pair<String, JSONObject?> {
-        val m = Regex(",\s*\{").find(raw) ?: return raw to null
+        val m = Regex(",\\s*\\{").find(raw) ?: return raw to null
         val idx = m.range.first
         if (idx <= 0) return raw to null
         val urlPart = raw.substring(0, idx).trim()
@@ -645,7 +645,7 @@ object LegadoBookSourceManager {
             if (part.lowercase() in listOf("text", "textnodes", "html", "href", "src", "owntext")) {
                 expandedChain.add(part)
             } else {
-                part.split(Regex("\s+")).filter { it.isNotBlank() }.forEach { expandedChain.add(it) }
+                part.split(Regex("\\s+")).filter { it.isNotBlank() }.forEach { expandedChain.add(it) }
             }
         }
         var current = listOf(html)
@@ -671,7 +671,7 @@ object LegadoBookSourceManager {
             val path = jsonPath.removePrefix("$").trimStart('.')
             val tokens = path.split(".").filter { it.isNotBlank() }
             for (tok in tokens) {
-                val key = tok.replace("[*]", "").replace(Regex("\[\d+]"), "")
+                val key = tok.replace("[*]", "").replace(Regex("\\[\\d+]"), "")
                 val next = ArrayList<Any>()
                 for (node in current) {
                     val v = when (node) {
@@ -735,7 +735,7 @@ object LegadoBookSourceManager {
                 val tag = Regex.escape(basePart.substring(0, dotIdx))
                 val cls = Regex.escape(basePart.substring(dotIdx + 1))
                 val pat = Regex(
-                    "<($tag)\b[^>]*\bclass=["'][^"']*\b$cls\b[^"']*["'][^>]*>",
+                    "<($tag)\\b[^>]*\\bclass=[\"'][^\"']*\\b$cls\\b[^\"']*[\"'][^>]*>",
                     RegexOption.IGNORE_CASE
                 )
                 extractMatchedBlocks(html, pat)
@@ -745,7 +745,7 @@ object LegadoBookSourceManager {
                 val tag = Regex.escape(basePart.substring(0, hashIdx))
                 val id = Regex.escape(basePart.substring(hashIdx + 1))
                 val pat = Regex(
-                    "<($tag)\b[^>]*\bid=["'][^"']*\b$id\b[^"']*["'][^>]*>",
+                    "<($tag)\\b[^>]*\\bid=[\"'][^\"']*\\b$id\\b[^\"']*[\"'][^>]*>",
                     RegexOption.IGNORE_CASE
                 )
                 extractMatchedBlocks(html, pat)
