@@ -11,7 +11,6 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import com.jaben.tools.data.NotificationPreferences
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -20,6 +19,7 @@ import com.jaben.tools.MainActivity
 import com.jaben.tools.R
 import com.jaben.tools.data.AppLogManager
 import com.jaben.tools.data.AppShortcutHelper
+import com.jaben.tools.data.NotificationPreferences
 import com.jaben.tools.tools.git.BuildMonitorManager
 
 class BuildMonitorService : Service() {
@@ -36,6 +36,7 @@ class BuildMonitorService : Service() {
             return START_NOT_STICKY
         }
         isRunning = true
+        sessionStartTimeMs = System.currentTimeMillis()
         val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: "正在持续监听工作流构建状态..."
         val notif = buildNotification(this, subtitle)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -84,8 +85,9 @@ class BuildMonitorService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "jools_build_monitor_fg"
+        private const val CHANNEL_ID = "jools_build_monitor_live_v2"
         private const val NOTIF_ID = 90421
+        private const val TEST_NOTIF_ID = 90422
         private const val ACTION_STOP = "com.jaben.tools.action.STOP_BUILD_MONITOR"
         private const val EXTRA_SUBTITLE = "extra_subtitle"
         private const val WAKE_LOCK_TAG = "Jools:BuildMonitorWakeLock"
@@ -97,32 +99,54 @@ class BuildMonitorService : Service() {
         @Volatile
         private var lastSubtitle: String = "正在持续监听工作流构建状态..."
 
+        @Volatile
+        private var sessionStartTimeMs: Long = System.currentTimeMillis()
+
         private fun shortChipTextFor(subtitle: String): String {
             return when {
                 subtitle.contains("构建中") -> "构建中"
                 subtitle.contains("排队中") -> "排队中"
                 subtitle.contains("等待") -> "等待中"
                 subtitle.contains("重试") -> "重试中"
+                subtitle.contains("完成") || subtitle.contains("成功") -> "已完成"
                 else -> "监听中"
             }
         }
 
-        private fun buildNotification(context: Context, subtitle: String): Notification {
-            lastSubtitle = subtitle
+        private fun progressFor(subtitle: String): Int {
+            val elapsedSec = ((System.currentTimeMillis() - sessionStartTimeMs) / 1000L).coerceAtLeast(0L)
+            return when {
+                subtitle.contains("完成") || subtitle.contains("成功") -> 100
+                subtitle.contains("构建中") -> (32 + (elapsedSec / 2).toInt()).coerceIn(32, 92)
+                subtitle.contains("排队中") -> 20
+                subtitle.contains("重试") -> 25
+                subtitle.contains("等待") -> 12
+                else -> 15
+            }
+        }
+
+        private fun ensureChannel(context: Context): NotificationManager {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val ch = NotificationChannel(
                     CHANNEL_ID,
-                    "构建后台监听",
+                    "构建实时监听（流体云）",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "工作流构建期间保持后台状态监听（支持 ColorOS 流体云）"
+                    description = "工作流构建期间保持实时活动状态（适配 ColorOS 流体云 / Android 16 实时更新）"
                     setShowBadge(false)
                     setSound(null, null)
                     enableVibration(false)
+                    enableLights(false)
                 }
                 nm.createNotificationChannel(ch)
             }
+            return nm
+        }
+
+        private fun buildNotification(context: Context, subtitle: String, forcedProgress: Int? = null): Notification {
+            lastSubtitle = subtitle
+            ensureChannel(context)
             val intent = Intent(context, MainActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
                 data = Uri.parse("jools://shortcut/tool/pushgit?openHistory=true")
@@ -136,11 +160,9 @@ class BuildMonitorService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val useFluidCloud = NotificationPreferences.isFluidCloudEnabled(context)
+            val progress = forcedProgress ?: progressFor(subtitle)
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
-                val extras = Bundle().apply {
-                    putBoolean("android.requestPromotedOngoing", true)
-                }
-                return Notification.Builder(context, CHANNEL_ID)
+                val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_jools)
                     .setContentTitle("PushGit 构建监听中")
                     .setContentText(subtitle)
@@ -148,10 +170,30 @@ class BuildMonitorService : Service() {
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
                     .setShowWhen(true)
-                    .setWhen(System.currentTimeMillis())
+                    .setWhen(sessionStartTimeMs)
+                    .setCategory(Notification.CATEGORY_PROGRESS)
                     .setShortCriticalText(shortChipTextFor(subtitle))
-                    .addExtras(extras)
-                    .build()
+
+                runCatching {
+                    val style = Notification.ProgressStyle()
+                        .setProgress(progress)
+                        .setStyledByProgress(true)
+                        .setProgressSegments(listOf(Notification.ProgressStyle.Segment(100)))
+                    builder.setStyle(style)
+                }
+
+                runCatching {
+                    val m = Notification.Builder::class.java.getMethod(
+                        "setRequestPromotedOngoing",
+                        Boolean::class.javaPrimitiveType
+                    )
+                    m.invoke(builder, true)
+                }
+                val extras = Bundle().apply {
+                    putBoolean("android.requestPromotedOngoing", true)
+                }
+                builder.addExtras(extras)
+                return builder.build()
             }
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_jools)
@@ -161,8 +203,29 @@ class BuildMonitorService : Service() {
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setProgress(100, progress, false)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
+        }
+
+        fun postTestLiveUpdate(context: Context): String {
+            sessionStartTimeMs = System.currentTimeMillis()
+            val nm = ensureChannel(context)
+            val notif = buildNotification(context, "#测试 · Jools Release (构建中 55%)", forcedProgress = 55)
+            nm.notify(TEST_NOTIF_ID, notif)
+            val canPromoted = NotificationPreferences.canPostPromotedNotifications(context)
+            val hasChar = if (Build.VERSION.SDK_INT >= 36) {
+                runCatching {
+                    val m = Notification::class.java.getMethod("hasPromotableCharacteristics")
+                    (m.invoke(notif) as? Boolean) ?: false
+                }.getOrDefault(false)
+            } else false
+            return when {
+                Build.VERSION.SDK_INT < 36 -> "已发送兼容模式实时通知（当前系统低于 Android 16）"
+                !canPromoted -> "已发送通知，但系统「实时更新/流体云」权限未开启，请点击上方按钮开启"
+                hasChar -> "已发送流体云实时通知（特征校验通过）"
+                else -> "已发送实时通知（请检查通知栏或锁屏显示）"
+            }
         }
 
         fun refreshIfRunning(context: Context) {
@@ -175,6 +238,7 @@ class BuildMonitorService : Service() {
                 updateSubtitle(context, subtitle)
                 return
             }
+            sessionStartTimeMs = System.currentTimeMillis()
             val intent = Intent(context, BuildMonitorService::class.java).apply {
                 putExtra(EXTRA_SUBTITLE, subtitle)
             }
@@ -188,7 +252,7 @@ class BuildMonitorService : Service() {
         fun updateSubtitle(context: Context, subtitle: String) {
             if (!isRunning) return
             runCatching {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val nm = ensureChannel(context)
                 nm.notify(NOTIF_ID, buildNotification(context, subtitle))
             }
         }

@@ -51,20 +51,37 @@ struct SettingsView: View {
                     .padding(.vertical, 14)
                     .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 20)
 
-                    // 界面风格
-                    HStack(spacing: 14) {
-                        Image(systemName: "sparkles")
-                            .foregroundColor(.accentColor)
-                            .frame(width: 24)
-                        Text("界面风格").font(.system(size: 15, weight: .medium))
-                        Spacer()
-                        Picker("", selection: $prefs.uiStyle) {
-                            ForEach(AppUIStyle.allCases) { s in
-                                Text(s.label).tag(s)
+                    // 界面风格 & 液态玻璃可视度
+                    VStack(spacing: 12) {
+                        HStack(spacing: 14) {
+                            Image(systemName: "sparkles")
+                                .foregroundColor(.accentColor)
+                                .frame(width: 24)
+                            Text("界面风格").font(.system(size: 15, weight: .medium))
+                            Spacer()
+                            Picker("", selection: $prefs.uiStyle) {
+                                ForEach(AppUIStyle.allCases) { s in
+                                    Text(s.label).tag(s)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 170)
+                        }
+                        if prefs.uiStyle == .liquidGlass {
+                            Divider()
+                            VStack(spacing: 6) {
+                                HStack {
+                                    Text("液态玻璃可视度")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(.secondary)
+                                    Spacer()
+                                    Text("\(Int((prefs.glassOpacity * 100).rounded()))%")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(.accentColor)
+                                }
+                                Slider(value: $prefs.glassOpacity, in: 0.15...0.95, step: 0.05)
                             }
                         }
-                        .pickerStyle(.segmented)
-                        .frame(width: 170)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)

@@ -38,25 +38,31 @@ enum AppThemeMode: String, CaseIterable, Identifiable {
 
 struct JoolsCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var prefs = AppPreferences.shared
     let uiStyle: AppUIStyle
     let cornerRadius: CGFloat
 
     func body(content: Content) -> some View {
         let isGlass = uiStyle == .liquidGlass
-        let bg: Color = {
-            if isGlass {
-                return colorScheme == .dark
-                    ? Color.white.opacity(0.08)
-                    : Color.white.opacity(0.76)
-            } else {
-                return Color(uiColor: .secondarySystemGroupedBackground)
-            }
-        }()
+        let opacity = prefs.glassOpacity
+        let glassTint: Color = colorScheme == .dark
+            ? Color(red: 0.11, green: 0.11, blue: 0.14).opacity(opacity)
+            : Color.white.opacity(opacity)
+        let stdBg = Color(uiColor: .secondarySystemGroupedBackground)
 
         content
             .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(isGlass ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(bg))
+                ZStack {
+                    if isGlass {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(glassTint)
+                    } else {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(stdBg)
+                    }
+                }
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)

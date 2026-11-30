@@ -1,9 +1,13 @@
 package com.jaben.tools.ui.screens
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -63,6 +67,16 @@ fun NotificationSettingsScreen(
     val state by NotificationPreferences.state.collectAsState()
     var systemPromotedGranted by remember {
         mutableStateOf(NotificationPreferences.canPostPromotedNotifications(context))
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                systemPromotedGranted = NotificationPreferences.canPostPromotedNotifications(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Column(
@@ -165,29 +179,41 @@ fun NotificationSettingsScreen(
                             )
                         }
 
-                        OutlinedButton(
-                            onClick = {
-                                val promotedIntent = Intent("android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS").apply {
-                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                    data = Uri.parse("package:${context.packageName}")
-                                }
-                                val fallbackIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                }
-                                val ok = runCatching {
-                                    context.startActivity(promotedIntent)
-                                    true
-                                }.getOrDefault(false)
-                                if (!ok) {
-                                    runCatching { context.startActivity(fallbackIntent) }
-                                }
-                                systemPromotedGranted = NotificationPreferences.canPostPromotedNotifications(context)
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text("前往系统流体云 / 通知设置", maxLines = 1)
+                            OutlinedButton(
+                                onClick = {
+                                    val promotedIntent = Intent("android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS").apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
+                                    val fallbackIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
+                                    val ok = runCatching {
+                                        context.startActivity(promotedIntent)
+                                        true
+                                    }.getOrDefault(false)
+                                    if (!ok) {
+                                        runCatching { context.startActivity(fallbackIntent) }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text("系统设置", maxLines = 1, fontSize = 12.5.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val msg = BuildMonitorService.postTestLiveUpdate(context)
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("测试流体云", maxLines = 1, fontSize = 12.5.sp)
+                            }
                         }
                     }
                 }

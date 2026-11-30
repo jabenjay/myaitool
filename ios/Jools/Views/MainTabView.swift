@@ -23,33 +23,63 @@ struct MainTabView: View {
     var body: some View {
         ZStack {
             NavigationStack(path: $path) {
-                TabView(selection: $selectedTab) {
-                    ToolboxHomeView(
-                        prefs: prefs,
-                        onOpenTool: { tool in
-                            path.append(.tool(tool))
-                        },
-                        onOpenScanner: {
-                            path.append(.tool(.qrScanner))
-                        }
-                    )
-                    .tabItem {
-                        Label("工具箱", systemImage: "square.grid.2x2.fill")
-                    }
-                    .tag(0)
+                Group {
+                    if prefs.uiStyle == .liquidGlass {
+                        ZStack(alignment: .bottom) {
+                            Group {
+                                if selectedTab == 0 {
+                                    ToolboxHomeView(
+                                        prefs: prefs,
+                                        onOpenTool: { tool in path.append(.tool(tool)) },
+                                        onOpenScanner: { path.append(.tool(.qrScanner)) }
+                                    )
+                                } else {
+                                    SettingsView(
+                                        prefs: prefs,
+                                        onOpenProxy: { path.append(.proxy) },
+                                        onOpenStorage: { path.append(.storage) },
+                                        onOpenNotifications: { path.append(.notifications) },
+                                        onOpenAbout: { path.append(.about) },
+                                        onOpenBrowser: { url in path.append(.browserWithUrl(url)) }
+                                    )
+                                }
+                            }
+                            .safeAreaInset(edge: .bottom) {
+                                Color.clear.frame(height: 74)
+                            }
 
-                    SettingsView(
-                        prefs: prefs,
-                        onOpenProxy: { path.append(.proxy) },
-                        onOpenStorage: { path.append(.storage) },
-                        onOpenNotifications: { path.append(.notifications) },
-                        onOpenAbout: { path.append(.about) },
-                        onOpenBrowser: { url in path.append(.browserWithUrl(url)) }
-                    )
-                    .tabItem {
-                        Label("设置", systemImage: "gearshape.fill")
+                            if path.isEmpty {
+                                floatingLiquidGlassDock
+                                    .padding(.bottom, 8)
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
+                        }
+                    } else {
+                        TabView(selection: $selectedTab) {
+                            ToolboxHomeView(
+                                prefs: prefs,
+                                onOpenTool: { tool in path.append(.tool(tool)) },
+                                onOpenScanner: { path.append(.tool(.qrScanner)) }
+                            )
+                            .tabItem {
+                                Label("工具箱", systemImage: "square.grid.2x2.fill")
+                            }
+                            .tag(0)
+
+                            SettingsView(
+                                prefs: prefs,
+                                onOpenProxy: { path.append(.proxy) },
+                                onOpenStorage: { path.append(.storage) },
+                                onOpenNotifications: { path.append(.notifications) },
+                                onOpenAbout: { path.append(.about) },
+                                onOpenBrowser: { url in path.append(.browserWithUrl(url)) }
+                            )
+                            .tabItem {
+                                Label("设置", systemImage: "gearshape.fill")
+                            }
+                            .tag(1)
+                        }
                     }
-                    .tag(1)
                 }
                 .navigationDestination(for: JoolsRoute.self) { route in
                     switch route {
@@ -146,6 +176,64 @@ struct MainTabView: View {
     }
 
     @ViewBuilder
+
+    @ViewBuilder
+    private var floatingLiquidGlassDock: some View {
+        let dockOpacity = min(0.95, prefs.glassOpacity + 0.14)
+        HStack(spacing: 8) {
+            dockTabButton(index: 0, title: "工具箱", icon: "square.grid.2x2.fill")
+            dockTabButton(index: 1, title: "设置", icon: "gearshape.fill")
+        }
+        .padding(6)
+        .background(
+            ZStack {
+                Capsule(style: .continuous)
+                    .fill(.ultraThinMaterial)
+                Capsule(style: .continuous)
+                    .fill(Color(uiColor: .systemBackground).opacity(dockOpacity * 0.65))
+            }
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.65), Color.white.opacity(0.12)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
+        .padding(.horizontal, 48)
+    }
+
+    @ViewBuilder
+    private func dockTabButton(index: Int, title: String, icon: String) -> some View {
+        let isSelected = selectedTab == index
+        Button {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                selectedTab = index
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 13.5, weight: isSelected ? .bold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundColor(isSelected ? .accentColor : .primary.opacity(0.72))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     private func incomingFileModal(item: IncomingFileItem) -> some View {
         ZStack {
             Color.black.opacity(0.4)

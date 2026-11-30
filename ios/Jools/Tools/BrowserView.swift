@@ -2622,8 +2622,12 @@ private struct BrowserDownloadConfirmSheet: View {
                 fileName = prompt.fileName
                 dirPath = defaultDirPath
             }
-            .sheet(isPresented: $showFolderPicker) {
-                BrowserFolderPickerView { url in
+            .fileImporter(
+                isPresented: $showFolderPicker,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
                     pickedDirURL = url
                     dirPath = url.lastPathComponent
                 }
@@ -2633,36 +2637,4 @@ private struct BrowserDownloadConfirmSheet: View {
     }
 }
 
-private struct BrowserFolderPickerView: UIViewControllerRepresentable {
-    let onPick: (URL) -> Void
-    @Environment(\.dismiss) private var dismiss
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        picker.allowsMultipleSelection = false
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        private let parent: BrowserFolderPickerView
-        init(_ parent: BrowserFolderPickerView) { self.parent = parent }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let first = urls.first {
-                parent.onPick(first)
-            }
-            parent.dismiss()
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            parent.dismiss()
-        }
-    }
-}

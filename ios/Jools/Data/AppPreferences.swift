@@ -93,6 +93,9 @@ final class AppPreferences: ObservableObject {
     @Published var uiStyle: AppUIStyle {
         didSet { defaults.set(uiStyle.rawValue, forKey: "ui_style") }
     }
+    @Published var glassOpacity: Double {
+        didSet { defaults.set(glassOpacity, forKey: "glass_opacity") }
+    }
     @Published var themeMode: AppThemeMode {
         didSet { defaults.set(themeMode.rawValue, forKey: "theme_mode") }
     }
@@ -127,6 +130,8 @@ final class AppPreferences: ObservableObject {
 
     private init() {
         self.uiStyle = AppUIStyle(rawValue: defaults.string(forKey: "ui_style") ?? "") ?? .liquidGlass
+        let savedGlass = defaults.double(forKey: "glass_opacity")
+        self.glassOpacity = (savedGlass >= 0.15 && savedGlass <= 0.95) ? savedGlass : 0.55
         self.themeMode = AppThemeMode(rawValue: defaults.string(forKey: "theme_mode") ?? "") ?? .system
         let cols = defaults.integer(forKey: "home_columns")
         self.homeColumns = (1...4).contains(cols) ? cols : 3
