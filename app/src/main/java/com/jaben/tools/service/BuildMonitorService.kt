@@ -65,6 +65,7 @@ class BuildMonitorService : Service() {
             startForeground(NOTIF_ID, notif)
         }
         acquireWakeLock()
+        startTicker()
         if (intent == null) {
             AppLogManager.log("BuildMonitorService", "系统重启监听服务，恢复构建轮询")
             BuildMonitorManager.resumeFromServiceRestart(applicationContext)
@@ -84,7 +85,7 @@ class BuildMonitorService : Service() {
         if (tickerJob?.isActive == true) return
         tickerJob = tickerScope.launch {
             while (isActive && isRunning) {
-                delay(1000L)
+                delay(2000L)
                 if (!isRunning) break
                 refreshIfRunning(applicationContext)
             }
@@ -194,7 +195,7 @@ class BuildMonitorService : Service() {
             val buildName = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { "工作流构建" }
             val buildDesc = parts.getOrNull(1)?.trim().orEmpty().ifEmpty { "持续监听构建状态" }
             val nowTime = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
-            val statusLine = "$chipText · $nowTime · 已构建 ${elapsedSec}秒 · $buildDesc"
+            val statusLine = "$nowTime · 已构建 ${elapsedSec}秒 · $buildDesc"
             val formattedBody = "$buildName\n$statusLine"
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
                 val builder = Notification.Builder(context, CHANNEL_ID)
@@ -206,9 +207,7 @@ class BuildMonitorService : Service() {
                     .setContentIntent(pi)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
-                    .setShowWhen(true)
                     .setWhen(sessionStartTimeMs)
-                    .setUsesChronometer(true)
                     .setCategory(Notification.CATEGORY_PROGRESS)
                     .setShortCriticalText(chipText)
 
@@ -234,11 +233,9 @@ class BuildMonitorService : Service() {
                 .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
                 .setContentTitle(dynamicTitle)
                 .setContentText(formattedBody)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(formattedBody))
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setUsesChronometer(true)
                 .setWhen(sessionStartTimeMs)
                 .setProgress(100, progress, false)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)

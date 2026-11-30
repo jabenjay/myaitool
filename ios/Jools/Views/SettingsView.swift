@@ -365,7 +365,7 @@ struct SettingsView: View {
         .joolsPageBackground(prefs)
         .fullScreenCover(item: $updateResult) { res in
             if case let .updateAvailable(cur, lat, name, notes, dl) = res {
-                UpdateSheet(current: cur, latest: lat, name: name, notes: notes, downloadUrl: dl, onOpenInBrowser: onOpenBrowser)
+                UpdateSheet(current: cur, latest: lat, name: name, notes: notes, downloadUrl: dl, onOpenInBrowser: onOpenBrowser, onStartDownloader: { _ in onOpenDownloader?() })
             }
         }
         .alert("设置默认主页", isPresented: $showHomeUrlEditor) {

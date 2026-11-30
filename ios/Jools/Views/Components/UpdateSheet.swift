@@ -8,6 +8,7 @@ struct UpdateSheet: View {
     let notes: String
     let downloadUrl: String
     var onOpenInBrowser: ((String) -> Void)? = nil
+    var onStartDownloader: ((String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -76,8 +77,13 @@ struct UpdateSheet: View {
 
                     Button {
                         let target = GitHubMirrorHelper.buildCandidateURLs(downloadUrl).first ?? downloadUrl
+                        UniversalDownloaderEngine.shared.startOrEnqueueLink(rawInput: target, threads: 8)
                         dismiss()
-                        if let onOpenInBrowser {
+                        if let onStartDownloader {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                onStartDownloader(target)
+                            }
+                        } else if let onOpenInBrowser {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                                 onOpenInBrowser(target)
                             }

@@ -26,43 +26,16 @@ struct MainTabView: View {
             NavigationStack(path: $path) {
                 Group {
                     if prefs.uiStyle == .liquidGlass {
-                        if #available(iOS 26.0, *) {
-                            TabView(selection: $selectedTab) {
-                                ToolboxHomeView(
-                                    prefs: prefs,
-                                    onOpenTool: { tool in path.append(.tool(tool)) },
-                                    onOpenScanner: { path.append(.tool(.qrScanner)) }
-                                )
-                                .tabItem {
-                                    Label("工具箱", systemImage: "square.grid.2x2.fill")
+                        ZStack(alignment: .bottom) {
+                            tabContent
+                                .safeAreaInset(edge: .bottom) {
+                                    Color.clear.frame(height: 74)
                                 }
-                                .tag(0)
 
-                                SettingsView(
-                                    prefs: prefs,
-                                    onOpenProxy: { path.append(.proxy) },
-                                    onOpenStorage: { path.append(.storage) },
-                                    onOpenNotifications: { path.append(.notifications) },
-                                    onOpenAbout: { path.append(.about) },
-                                    onOpenBrowser: { url in path.append(.browserWithUrl(url)) }
-                                )
-                                .tabItem {
-                                    Label("设置", systemImage: "gearshape.fill")
-                                }
-                                .tag(1)
-                            }
-                        } else {
-                            ZStack(alignment: .bottom) {
-                                tabContent
-                                    .safeAreaInset(edge: .bottom) {
-                                        Color.clear.frame(height: 74)
-                                    }
-
-                                if path.isEmpty {
-                                    floatingLiquidGlassDock
-                                        .padding(.bottom, 8)
-                                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                                }
+                            if path.isEmpty {
+                                floatingLiquidGlassDock
+                                    .padding(.bottom, 8)
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
                             }
                         }
                     } else {
@@ -166,7 +139,7 @@ struct MainTabView: View {
         }
         .fullScreenCover(item: $startupUpdate) { upd in
             if case let .updateAvailable(cur, lat, name, notes, dl) = upd {
-                UpdateSheet(current: cur, latest: lat, name: name, notes: notes, downloadUrl: dl, onOpenInBrowser: { url in path.append(.browserWithUrl(url)) })
+                UpdateSheet(current: cur, latest: lat, name: name, notes: notes, downloadUrl: dl, onOpenInBrowser: { url in path.append(.browserWithUrl(url)) }, onStartDownloader: { _ in path.append(.tool(.downloader)) })
             }
         }
     }
