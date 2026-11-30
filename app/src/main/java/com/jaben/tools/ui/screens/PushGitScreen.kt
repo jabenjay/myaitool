@@ -1624,36 +1624,6 @@ fun PushGitScreen(
                                                 )
                                             )
                                         }
-                                        if (pat.isNotBlank()) {
-                                            IconButton(
-                                                onClick = {
-                                                    expandedHistoryRunId = run.id
-                                                    historyLogsCache.remove(run.id)
-                                                    loadingLogRunId = run.id
-                                                    scope.launch {
-                                                        engine.fetchFailedRunLog(pat, targetRepo, run.id)
-                                                            .onSuccess { logText ->
-                                                                historyLogsCache[run.id] = logText
-                                                                if (expandedHistoryRunId == run.id && logText.lines().size > 500) {
-                                                                    pendingSaveOversizedRun = run to logText
-                                                                }
-                                                            }
-                                                            .onFailure { err ->
-                                                                historyLogsCache[run.id] = "获取日志失败: ${err.message}"
-                                                            }
-                                                        if (loadingLogRunId == run.id) loadingLogRunId = null
-                                                    }
-                                                },
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Refresh,
-                                                    contentDescription = "刷新日志",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
                                     }
                                     if (isActiveRun) {
                                         LinearProgressIndicator(
