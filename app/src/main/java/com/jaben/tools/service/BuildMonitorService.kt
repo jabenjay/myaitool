@@ -85,7 +85,7 @@ class BuildMonitorService : Service() {
         if (tickerJob?.isActive == true) return
         tickerJob = tickerScope.launch {
             while (isActive && isRunning) {
-                delay(2000L)
+                delay(1000L)
                 if (!isRunning) break
                 refreshIfRunning(applicationContext)
             }
@@ -194,16 +194,24 @@ class BuildMonitorService : Service() {
             val parts = subtitle.split("\n", limit = 2)
             val buildName = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { "工作流构建" }
             val buildDesc = parts.getOrNull(1)?.trim().orEmpty().ifEmpty { "持续监听构建状态" }
-            val nowTime = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
-            val statusLine = "$nowTime · 已构建 ${elapsedSec}秒 · $buildDesc"
+            val startTime = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(sessionStartTimeMs))
+            val statusLine = "$startTime · 已构建 ${elapsedSec}秒 · $buildDesc"
             val formattedBody = "$buildName\n$statusLine"
+            val isCompleted = subtitle.contains("完成") || subtitle.contains("成功")
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
+                val progressStyle = Notification.ProgressStyle()
+                    .setStyledByProgress(true)
+                    .setProgressSegments(listOf(Notification.ProgressStyle.Segment(100)))
+                    .setProgressIndeterminate(!isCompleted)
+                if (isCompleted) {
+                    progressStyle.setProgress(100)
+                }
                 val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_jools)
                     .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
                     .setContentTitle(dynamicTitle)
                     .setContentText(formattedBody)
-                    .setProgress(100, progress, false)
+                    .setStyle(progressStyle)
                     .setContentIntent(pi)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
@@ -237,7 +245,7 @@ class BuildMonitorService : Service() {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setWhen(sessionStartTimeMs)
-                .setProgress(100, progress, false)
+                .setProgress(if (isCompleted) 100 else 0, if (isCompleted) 100 else 0, !isCompleted)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
         }
