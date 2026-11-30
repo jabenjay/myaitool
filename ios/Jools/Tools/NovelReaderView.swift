@@ -397,7 +397,7 @@ struct NovelReaderView: View {
                     if isFavorite, let tocUrl = chapter.tocUrl, !tocUrl.isEmpty {
                         Task {
                             let meta = await LegadoBookSourceManager.shared.fetchBookIntroMeta(bookUrl: tocUrl)
-                            let isChap = meta.title.range(of: "^第?\s*[\d零一二三四五六七八九十百千万两]+\s*[章节回话]", options: .regularExpression) != nil
+                            let isChap = meta.title.range(of: "^第?\\s*[\\d零一二三四五六七八九十百千万两]+\\s*[章节回话]", options: .regularExpression) != nil
                             let validTitle = (!meta.title.isEmpty && !isChap) ? meta.title : nil
                             if let vt = validTitle { bookTitle = vt }
                             var finalCover = meta.cover
