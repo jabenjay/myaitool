@@ -55,6 +55,12 @@ struct BuiltInVideoPlayerView: View {
     @State private var dragStartOffset: CGSize = .zero
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
+    @State private var lastTapTime: Date = .distantPast
+    @State private var lastTapSide: Int = 0
+    @State private var singleTapWorkItem: DispatchWorkItem?
+    @State private var seekOverlaySide: Int = 0
+    @State private var seekOverlayAccumSec: Int = 0
+    @State private var seekOverlayDismissWork: DispatchWorkItem?
 
     private let speeds: [Float] = [1.0, 1.25, 1.5, 2.0]
 
@@ -72,14 +78,32 @@ struct BuiltInVideoPlayerView: View {
                     AVPlayerLayerView(player: p)
                         .frame(width: w, height: h)
                         .contentShape(Rectangle())
-                        .onTapGesture {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                controlsVisible.toggle()
-                            }
-                        }
+                        .gesture(
+                            SpatialTapGesture()
+                                .onEnded { value in
+                                    handleVideoTap(tapX: value.location.x, width: max(1, w))
+                                }
+                        )
                 } else {
                     Color.black.frame(width: w, height: h)
                     ProgressView().tint(.white)
+                }
+
+                if seekOverlaySide != 0 {
+                    HStack {
+                        if seekOverlaySide > 0 { Spacer() }
+                        Text(seekOverlaySide < 0 ? "<< \(seekOverlayAccumSec)秒" : "\(seekOverlayAccumSec)秒 >>")
+                            .font(.system(size: isFullscreen ? 15 : 12, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(Color.black.opacity(0.68))
+                            .clipShape(Capsule())
+                            .padding(.horizontal, isFullscreen ? 44 : 16)
+                        if seekOverlaySide < 0 { Spacer() }
+                    }
+                    .frame(width: w, height: h)
+                    .allowsHitTesting(false)
                 }
 
                 if controlsVisible {
@@ -278,6 +302,45 @@ struct BuiltInVideoPlayerView: View {
             player?.pause()
             player = nil
             applyFullscreenOrientation(fullscreen: false, landscape: false)
+        }
+    }
+
+    private func handleVideoTap(tapX: CGFloat, width: CGFloat) {
+        let now = Date()
+        let side = tapX < width / 2.0 ? -1 : 1
+        if now.timeIntervalSince(lastTapTime) <= 0.32 && lastTapSide == side {
+            singleTapWorkItem?.cancel()
+            singleTapWorkItem = nil
+            lastTapTime = now
+            if let p = player {
+                let cur = p.currentTime().seconds.isFinite ? p.currentTime().seconds : currentSec
+                let maxDur = durationSec > 0 ? durationSec : (cur + 10.0)
+                let target = min(max(0.0, cur + Double(side * 10)), maxDur)
+                p.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                currentSec = target
+            }
+            seekOverlayAccumSec = (seekOverlaySide == side) ? (seekOverlayAccumSec + 10) : 10
+            seekOverlaySide = side
+            seekOverlayDismissWork?.cancel()
+            let dismissWork = DispatchWorkItem {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    seekOverlaySide = 0
+                    seekOverlayAccumSec = 0
+                }
+            }
+            seekOverlayDismissWork = dismissWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: dismissWork)
+        } else {
+            lastTapTime = now
+            lastTapSide = side
+            singleTapWorkItem?.cancel()
+            let work = DispatchWorkItem {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    controlsVisible.toggle()
+                }
+            }
+            singleTapWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: work)
         }
     }
 

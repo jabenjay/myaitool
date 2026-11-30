@@ -23,6 +23,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -153,6 +154,48 @@ fun BuiltInVideoPlayerOverlay(
     var sliderPosition by remember { mutableFloatStateOf(0f) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
+    var lastTapSide by remember { mutableIntStateOf(0) } // -1 left, 1 right
+    var pendingSingleTapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var seekOverlaySide by remember { mutableIntStateOf(0) } // -1 left, 1 right, 0 hidden
+    var seekOverlayAccumSec by remember { mutableIntStateOf(0) }
+    var seekOverlayTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(seekOverlayTick) {
+        if (seekOverlaySide != 0) {
+            delay(900L)
+            seekOverlaySide = 0
+            seekOverlayAccumSec = 0
+        }
+    }
+
+    fun handleVideoTap(tapX: Float, widthPx: Float) {
+        val now = System.currentTimeMillis()
+        val side = if (tapX < widthPx / 2f) -1 else 1
+        if (now - lastTapTimeMs <= 320L && lastTapSide == side) {
+            pendingSingleTapJob?.cancel()
+            pendingSingleTapJob = null
+            lastTapTimeMs = now
+            val controller = mediaController
+            if (controller != null) {
+                val maxPos = if (durationMs > 0L) durationMs else (controller.currentPosition + 10_000L)
+                val targetMs = (controller.currentPosition + side * 10_000L).coerceIn(0L, maxPos)
+                controller.seekTo(targetMs)
+                currentPositionMs = targetMs
+            }
+            seekOverlayAccumSec = if (seekOverlaySide == side) seekOverlayAccumSec + 10 else 10
+            seekOverlaySide = side
+            seekOverlayTick++
+        } else {
+            lastTapTimeMs = now
+            lastTapSide = side
+            pendingSingleTapJob?.cancel()
+            pendingSingleTapJob = scope.launch {
+                delay(260L)
+                controlsVisible = !controlsVisible
+            }
+        }
+    }
 
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
@@ -486,10 +529,11 @@ fun BuiltInVideoPlayerOverlay(
                 Modifier
                     .fillMaxSize()
                     .background(Color.Black)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { controlsVisible = !controlsVisible }
+                    .pointerInput(screenWidthPx) {
+                        detectTapGestures { offset ->
+                            handleVideoTap(offset.x, size.width.toFloat().coerceAtLeast(1f))
+                        }
+                    }
             } else {
                 val baseWidthDp = with(density) { baseWidthPx.toDp() }
                 Modifier
@@ -558,7 +602,8 @@ fun BuiltInVideoPlayerOverlay(
                             }
 
                             if (!moved && !wasMultiTouch && (System.currentTimeMillis() - downTime) < 350L) {
-                                controlsVisible = !controlsVisible
+                                val boxW = (baseWidthPx * scaleAnim.value).coerceAtLeast(1f)
+                                handleVideoTap(firstDown.position.x, boxW)
                                 return@awaitEachGesture
                             }
 
@@ -628,6 +673,24 @@ fun BuiltInVideoPlayerOverlay(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+
+                if (seekOverlaySide != 0) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.68f),
+                        modifier = Modifier
+                            .align(if (seekOverlaySide < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                            .padding(horizontal = if (isFullscreen) 48.dp else 18.dp)
+                    ) {
+                        Text(
+                            text = if (seekOverlaySide < 0) "<< ${seekOverlayAccumSec}秒" else "${seekOverlayAccumSec}秒 >>",
+                            color = Color.White,
+                            fontSize = if (isFullscreen) 15.sp else 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
 
                 if (isBuffering && errorMessage == null) {
                     CircularProgressIndicator(

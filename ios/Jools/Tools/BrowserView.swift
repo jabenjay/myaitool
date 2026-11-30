@@ -709,6 +709,7 @@ struct BrowserView: View {
 
                     if (detectedVideoUrl != nil || !detectedVideos.isEmpty) && !isBlank {
                         floatingVideoPlayButton
+                            .zIndex(40)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1332,12 +1333,12 @@ struct BrowserView: View {
             .shadow(color: Color.black.opacity(0.08), radius: 8, x: 0, y: 2)
             .padding(.horizontal, 14)
 
-            // 5 键 Safari 工具栏
+            // 6 键 Safari 工具栏（含主页键）
             HStack {
                 Button { webViewMap[activeTabId]?.goBack() } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 18, weight: .medium))
-                        .frame(width: 44, height: 32)
+                        .frame(width: 40, height: 32)
                 }
                 .disabled(!canGoBack)
                 .opacity(canGoBack ? 1 : 0.35)
@@ -1347,10 +1348,21 @@ struct BrowserView: View {
                 Button { webViewMap[activeTabId]?.goForward() } label: {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 18, weight: .medium))
-                        .frame(width: 44, height: 32)
+                        .frame(width: 40, height: 32)
                 }
                 .disabled(!canGoForward)
                 .opacity(canGoForward ? 1 : 0.35)
+
+                Spacer()
+
+                Button {
+                    navigateTo(bookmarkManager.homeUrl)
+                } label: {
+                    Image(systemName: "house")
+                        .font(.system(size: 17.5, weight: .medium))
+                        .frame(width: 40, height: 32)
+                }
+                .accessibilityLabel("主页")
 
                 Spacer()
 
@@ -1360,7 +1372,7 @@ struct BrowserView: View {
                 } label: {
                     Image(systemName: "book")
                         .font(.system(size: 18, weight: .medium))
-                        .frame(width: 44, height: 32)
+                        .frame(width: 40, height: 32)
                 }
 
                 Spacer()
@@ -1719,163 +1731,218 @@ struct BrowserView: View {
         let bookmarked = !isBlank && bookmarkManager.isBookmarked(curUrl)
 
         return NavigationStack {
-            List {
-                Section("当前页面") {
-                    Button {
-                        showMenuSheet = false
-                        navigateTo(bookmarkManager.homeUrl)
-                    } label: {
-                        Label("前往默认主页 (\(displayHost(from: bookmarkManager.homeUrl)))", systemImage: "house")
-                    }
+            ScrollView {
+                VStack(spacing: 16) {
+                    // 快捷操作网格（4x2）
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 12) {
+                        menuQuickTile(
+                            title: "刷新页面",
+                            icon: "arrow.clockwise",
+                            tint: .blue
+                        ) {
+                            showMenuSheet = false
+                            webViewMap[activeTabId]?.reload()
+                        }
 
-                    if !isBlank {
-                        Button {
+                        menuQuickTile(
+                            title: bookmarked ? "取消收藏" : "添加收藏",
+                            icon: bookmarked ? "star.fill" : "star",
+                            tint: .orange,
+                            disabled: isBlank
+                        ) {
                             let added = bookmarkManager.toggleBookmark(
                                 name: activeTab?.title ?? "",
                                 url: curUrl
                             )
                             toastMsg = added ? "已添加到个人收藏" : "已从书签移除"
                             showMenuSheet = false
-                        } label: {
-                            Label(
-                                bookmarked ? "从个人收藏移除" : "添加到个人收藏",
-                                systemImage: bookmarked ? "star.slash" : "star"
-                            )
                         }
 
-                        Button {
-                            bookmarkManager.setHomeUrl(curUrl)
-                            toastMsg = "已设为默认主页"
+                        menuQuickTile(
+                            title: "下载管理",
+                            icon: "arrow.down.circle",
+                            tint: .teal,
+                            badge: downloadManager.items.isEmpty ? nil : "\(downloadManager.items.count)"
+                        ) {
                             showMenuSheet = false
-                        } label: {
-                            Label("设为默认主页", systemImage: "house.circle")
+                            showDownloadsSheet = true
                         }
 
-                        Button {
+                        VStack(spacing: 6) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Color.indigo.opacity(0.12))
+                                    .frame(width: 52, height: 52)
+                                Image(systemName: "book.pages")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundColor(.indigo)
+                            }
+                            Text("阅读模式")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            showMenuSheet = false
+                            guard let wv = webViewMap[activeTabId],
+                                  let cur = tabs.first(where: { $0.id == activeTabId })?.url,
+                                  cur != blankTabURL else {
+                                toastMsg = "请先打开小说章节网页"
+                                return
+                            }
+                            wv.evaluateJavaScript(NovelReaderManager.shared.extractNovelJS) { res, _ in
+                                if let raw = res as? String,
+                                   let parsed = NovelReaderManager.shared.parseExtracted(jsonString: raw) {
+                                    activeNovelBookTitle = parsed.bookTitle
+                                    activeNovelChapter = parsed.chapter
+                                } else {
+                                    toastMsg = "当前页面未检测到小说正文（长按可打开书架）"
+                                }
+                            }
+                        }
+                        .onLongPressGesture(minimumDuration: 0.45) {
+                            showMenuSheet = false
+                            showNovelBookshelf = true
+                        }
+
+                        menuQuickTile(
+                            title: "小说书架",
+                            icon: "books.vertical",
+                            tint: .purple
+                        ) {
+                            showMenuSheet = false
+                            showNovelBookshelf = true
+                        }
+
+                        menuQuickTile(
+                            title: "拷贝网址",
+                            icon: "doc.on.doc",
+                            tint: .gray,
+                            disabled: isBlank
+                        ) {
                             UIPasteboard.general.string = curUrl
                             toastMsg = "已复制当前网址"
                             showMenuSheet = false
-                        } label: {
-                            Label("拷贝网址", systemImage: "doc.on.doc")
                         }
 
-                        Button {
+                        menuQuickTile(
+                            title: "设为主页",
+                            icon: "house.circle",
+                            tint: .green,
+                            disabled: isBlank
+                        ) {
+                            bookmarkManager.setHomeUrl(curUrl)
+                            toastMsg = "已设为默认主页"
+                            showMenuSheet = false
+                        }
+
+                        menuQuickTile(
+                            title: "Safari打开",
+                            icon: "safari",
+                            tint: .cyan,
+                            disabled: isBlank
+                        ) {
                             if let u = URL(string: curUrl) { UIApplication.shared.open(u) }
                             showMenuSheet = false
-                        } label: {
-                            Label("在 Safari 中打开", systemImage: "safari")
                         }
                     }
-                }
+                    .padding(14)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                Section("浏览增强") {
-                    Button {
-                        showMenuSheet = false
-                        showDownloadsSheet = true
-                    } label: {
-                        HStack {
-                            Label("下载管理", systemImage: "arrow.down.circle")
-                            Spacer()
-                            if !downloadManager.items.isEmpty {
-                                Text("\(downloadManager.items.count)")
-                                    .font(.system(size: 12))
+                    // 开关与工具
+                    VStack(spacing: 0) {
+                        Toggle(isOn: $adBlockEnabled) {
+                            Label("广告与弹窗拦截", systemImage: "hand.raised")
+                                .font(.system(size: 15))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .onChange(of: adBlockEnabled) { _, v in
+                            UserDefaults.standard.set(v, forKey: "adblock_enabled")
+                        }
+
+                        Divider().padding(.leading, 46)
+
+                        Toggle(isOn: $proxyManager.enabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("应用内代理", systemImage: "network")
+                                    .font(.system(size: 15))
+                                Text(proxyManager.statusMessage)
+                                    .font(.system(size: 11.5))
                                     .foregroundColor(.secondary)
                             }
                         }
-                    }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
 
-                    HStack {
-                        Label("阅读模式", systemImage: "book.pages")
-                        Spacer()
-                        Text("点击阅读 · 长按书架")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.secondary)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        showMenuSheet = false
-                        guard let wv = webViewMap[activeTabId],
-                              let curUrl = tabs.first(where: { $0.id == activeTabId })?.url,
-                              curUrl != blankTabURL else {
-                            toastMsg = "请先打开小说章节网页"
-                            return
-                        }
-                        wv.evaluateJavaScript(NovelReaderManager.shared.extractNovelJS) { res, _ in
-                            if let raw = res as? String,
-                               let parsed = NovelReaderManager.shared.parseExtracted(jsonString: raw) {
-                                activeNovelBookTitle = parsed.bookTitle
-                                activeNovelChapter = parsed.chapter
-                            } else {
-                                toastMsg = "当前页面未检测到小说正文（长按可打开书架）"
+                        Divider().padding(.leading, 46)
+
+                        Button {
+                            showMenuSheet = false
+                            extractedCookiesText = nil
+                            showDevToolsSheet = true
+                        } label: {
+                            HStack {
+                                Label("开发者工具", systemImage: "chevron.left.forwardslash.chevron.right")
+                                    .font(.system(size: 15))
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.secondary)
                             }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
                         }
-                    }
-                    .onLongPressGesture(minimumDuration: 0.45) {
-                        showMenuSheet = false
-                        showNovelBookshelf = true
-                    }
+                        .foregroundColor(.primary)
 
-                    Toggle(isOn: $adBlockEnabled) {
-                        Label("广告与弹窗拦截", systemImage: "hand.raised")
-                    }
-                    .onChange(of: adBlockEnabled) { _, v in
-                        UserDefaults.standard.set(v, forKey: "adblock_enabled")
-                    }
+                        Divider().padding(.leading, 46)
 
-                    Button {
-                        showMenuSheet = false
-                        extractedCookiesText = nil
-                        showDevToolsSheet = true
-                    } label: {
-                        HStack {
-                            Label("开发者工具", systemImage: "chevron.left.forwardslash.chevron.right")
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(.secondary)
+                        Button {
+                            showMenuSheet = false
+                            blockedRecordsVersion += 1
+                            showBlockedAdsSheet = true
+                        } label: {
+                            HStack {
+                                Label("已屏蔽元素记录", systemImage: "eye.slash")
+                                    .font(.system(size: 15))
+                                Spacer()
+                                Text("\(JoolsAdBlockSelectorStore.allRecords().count)")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
                         }
+                        .foregroundColor(.primary)
                     }
-                    .foregroundColor(.primary)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                    Button {
-                        showMenuSheet = false
-                        blockedRecordsVersion += 1
-                        showBlockedAdsSheet = true
-                    } label: {
-                        HStack {
-                            Label("已屏蔽元素记录", systemImage: "eye.slash")
-                            Spacer()
-                            Text("\(JoolsAdBlockSelectorStore.allRecords().count)")
-                                .font(.system(size: 12.5))
-                                .foregroundColor(.secondary)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .foregroundColor(.primary)
-
-                    Toggle(isOn: $proxyManager.enabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label("应用内代理", systemImage: "network")
-                            Text(proxyManager.statusMessage)
-                                .font(.system(size: 11.5))
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                }
-
-                Section {
                     Button(role: .destructive) {
                         showMenuSheet = false
                         saveLastVisited()
                         dismiss()
                     } label: {
                         Label("退出浏览器返回工具箱", systemImage: "xmark.circle")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(Color.red.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                 }
+                .padding(16)
             }
-            .navigationTitle("浏览器选项")
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("浏览器菜单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1884,6 +1951,49 @@ struct BrowserView: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder
+    private func menuQuickTile(
+        title: String,
+        icon: String,
+        tint: Color,
+        badge: String? = nil,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(tint.opacity(0.12))
+                        .frame(width: 52, height: 52)
+                    Image(systemName: icon)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundColor(tint)
+                        .frame(width: 52, height: 52)
+                    if let badge {
+                        Text(badge)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.red)
+                            .clipShape(Capsule())
+                            .offset(x: 4, y: -4)
+                    }
+                }
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity)
+            .opacity(disabled ? 0.4 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
     }
 
     // MARK: - Bookmark Editor Sheet
@@ -1964,11 +2074,16 @@ struct BrowserView: View {
         let js = #"""
         (function(){
           if(window.__joolsHooked) return; window.__joolsHooked=true;
-          try {
-            var cs = document.createElement('style');
-            cs.textContent = 'a, img { -webkit-touch-callout: none !important; }';
-            (document.head || document.documentElement).appendChild(cs);
-          } catch(e){}
+          function injectStyle(){
+            try {
+              var cs = document.createElement('style');
+              cs.textContent = 'a, img { -webkit-touch-callout: none !important; }';
+              (document.head || document.documentElement).appendChild(cs);
+            } catch(e){}
+          }
+          if(document.documentElement) injectStyle();
+          else document.addEventListener('DOMContentLoaded', injectStyle, {once:true});
+
           function getRect(el) {
             try {
               var r = el.getBoundingClientRect();
@@ -1978,41 +2093,85 @@ struct BrowserView: View {
               return { inVp: !!inVp, cx: (r.left + r.width / 2) / vw, cy: (r.top + r.height / 2) / vh };
             } catch(e) { return { inVp: false, cx: 0.5, cy: 0.36 }; }
           }
+          function postVideo(s, el){
+            try{
+              if(!s || s.indexOf('http')!==0) return;
+              var rc = el ? getRect(el) : {inVp:false, cx:0.5, cy:0.36};
+              window.webkit.messageHandlers.joolsVideo.postMessage({
+                src:s,
+                title:document.title||'',
+                duration:(el && isFinite(el.duration) && el.duration>0) ? el.duration : 0,
+                width:(el && el.videoWidth) ? el.videoWidth : 0,
+                height:(el && el.videoHeight) ? el.videoHeight : 0,
+                inVp:rc.inVp, cx:rc.cx, cy:rc.cy
+              });
+            }catch(e){}
+          }
+          function resolveVideoSrc(v){
+            var s = v.currentSrc || v.src || '';
+            if(s && s.indexOf('http')===0) return s;
+            var srcs = v.querySelectorAll('source');
+            for(var j=0;j<srcs.length;j++){
+              var ss = srcs[j].src || srcs[j].getAttribute('src') || '';
+              if(ss && ss.indexOf('http')===0) return ss;
+            }
+            return '';
+          }
+          function isMediaStreamUrl(u){
+            if(!u || typeof u !== 'string' || u.indexOf('http')!==0) return false;
+            var low = u.split('?')[0].toLowerCase();
+            return /\.(m3u8|mp4|m4v|mov|webm|flv|mpd)(\$|\?|#)/.test(low) || low.endsWith('.m3u8') || low.endsWith('.mp4');
+          }
           var origPlay = HTMLMediaElement.prototype.play;
           HTMLMediaElement.prototype.play = function(){
-            try{
-              var s = this.currentSrc || this.src;
-              if(s && s.indexOf('http')===0){
-                var rc = getRect(this);
-                window.webkit.messageHandlers.joolsVideo.postMessage({
-                  src:s, title:document.title||'', duration:(isFinite(this.duration)&&this.duration>0)?this.duration:0,
-                  width:this.videoWidth||0, height:this.videoHeight||0, inVp:rc.inVp, cx:rc.cx, cy:rc.cy
-                });
-              }
-            }catch(e){}
+            postVideo(resolveVideoSrc(this), this);
             return origPlay.apply(this, arguments);
           };
+          if(window.fetch){
+            var origFetch = window.fetch;
+            window.fetch = function(input){
+              try{
+                var u = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+                if(isMediaStreamUrl(u)) postVideo(u, document.querySelector('video'));
+              }catch(e){}
+              return origFetch.apply(this, arguments);
+            };
+          }
+          if(window.XMLHttpRequest){
+            var origOpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = function(method, url){
+              try{
+                if(typeof url === 'string'){
+                  var abs = new URL(url, location.href).href;
+                  if(isMediaStreamUrl(abs)) postVideo(abs, document.querySelector('video'));
+                }
+              }catch(e){}
+              return origOpen.apply(this, arguments);
+            };
+          }
           function scanIosVideos(){
             try{
               var vids = document.querySelectorAll('video');
               for(var i=0;i<vids.length;i++){
-                var v = vids[i];
-                var s = v.currentSrc || v.src || '';
-                if(s && s.indexOf('http')===0){
-                  var rc = getRect(v);
-                  window.webkit.messageHandlers.joolsVideo.postMessage({
-                    src:s, title:document.title||'', duration:(isFinite(v.duration)&&v.duration>0)?v.duration:0,
-                    width:v.videoWidth||0, height:v.videoHeight||0, inVp:rc.inVp, cx:rc.cx, cy:rc.cy
-                  });
-                }
+                var s = resolveVideoSrc(vids[i]);
+                if(s) postVideo(s, vids[i]);
               }
             }catch(e){}
           }
-          setTimeout(scanIosVideos, 1200);
-          setTimeout(scanIosVideos, 3200);
+          document.addEventListener('play', function(e){
+            if(e.target && e.target.tagName === 'VIDEO') postVideo(resolveVideoSrc(e.target), e.target);
+          }, true);
+          document.addEventListener('loadedmetadata', function(e){
+            if(e.target && e.target.tagName === 'VIDEO') postVideo(resolveVideoSrc(e.target), e.target);
+          }, true);
+          document.addEventListener('DOMContentLoaded', scanIosVideos);
+          window.addEventListener('load', scanIosVideos);
+          setTimeout(scanIosVideos, 1000);
+          setTimeout(scanIosVideos, 2500);
+          setInterval(scanIosVideos, 3000);
         })();
         """#
-        let script = WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        let script = WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(script)
 
         if adBlockEnabled {
@@ -2622,14 +2781,13 @@ private struct BrowserDownloadConfirmSheet: View {
                 fileName = prompt.fileName
                 dirPath = defaultDirPath
             }
-            .fileImporter(
-                isPresented: $showFolderPicker,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
-            ) { result in
-                if case .success(let urls) = result, let url = urls.first {
-                    pickedDirURL = url
-                    dirPath = url.lastPathComponent
+            .sheet(isPresented: $showFolderPicker) {
+                JoolsFolderPickerView { url in
+                    showFolderPicker = false
+                    if let url {
+                        pickedDirURL = url
+                        dirPath = url.lastPathComponent
+                    }
                 }
             }
         }
@@ -2638,3 +2796,32 @@ private struct BrowserDownloadConfirmSheet: View {
 }
 
 
+
+
+struct JoolsFolderPickerView: UIViewControllerRepresentable {
+    let onComplete: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onComplete: onComplete) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onComplete: (URL?) -> Void
+        init(onComplete: @escaping (URL?) -> Void) { self.onComplete = onComplete }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onComplete(urls.first)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onComplete(nil)
+        }
+    }
+}

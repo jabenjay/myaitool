@@ -2014,6 +2014,16 @@ fun PushGitScreen(
                                     hasPendingBuildAfterPush = false
                                     Toast.makeText(context, "已触发 Run workflow", Toast.LENGTH_SHORT).show()
                                     BuildMonitorManager.startMonitoringAfterDispatch(context, pat, targetRepo)
+                                    if (android.os.Build.VERSION.SDK_INT >= 36 &&
+                                        com.jaben.tools.data.NotificationPreferences.isFluidCloudEnabled(context) &&
+                                        !com.jaben.tools.data.NotificationPreferences.canPostPromotedNotifications(context)
+                                    ) {
+                                        Toast.makeText(
+                                            context,
+                                            "未开启「实时更新/流体云」系统权限，请到设置 -> 通知与后台监听中开启",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
                                     delay(1500)
                                     engine.listWorkflowRuns(pat, targetRepo).onSuccess { workflowRuns = it }
                                 }

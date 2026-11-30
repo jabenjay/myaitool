@@ -1378,13 +1378,12 @@ struct BuildHistorySheet: View {
                     }
                 }
             }
-            .fileImporter(
-                isPresented: $showLogDirPicker,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
-            ) { res in
-                if case .success(let urls) = res, let url = urls.first {
-                    customLogFolderUrl = url
+            .sheet(isPresented: $showLogDirPicker) {
+                JoolsFolderPickerView { url in
+                    showLogDirPicker = false
+                    if let url {
+                        customLogFolderUrl = url
+                    }
                 }
             }
             .alert(

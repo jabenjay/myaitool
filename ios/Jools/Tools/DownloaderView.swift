@@ -90,13 +90,12 @@ struct DownloaderView: View {
                 }
             }
         }
-        .fileImporter(
-            isPresented: $showDirPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { res in
-            if case .success(let urls) = res, let first = urls.first {
-                customDirURL = first
+        .sheet(isPresented: $showDirPicker) {
+            JoolsFolderPickerView { first in
+                showDirPicker = false
+                if let first {
+                    customDirURL = first
+                }
             }
         }
         .sheet(isPresented: $showAria2Sheet) {

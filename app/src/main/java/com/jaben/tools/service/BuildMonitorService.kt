@@ -37,8 +37,13 @@ class BuildMonitorService : Service() {
         }
         isRunning = true
         sessionStartTimeMs = System.currentTimeMillis()
-        val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: "正在持续监听工作流构建状态..."
+        val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: lastSubtitle
         val notif = buildNotification(this, subtitle)
+        if (Build.VERSION.SDK_INT >= 36) {
+            val canPromoted = NotificationPreferences.canPostPromotedNotifications(this)
+            val hasChar = runCatching { notif.hasPromotableCharacteristics() }.getOrDefault(false)
+            AppLogManager.log("BuildMonitorService", "启动流体云监听: canPromoted=$canPromoted, hasPromotableCharacteristics=$hasChar")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIF_ID,
@@ -85,7 +90,7 @@ class BuildMonitorService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "jools_build_monitor_live_v2"
+        private const val CHANNEL_ID = "jools_build_monitor_live_v3"
         private const val NOTIF_ID = 90421
         private const val TEST_NOTIF_ID = 90422
         private const val ACTION_STOP = "com.jaben.tools.action.STOP_BUILD_MONITOR"
@@ -131,7 +136,7 @@ class BuildMonitorService : Service() {
                 val ch = NotificationChannel(
                     CHANNEL_ID,
                     "构建实时监听（流体云）",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    NotificationManager.IMPORTANCE_HIGH
                 ).apply {
                     description = "工作流构建期间保持实时活动状态（适配 ColorOS 流体云 / Android 16 实时更新）"
                     setShowBadge(false)
@@ -164,6 +169,7 @@ class BuildMonitorService : Service() {
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
                 val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_jools)
+                    .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
                     .setContentTitle("PushGit 构建监听中")
                     .setContentText(subtitle)
                     .setContentIntent(pi)
@@ -173,6 +179,7 @@ class BuildMonitorService : Service() {
                     .setWhen(sessionStartTimeMs)
                     .setCategory(Notification.CATEGORY_PROGRESS)
                     .setShortCriticalText(shortChipTextFor(subtitle))
+                    .setRequestPromotedOngoing(true)
 
                 runCatching {
                     val style = Notification.ProgressStyle()
@@ -180,20 +187,17 @@ class BuildMonitorService : Service() {
                         .setStyledByProgress(true)
                         .setProgressSegments(listOf(Notification.ProgressStyle.Segment(100)))
                     builder.setStyle(style)
+                }.onFailure {
+                    AppLogManager.log("BuildMonitorService", "ProgressStyle 构建失败: ${it.message}")
                 }
 
-                runCatching {
-                    val m = Notification.Builder::class.java.getMethod(
-                        "setRequestPromotedOngoing",
-                        Boolean::class.javaPrimitiveType
-                    )
-                    m.invoke(builder, true)
-                }
                 val extras = Bundle().apply {
                     putBoolean("android.requestPromotedOngoing", true)
                 }
                 builder.addExtras(extras)
-                return builder.build()
+                val built = builder.build()
+                built.flags = built.flags or Notification.FLAG_ONGOING_EVENT
+                return built
             }
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_jools)
