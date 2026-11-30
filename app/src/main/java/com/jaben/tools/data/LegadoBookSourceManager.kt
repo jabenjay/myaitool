@@ -505,6 +505,22 @@ object LegadoBookSourceManager {
         }
     }
 
+    suspend fun importSourcesFromUrl(
+        context: Context,
+        url: String,
+        importName: String? = null
+    ): Result<List<LegadoBookSource>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanUrl = url.trim()
+            require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) { "请输入有效的 http/https 订阅链接" }
+            val raw = httpGet(cleanUrl, "")
+            val fallbackName = importName?.trim()?.takeIf { it.isNotBlank() }
+                ?: runCatching { URI(cleanUrl).host?.removePrefix("www.") }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: "订阅链接"
+            importSourcesFromText(context, raw, fallbackName).getOrThrow()
+        }
+    }
+
     fun importSourcesFromText(
         context: Context,
         jsonText: String,

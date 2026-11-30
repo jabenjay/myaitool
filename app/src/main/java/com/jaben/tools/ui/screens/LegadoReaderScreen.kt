@@ -150,6 +150,8 @@ fun LegadoReaderScreen(
     var showPasteJsonDialog by remember { mutableStateOf(false) }
     var savedImports by remember { mutableStateOf(LegadoBookSourceManager.loadSavedImports(context)) }
     var pasteImportName by remember { mutableStateOf("") }
+    var pasteSubUrl by remember { mutableStateOf("") }
+    var isImportingSubUrl by remember { mutableStateOf(false) }
     var pasteJsonText by remember { mutableStateOf("") }
     var renamingImport by remember { mutableStateOf<LegadoSavedImport?>(null) }
     var renameImportDraft by remember { mutableStateOf("") }
@@ -1442,8 +1444,16 @@ fun LegadoReaderScreen(
                     OutlinedTextField(
                         value = pasteImportName,
                         onValueChange = { pasteImportName = it },
-                        label = { Text("订阅名称（粘贴时可自定义）") },
+                        label = { Text("订阅名称（选填）") },
                         placeholder = { Text("例如：我的精选书源") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pasteSubUrl,
+                        onValueChange = { pasteSubUrl = it },
+                        label = { Text("或输入订阅链接（http/https）") },
+                        placeholder = { Text("https://.../bookSource.json") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1456,25 +1466,54 @@ fun LegadoReaderScreen(
                         maxLines = 8,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (isImportingSubUrl) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    LegadoBookSourceManager.importSourcesFromText(context, pasteJsonText, pasteImportName)
-                        .onSuccess {
-                            sources = it
-                            savedImports = LegadoBookSourceManager.loadSavedImports(context)
-                            savedImports.firstOrNull()?.let { LegadoBookSourceManager.setActiveSourceName(context, it.name); activeSourceName = it.name }
-                            showPasteJsonDialog = false
-                            pasteJsonText = ""
-                            pasteImportName = ""
-                            Toast.makeText(context, "已导入 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
+                Button(
+                    enabled = !isImportingSubUrl,
+                    onClick = {
+                        val subUrl = pasteSubUrl.trim()
+                        if (subUrl.isNotBlank()) {
+                            isImportingSubUrl = true
+                            scope.launch {
+                                LegadoBookSourceManager.importSourcesFromUrl(context, subUrl, pasteImportName)
+                                    .onSuccess {
+                                        sources = it
+                                        savedImports = LegadoBookSourceManager.loadSavedImports(context)
+                                        savedImports.firstOrNull()?.let { LegadoBookSourceManager.setActiveSourceName(context, it.name); activeSourceName = it.name }
+                                        showPasteJsonDialog = false
+                                        pasteJsonText = ""
+                                        pasteImportName = ""
+                                        pasteSubUrl = ""
+                                        Toast.makeText(context, "已从订阅链接导入 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure {
+                                        Toast.makeText(context, "订阅导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                isImportingSubUrl = false
+                            }
+                        } else {
+                            LegadoBookSourceManager.importSourcesFromText(context, pasteJsonText, pasteImportName)
+                                .onSuccess {
+                                    sources = it
+                                    savedImports = LegadoBookSourceManager.loadSavedImports(context)
+                                    savedImports.firstOrNull()?.let { LegadoBookSourceManager.setActiveSourceName(context, it.name); activeSourceName = it.name }
+                                    showPasteJsonDialog = false
+                                    pasteJsonText = ""
+                                    pasteImportName = ""
+                                    pasteSubUrl = ""
+                                    Toast.makeText(context, "已导入 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure {
+                                    Toast.makeText(context, "导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
+                                }
                         }
-                        .onFailure {
-                            Toast.makeText(context, "导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
-                        }
-                }) {
-                    Text("导入")
+                    }
+                ) {
+                    Text(if (isImportingSubUrl) "导入中..." else "导入")
                 }
             },
             dismissButton = {

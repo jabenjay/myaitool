@@ -426,6 +426,17 @@ final class LegadoBookSourceManager {
         return parsed
     }
 
+    func importSourcesFromUrl(_ urlStr: String, importName: String? = nil) async throws -> [LegadoBookSource] {
+        let cleanUrl = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanUrl.hasPrefix("http://") || cleanUrl.hasPrefix("https://") else {
+            throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "请输入有效的 http/https 订阅链接"])
+        }
+        let raw = try await httpFetch(urlStr: cleanUrl, method: "GET", body: nil, headersJson: "")
+        let trimmedName = importName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallbackName = !trimmedName.isEmpty ? trimmedName : (URL(string: cleanUrl)?.host?.replacingOccurrences(of: "www.", with: "") ?? "订阅链接")
+        return try importSourcesFromText(raw, importName: fallbackName)
+    }
+
     func importSourcesFromText(_ text: String, importName: String? = nil) throws -> [LegadoBookSource] {
         let parsed = parseSourcesJson(text)
         guard !parsed.isEmpty else {
