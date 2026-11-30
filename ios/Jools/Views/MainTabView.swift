@@ -159,7 +159,8 @@ struct MainTabView: View {
                 onOpenStorage: { path.append(.storage) },
                 onOpenNotifications: { path.append(.notifications) },
                 onOpenAbout: { path.append(.about) },
-                onOpenBrowser: { url in path.append(.browserWithUrl(url)) }
+                onOpenBrowser: { url in path.append(.browserWithUrl(url)) },
+                onOpenDownloader: { path.append(.tool(.downloader)) }
             )
         }
     }
