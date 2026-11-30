@@ -305,8 +305,6 @@ fun PushGitScreen(
             buildAndroidEnabled = releaseStatus?.defaultBuildAndroid ?: true
             buildIosEnabled = releaseStatus?.defaultBuildIos ?: true
             val nextVer = engine.fetchNextReleaseVersion(pat, targetRepo)
-            val androidChangelog = engine.fetchChangelogContent(pat, targetRepo, branch, "CHANGELOG_ANDROID.md")
-            val iosChangelog = engine.fetchChangelogContent(pat, targetRepo, branch, "CHANGELOG_IOS.md")
             engine.fetchWorkflowInputs(pat, targetRepo, wf.path, branch)
                 .onSuccess { fields ->
                     workflowInputs = fields
@@ -318,9 +316,7 @@ fun PushGitScreen(
                             k == "build_ios" -> if (buildIosEnabled) "true" else "false"
                             f.options.isNotEmpty() -> f.defaultValue.takeIf { it in f.options } ?: f.options.first()
                             k.contains("version") && !nextVer.isNullOrBlank() -> nextVer
-                            k.contains("android") && k.contains("changelog") && !androidChangelog.isNullOrBlank() -> androidChangelog
-                            k.contains("ios") && k.contains("changelog") && !iosChangelog.isNullOrBlank() -> iosChangelog
-                            k.contains("changelog") && !(androidChangelog ?: iosChangelog).isNullOrBlank() -> (androidChangelog ?: iosChangelog)!!
+                            k.contains("changelog") -> ""
                             else -> f.defaultValue
                         }
                         workflowInputValues[f.key] = prefill
