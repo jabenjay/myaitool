@@ -442,6 +442,7 @@ struct PushGitView: View {
                     Button("@\(acc.username) (\(String(acc.token.prefix(8)))...)") {
                         pat = acc.token
                         connectedUser = acc.username
+                        engine.saveConfig(pat: acc.token, repo: targetRepo, branch: branch, message: commitMessage)
                         diffSummary = nil
                         Task { await refreshMeta(token: acc.token) }
                     }
@@ -466,6 +467,7 @@ struct PushGitView: View {
                     ForEach(repos, id: \.self) { r in
                         Button(r) {
                             targetRepo = r
+                            engine.saveConfig(pat: pat, repo: r, branch: branch, message: commitMessage)
                             diffSummary = nil
                             Task {
                                 if let bList = try? await engine.listBranches(pat, repo: r), !bList.isEmpty {
@@ -953,6 +955,7 @@ struct PushGitView: View {
                         Button {
                             pat = item.token
                             connectedUser = item.username
+                            engine.saveConfig(pat: item.token, repo: targetRepo, branch: branch, message: commitMessage)
                             showTokenManager = false
                             Task { await refreshMeta(token: item.token) }
                         } label: {

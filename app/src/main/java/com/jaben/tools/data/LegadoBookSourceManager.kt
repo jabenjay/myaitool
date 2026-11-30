@@ -14,6 +14,7 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.Charset
+import java.util.concurrent.ConcurrentHashMap
 
 data class LegadoRuleSearch(
     val bookList: String = "",
@@ -112,6 +113,7 @@ object LegadoBookSourceManager {
     private const val PREFS_NAME = "jools_legado_reader"
     private const val KEY_SUBSCRIPTION_URL = "subscription_url"
     private const val KEY_LAST_SYNC = "last_sync_at"
+    private const val KEY_ACTIVE_SOURCE_NAME = "active_source_name"
     private const val SOURCES_FILE = "legado_book_sources.json"
     private const val SAVED_IMPORTS_FILE = "legado_saved_imports.json"
 
@@ -166,6 +168,18 @@ object LegadoBookSourceManager {
             )
         )
     )
+
+    fun getActiveSourceName(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_ACTIVE_SOURCE_NAME, "默认书源 (20260925)")
+            ?.ifBlank { "默认书源 (20260925)" }
+            ?: "默认书源 (20260925)"
+    }
+
+    fun setActiveSourceName(context: Context, name: String) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ACTIVE_SOURCE_NAME, name.trim()).apply()
+    }
 
     fun getSubscriptionUrl(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -832,6 +846,87 @@ object LegadoBookSourceManager {
         }
         chapters
         }.getOrElse { emptyList() }
+    }
+
+    private val scrapedCoverCache = ConcurrentHashMap<String, String>()
+
+    suspend fun scrapeCoverUrlByTitle(title: String, author: String = ""): String = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) return@withContext ""
+        val cacheKey = "$cleanTitle|$author"
+        scrapedCoverCache[cacheKey]?.let { return@withContext it }
+
+        val encodedTitle = runCatching { URLEncoder.encode(cleanTitle, "UTF-8") }.getOrElse { cleanTitle }
+
+        // 1. 起点中文网搜索刮削
+        runCatching {
+            val html = httpGet("https://www.qidian.com/so/$encodedTitle.html", "")
+            val bid = Regex("/(?:book|info)/(\\d+)").find(html)?.groupValues?.getOrNull(1)
+            if (!bid.isNullOrBlank()) {
+                val u = "https://bookcover.yuewen.com/qdbimg/349573/$bid/150"
+                scrapedCoverCache[cacheKey] = u
+                return@withContext u
+            }
+            val img = Regex("(https?:)?//bookcover\\.yuewen\\.com/qdbimg/[^\"'\\s]+", RegexOption.IGNORE_CASE)
+                .find(html)?.value
+            if (!img.isNullOrBlank()) {
+                val u = if (img.startsWith("//")) "https:$img" else img
+                scrapedCoverCache[cacheKey] = u
+                return@withContext u
+            }
+        }
+
+        // 2. 纵横中文网搜索刮削
+        runCatching {
+            val html = httpGet("https://search.zongheng.com/s?keyword=$encodedTitle", "")
+            val img = Regex("https?://static\\.zongheng\\.com/upload/cover/[^\"'\\s]+", RegexOption.IGNORE_CASE)
+                .find(html)?.value
+            if (!img.isNullOrBlank()) {
+                scrapedCoverCache[cacheKey] = img
+                return@withContext img
+            }
+        }
+
+        // 3. 豆瓣读书搜索刮削
+        runCatching {
+            val html = httpGet("https://www.douban.com/search?cat=1001&q=$encodedTitle", "")
+            val img = Regex("https?://img\\d+\\.doubanio\\.com/view/subject/[sm]/public/[^\"'\\s]+", RegexOption.IGNORE_CASE)
+                .find(html)?.value
+            if (!img.isNullOrBlank()) {
+                scrapedCoverCache[cacheKey] = img
+                return@withContext img
+            }
+        }
+
+        // 4. 必应图片兜底刮削（小说封面）
+        runCatching {
+            val q = runCatching { URLEncoder.encode("《$cleanTitle》 小说封面", "UTF-8") }.getOrElse { encodedTitle }
+            val html = httpGet("https://cn.bing.com/images/search?q=$q&first=1", "")
+            val murl = Regex("murl&quot;:&quot;(https?://[^&]+)&quot;", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)
+                ?: Regex("https?://tse\\d+[^\\s\"'<>]+\\.mm\\.bing\\.net/th\\?id=[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+                    .find(html)?.value
+            if (!murl.isNullOrBlank()) {
+                val clean = murl.replace("&amp;", "&")
+                scrapedCoverCache[cacheKey] = clean
+                return@withContext clean
+            }
+        }
+
+        ""
+    }
+
+    suspend fun fetchCoverFallback(source: LegadoBookSource?, bookUrl: String): String = withContext(Dispatchers.IO) {
+        runCatching {
+            val (cleanUrl, _) = splitUrlAndOptions(bookUrl)
+            if (!cleanUrl.startsWith("http")) return@runCatching ""
+            val html = httpGet(cleanUrl, source?.header.orEmpty())
+            val raw = if (source != null && source.ruleBookInfo.coverUrl.isNotBlank()) {
+                evaluateRuleText(html, source.ruleBookInfo.coverUrl)
+            } else ""
+            val resolved = resolveUrl(cleanUrl, raw.ifBlank { extractMetaContent(html, "og:image") })
+            if (resolved.startsWith("http")) resolved else ""
+        }.getOrElse { "" }
     }
 
     suspend fun fetchTocFallback(tocUrl: String): List<LegadoTocChapter> = withContext(Dispatchers.IO) {

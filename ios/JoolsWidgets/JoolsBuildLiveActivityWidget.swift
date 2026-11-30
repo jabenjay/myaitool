@@ -127,7 +127,7 @@ struct JoolsBuildLiveActivityWidget: Widget {
                 .tint(statusColor(for: state))
         } else {
             ProgressView(
-                timerInterval: state.startedAt...state.startedAt.addingTimeInterval(450),
+                timerInterval: state.startedAt...state.startedAt.addingTimeInterval(600),
                 countsDown: false
             ) {
                 EmptyView()

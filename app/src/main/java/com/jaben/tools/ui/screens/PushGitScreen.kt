@@ -597,6 +597,7 @@ fun PushGitScreen(
                                         onClick = {
                                             repoMenuExpanded = false
                                             targetRepo = r
+                                            engine.saveConfig(pat, r, branch, commitMessage)
                                             diffSummary = null
                                             scope.launch {
                                                 engine.listBranches(pat, r).onSuccess { bList ->

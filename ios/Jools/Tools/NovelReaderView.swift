@@ -380,7 +380,7 @@ struct NovelReaderView: View {
                 Spacer()
                 Button {
                     isFavorite = NovelReaderManager.shared.toggleFavorite(bookTitle: bookTitle, chapter: chapter)
-                    toastText = isFavorite ? "已收藏到书架" : "已取消收藏"
+                    toastText = isFavorite ? "已加入书架" : "已移出书架"
                 } label: {
                     Image(systemName: isFavorite ? "bookmark.fill" : "bookmark")
                         .font(.system(size: 18))

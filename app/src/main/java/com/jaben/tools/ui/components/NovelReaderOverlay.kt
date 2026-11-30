@@ -647,7 +647,7 @@ fun NovelReaderOverlay(
                         isFavorite = NovelReaderManager.toggleFavorite(context, bookTitle, chapter)
                         Toast.makeText(
                             context,
-                            if (isFavorite) "已收藏到书架" else "已取消收藏",
+                            if (isFavorite) "已加入书架" else "已移出书架",
                             Toast.LENGTH_SHORT
                         ).show()
                     }) {

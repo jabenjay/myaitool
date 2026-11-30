@@ -421,6 +421,16 @@ object NovelReaderManager {
             .firstOrNull { it.url == url }
     }
 
+    fun updateBookCover(context: Context, bookId: String, coverUrl: String) {
+        if (coverUrl.isBlank()) return
+        val list = getBookshelf(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == bookId }
+        if (idx >= 0 && list[idx].coverUrl != coverUrl) {
+            list[idx] = list[idx].copy(coverUrl = coverUrl)
+            saveBookshelf(context, list)
+        }
+    }
+
     fun deleteBook(context: Context, bookId: String) {
         val list = getBookshelf(context).filterNot { it.id == bookId }
         saveBookshelf(context, list)

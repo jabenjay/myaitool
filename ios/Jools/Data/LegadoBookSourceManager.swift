@@ -151,6 +151,7 @@ final class LegadoBookSourceManager {
     ]
 
     private let keySubUrl = "jools_legado_subscription_url"
+    private let keyActiveName = "jools_legado_active_source_name"
     private var sourcesFileURL: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         return docs.appendingPathComponent("legado_book_sources.json")
@@ -162,6 +163,16 @@ final class LegadoBookSourceManager {
     }
 
     private init() {}
+
+    var activeSourceName: String {
+        get {
+            let v = UserDefaults.standard.string(forKey: keyActiveName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return v.isEmpty ? "默认书源 (20260925)" : v
+        }
+        set {
+            UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: keyActiveName)
+        }
+    }
 
     var subscriptionUrl: String {
         get {
@@ -712,6 +723,68 @@ final class LegadoBookSourceManager {
             }
         }
         return chapters
+    }
+
+    private var scrapedCoverCache: [String: String] = [:]
+
+    func scrapeCoverUrlByTitle(title: String, author: String = "") async -> String {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return "" }
+        let cacheKey = "\(cleanTitle)|\(author)"
+        if let hit = scrapedCoverCache[cacheKey] { return hit }
+        let enc = cleanTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cleanTitle
+
+        // 1. 起点中文网搜索刮削
+        if let html = try? await httpFetch(urlStr: "https://www.qidian.com/so/\(enc).html", method: "GET", body: nil, headersJson: "") {
+            if let bid = firstMatch(in: html, pattern: "/(?:book|info)/(\\d+)"), !bid.isEmpty {
+                let u = "https://bookcover.yuewen.com/qdbimg/349573/\(bid)/150"
+                scrapedCoverCache[cacheKey] = u
+                return u
+            }
+            if let img = firstMatch(in: html, pattern: #"((?:https?:)?//bookcover\.yuewen\.com/qdbimg/[^"'\s]+)"#), !img.isEmpty {
+                let u = img.hasPrefix("//") ? "https:\(img)" : img
+                scrapedCoverCache[cacheKey] = u
+                return u
+            }
+        }
+
+        // 2. 纵横中文网搜索刮削
+        if let html = try? await httpFetch(urlStr: "https://search.zongheng.com/s?keyword=\(enc)", method: "GET", body: nil, headersJson: ""),
+           let img = firstMatch(in: html, pattern: #"(https?://static\.zongheng\.com/upload/cover/[^"'\s]+)"#), !img.isEmpty {
+            scrapedCoverCache[cacheKey] = img
+            return img
+        }
+
+        // 3. 豆瓣读书搜索刮削
+        if let html = try? await httpFetch(urlStr: "https://www.douban.com/search?cat=1001&q=\(enc)", method: "GET", body: nil, headersJson: ""),
+           let img = firstMatch(in: html, pattern: #"(https?://img\d+\.doubanio\.com/view/subject/[sm]/public/[^"'\s]+)"#), !img.isEmpty {
+            scrapedCoverCache[cacheKey] = img
+            return img
+        }
+
+        // 4. 必应图片兜底刮削
+        let bingQ = ("《\(cleanTitle)》 小说封面").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? enc
+        if let html = try? await httpFetch(urlStr: "https://cn.bing.com/images/search?q=\(bingQ)&first=1", method: "GET", body: nil, headersJson: "") {
+            let raw = firstMatch(in: html, pattern: #"murl&quot;:&quot;(https?://[^&]+)&quot;"#)
+                ?? firstMatch(in: html, pattern: #"(https?://tse\d+[^\s"'<>]+\.mm\.bing\.net/th\?id=[^\s"'<>]+)"#)
+            if let raw, !raw.isEmpty {
+                let clean = raw.replacingOccurrences(of: "&amp;", with: "&")
+                scrapedCoverCache[cacheKey] = clean
+                return clean
+            }
+        }
+        return ""
+    }
+
+    func fetchCoverFallback(source: LegadoBookSource?, bookUrl: String) async -> String {
+        let (cleanUrl, _) = splitUrlAndOptions(bookUrl)
+        guard cleanUrl.hasPrefix("http"),
+              let html = try? await httpFetch(urlStr: cleanUrl, method: "GET", body: nil, headersJson: source?.header ?? "") else {
+            return ""
+        }
+        let raw = source.flatMap { !$0.ruleBookInfo.coverUrl.isEmpty ? evaluateRuleText(html: html, rule: $0.ruleBookInfo.coverUrl) : nil } ?? ""
+        let resolved = resolveUrl(base: cleanUrl, rel: !raw.isEmpty ? raw : (extractMetaContent(html, key: "og:image") ?? ""))
+        return resolved.hasPrefix("http") ? resolved : ""
     }
 
     func fetchTocFallback(tocUrl: String) async -> [LegadoTocChapter] {

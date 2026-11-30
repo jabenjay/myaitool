@@ -147,7 +147,7 @@ class BuildMonitorService : Service() {
         private fun progressFor(subtitle: String): Int {
             if (subtitle.contains("完成") || subtitle.contains("成功")) return 100
             val elapsedSec = ((System.currentTimeMillis() - sessionStartTimeMs) / 1000L).coerceAtLeast(0L)
-            return ((elapsedSec * 95L) / 450L).toInt().coerceIn(0, 95)
+            return ((elapsedSec * 95L) / 600L).toInt().coerceIn(0, 95)
         }
 
         private fun resolveSystemAccentColor(context: Context): Int {
@@ -218,19 +218,16 @@ class BuildMonitorService : Service() {
             val statusLine = "$startTime · 已构建 ${elapsedSec}秒 · $buildDesc"
             val formattedBody = "$buildName\n$statusLine"
             val systemAccent = resolveSystemAccentColor(context)
-            val isCompleted = subtitle.contains("完成") || subtitle.contains("成功")
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
                 val progressStyle = Notification.ProgressStyle()
                     .setStyledByProgress(true)
                     .setProgressSegments(
                         listOf(Notification.ProgressStyle.Segment(100).setColor(systemAccent))
                     )
-                    .setProgressIndeterminate(!isCompleted)
+                    .setProgressIndeterminate(false)
+                    .setProgress(progress)
                     .setProgressTrackerIcon(null)
                     .setProgressEndIcon(createEndDotIcon(systemAccent))
-                if (isCompleted) {
-                    progressStyle.setProgress(100)
-                }
                 val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_jools)
                     .setColor(systemAccent)
@@ -270,7 +267,7 @@ class BuildMonitorService : Service() {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setWhen(sessionStartTimeMs)
-                .setProgress(if (isCompleted) 100 else 0, if (isCompleted) 100 else 0, !isCompleted)
+                .setProgress(100, progress, false)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
         }
