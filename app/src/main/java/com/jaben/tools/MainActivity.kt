@@ -8,9 +8,14 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -20,7 +25,9 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +47,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
@@ -55,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,6 +72,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
@@ -319,6 +330,16 @@ fun PocketToolboxApp(
                     )
             )
         } else if (visuals.isLiquidGlass) {
+            val auroraTransition = rememberInfiniteTransition(label = "liquidAurora")
+            val auroraPhase by auroraTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 12000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "auroraPhase"
+            )
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawRect(
                     brush = Brush.verticalGradient(
@@ -329,29 +350,31 @@ fun PocketToolboxApp(
                         }
                     )
                 )
+                val c1 = Offset(size.width * (0.18f + 0.08f * auroraPhase), size.height * (0.20f + 0.05f * auroraPhase))
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            if (visuals.isDark) ComposeColor(0x552E5CFF) else ComposeColor(0x557BB2FF),
+                            if (visuals.isDark) ComposeColor(0x5A2E5CFF) else ComposeColor(0x5E7BB2FF),
                             ComposeColor.Transparent
                         ),
-                        center = Offset(size.width * 0.2f, size.height * 0.22f),
-                        radius = size.width * 0.72f
+                        center = c1,
+                        radius = size.width * 0.74f
                     ),
-                    center = Offset(size.width * 0.2f, size.height * 0.22f),
-                    radius = size.width * 0.72f
+                    center = c1,
+                    radius = size.width * 0.74f
                 )
+                val c2 = Offset(size.width * (0.86f - 0.08f * auroraPhase), size.height * (0.76f - 0.06f * auroraPhase))
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            if (visuals.isDark) ComposeColor(0x448B5CF6) else ComposeColor(0x44A5B4FC),
+                            if (visuals.isDark) ComposeColor(0x4A8B5CF6) else ComposeColor(0x4CA5B4FC),
                             ComposeColor.Transparent
                         ),
-                        center = Offset(size.width * 0.85f, size.height * 0.75f),
-                        radius = size.width * 0.75f
+                        center = c2,
+                        radius = size.width * 0.76f
                     ),
-                    center = Offset(size.width * 0.85f, size.height * 0.75f),
-                    radius = size.width * 0.75f
+                    center = c2,
+                    radius = size.width * 0.76f
                 )
             }
         } else {
@@ -746,6 +769,8 @@ private fun LiquidGlassFloatingOvalDock(
     modifier: Modifier = Modifier
 ) {
     val visuals = LocalAppThemeVisuals.current
+    var isDraggingDock by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
 
     Box(
         modifier = modifier
@@ -754,32 +779,107 @@ private fun LiquidGlassFloatingOvalDock(
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(50),
+            shape = CircleShape,
             color = visuals.dockContainerColor,
             contentColor = visuals.cardContentColor,
             modifier = Modifier
-                .width(236.dp)
-                .height(58.dp)
-                .clip(RoundedCornerShape(50))
-                .liquidGlassSurface(30.dp)
+                .width(248.dp)
+                .height(62.dp)
+                .shadow(
+                    elevation = if (visuals.isDark) 18.dp else 14.dp,
+                    shape = CircleShape,
+                    ambientColor = ComposeColor.Black.copy(alpha = 0.25f),
+                    spotColor = ComposeColor.Black.copy(alpha = 0.28f)
+                )
+                .clip(CircleShape)
+                .liquidGlassSurface(31.dp)
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(4.dp)
+                    .padding(5.dp)
+                    .pointerInput(selectedIndex) {
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                isDraggingDock = true
+                                dragFraction = selectedIndex.toFloat()
+                            },
+                            onDragEnd = {
+                                val target = if (dragFraction >= 0.5f) 1 else 0
+                                isDraggingDock = false
+                                onSelectPage(target)
+                            },
+                            onDragCancel = {
+                                isDraggingDock = false
+                            },
+                            onHorizontalDrag = { _, dragAmount ->
+                                val halfWidthPx = (size.width / 2f).coerceAtLeast(1f)
+                                dragFraction = (dragFraction + dragAmount / halfWidthPx).coerceIn(0f, 1f)
+                            }
+                        )
+                    }
             ) {
                 val pillWidth = maxWidth / 2
-                // Track live HorizontalPager swipe offset 1:1
-                val fraction = (selectedIndex + pageOffsetFraction).coerceIn(0f, 1f)
-                val indicatorOffset = pillWidth * fraction
+                val targetFraction = if (isDraggingDock) {
+                    dragFraction
+                } else {
+                    (selectedIndex + pageOffsetFraction).coerceIn(0f, 1f)
+                }
+                val animatedFraction by animateFloatAsState(
+                    targetValue = targetFraction,
+                    animationSpec = if (isDraggingDock) {
+                        spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessHigh)
+                    } else {
+                        spring(dampingRatio = 0.56f, stiffness = Spring.StiffnessMediumLow)
+                    },
+                    label = "dockPillFraction"
+                )
+                val indicatorOffset = pillWidth * animatedFraction
+                val midTransition = (1f - kotlin.math.abs(animatedFraction * 2f - 1f)).coerceIn(0f, 1f)
+                val pillScaleX = 1f + midTransition * 0.20f + (if (isDraggingDock) 0.06f else 0f)
+                val pillScaleY = 1f + midTransition * 0.08f + (if (isDraggingDock) 0.06f else 0f)
+
+                val pillFill = if (visuals.isDark) {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            ComposeColor.White.copy(alpha = 0.28f),
+                            ComposeColor.White.copy(alpha = 0.14f)
+                        )
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            ComposeColor.White.copy(alpha = 0.96f),
+                            ComposeColor.White.copy(alpha = 0.72f)
+                        )
+                    )
+                }
+                val pillRim = Brush.linearGradient(
+                    colors = listOf(
+                        ComposeColor.White.copy(alpha = if (visuals.isDark) 0.52f else 0.98f),
+                        ComposeColor.White.copy(alpha = if (visuals.isDark) 0.10f else 0.30f),
+                        ComposeColor.White.copy(alpha = if (visuals.isDark) 0.30f else 0.80f)
+                    )
+                )
 
                 Box(
                     modifier = Modifier
                         .offset(x = indicatorOffset)
                         .width(pillWidth)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(50))
-                        .background(visuals.dockIndicatorColor)
+                        .graphicsLayer {
+                            scaleX = pillScaleX
+                            scaleY = pillScaleY
+                        }
+                        .shadow(
+                            elevation = if (visuals.isDark) 8.dp else 5.dp,
+                            shape = CircleShape,
+                            ambientColor = ComposeColor.Black.copy(alpha = 0.18f),
+                            spotColor = ComposeColor.Black.copy(alpha = 0.20f)
+                        )
+                        .clip(CircleShape)
+                        .background(pillFill)
+                        .border(width = 1.dp, brush = pillRim, shape = CircleShape)
                 )
 
                 Row(
@@ -790,7 +890,7 @@ private fun LiquidGlassFloatingOvalDock(
                     LiquidGlassDockItem(
                         label = "主页",
                         icon = Icons.Rounded.Home,
-                        selected = selectedIndex == 0,
+                        selected = (if (isDraggingDock) dragFraction < 0.5f else selectedIndex == 0),
                         onClick = { onSelectPage(0) },
                         modifier = Modifier
                             .weight(1f)
@@ -799,7 +899,7 @@ private fun LiquidGlassFloatingOvalDock(
                     LiquidGlassDockItem(
                         label = "设置",
                         icon = Icons.Rounded.Settings,
-                        selected = selectedIndex == 1,
+                        selected = (if (isDraggingDock) dragFraction >= 0.5f else selectedIndex == 1),
                         onClick = { onSelectPage(1) },
                         modifier = Modifier
                             .weight(1f)

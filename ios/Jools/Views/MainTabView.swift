@@ -26,59 +26,53 @@ struct MainTabView: View {
             NavigationStack(path: $path) {
                 Group {
                     if prefs.uiStyle == .liquidGlass {
-                        ZStack(alignment: .bottom) {
-                            Group {
-                                if selectedTab == 0 {
-                                    ToolboxHomeView(
-                                        prefs: prefs,
-                                        onOpenTool: { tool in path.append(.tool(tool)) },
-                                        onOpenScanner: { path.append(.tool(.qrScanner)) }
-                                    )
-                                } else {
-                                    SettingsView(
-                                        prefs: prefs,
-                                        onOpenProxy: { path.append(.proxy) },
-                                        onOpenStorage: { path.append(.storage) },
-                                        onOpenNotifications: { path.append(.notifications) },
-                                        onOpenAbout: { path.append(.about) },
-                                        onOpenBrowser: { url in path.append(.browserWithUrl(url)) }
-                                    )
+                        if #available(iOS 26.0, *) {
+                            TabView(selection: $selectedTab) {
+                                ToolboxHomeView(
+                                    prefs: prefs,
+                                    onOpenTool: { tool in path.append(.tool(tool)) },
+                                    onOpenScanner: { path.append(.tool(.qrScanner)) }
+                                )
+                                .tabItem {
+                                    Label("工具箱", systemImage: "square.grid.2x2.fill")
                                 }
-                            }
-                            .safeAreaInset(edge: .bottom) {
-                                Color.clear.frame(height: 74)
-                            }
+                                .tag(0)
 
-                            if path.isEmpty {
-                                floatingLiquidGlassDock
-                                    .padding(.bottom, 8)
-                                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                                SettingsView(
+                                    prefs: prefs,
+                                    onOpenProxy: { path.append(.proxy) },
+                                    onOpenStorage: { path.append(.storage) },
+                                    onOpenNotifications: { path.append(.notifications) },
+                                    onOpenAbout: { path.append(.about) },
+                                    onOpenBrowser: { url in path.append(.browserWithUrl(url)) }
+                                )
+                                .tabItem {
+                                    Label("设置", systemImage: "gearshape.fill")
+                                }
+                                .tag(1)
+                            }
+                        } else {
+                            ZStack(alignment: .bottom) {
+                                tabContent
+                                    .safeAreaInset(edge: .bottom) {
+                                        Color.clear.frame(height: 74)
+                                    }
+
+                                if path.isEmpty {
+                                    floatingLiquidGlassDock
+                                        .padding(.bottom, 8)
+                                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                                }
                             }
                         }
                     } else {
-                        TabView(selection: $selectedTab) {
-                            ToolboxHomeView(
-                                prefs: prefs,
-                                onOpenTool: { tool in path.append(.tool(tool)) },
-                                onOpenScanner: { path.append(.tool(.qrScanner)) }
-                            )
-                            .tabItem {
-                                Label("工具箱", systemImage: "square.grid.2x2.fill")
-                            }
-                            .tag(0)
+                        VStack(spacing: 0) {
+                            tabContent
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                            SettingsView(
-                                prefs: prefs,
-                                onOpenProxy: { path.append(.proxy) },
-                                onOpenStorage: { path.append(.storage) },
-                                onOpenNotifications: { path.append(.notifications) },
-                                onOpenAbout: { path.append(.about) },
-                                onOpenBrowser: { url in path.append(.browserWithUrl(url)) }
-                            )
-                            .tabItem {
-                                Label("设置", systemImage: "gearshape.fill")
+                            if path.isEmpty {
+                                standardBottomBar
                             }
-                            .tag(1)
                         }
                     }
                 }
@@ -174,6 +168,61 @@ struct MainTabView: View {
                 UpdateSheet(current: cur, latest: lat, name: name, notes: notes, downloadUrl: dl, onOpenInBrowser: { url in path.append(.browserWithUrl(url)) })
             }
         }
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        if selectedTab == 0 {
+            ToolboxHomeView(
+                prefs: prefs,
+                onOpenTool: { tool in path.append(.tool(tool)) },
+                onOpenScanner: { path.append(.tool(.qrScanner)) }
+            )
+        } else {
+            SettingsView(
+                prefs: prefs,
+                onOpenProxy: { path.append(.proxy) },
+                onOpenStorage: { path.append(.storage) },
+                onOpenNotifications: { path.append(.notifications) },
+                onOpenAbout: { path.append(.about) },
+                onOpenBrowser: { url in path.append(.browserWithUrl(url)) }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var standardBottomBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 0) {
+                standardTabButton(index: 0, title: "工具箱", icon: "square.grid.2x2.fill")
+                standardTabButton(index: 1, title: "设置", icon: "gearshape.fill")
+            }
+            .padding(.top, 7)
+            .padding(.bottom, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+
+    @ViewBuilder
+    private func standardTabButton(index: Int, title: String, icon: String) -> some View {
+        let isSelected = selectedTab == index
+        Button {
+            selectedTab = index
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: isSelected ? .semibold : .regular))
+                Text(title)
+                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundColor(isSelected ? .accentColor : .secondary)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder

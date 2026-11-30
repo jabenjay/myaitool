@@ -3,7 +3,7 @@ import UIKit
 
 struct QrToolView: View {
     @ObservedObject var prefs: AppPreferences
-    @State private var inputText = "https://github.com/jabenjay/myaitool"
+    @State private var inputText = "Design by Jaben"
     @State private var qrImage: UIImage?
     @State private var toastMsg: String?
 

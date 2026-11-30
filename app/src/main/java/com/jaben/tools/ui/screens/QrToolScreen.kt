@@ -119,7 +119,7 @@ fun QrToolScreen(
     var currentTab by rememberSaveable { mutableStateOf(QrTab.GENERATE) }
     var template by rememberSaveable { mutableStateOf(QrTemplate.TEXT) }
 
-    var plainInput by rememberSaveable { mutableStateOf("https://www.baidu.com") }
+    var plainInput by rememberSaveable { mutableStateOf("Design by Jaben") }
     var wifiSsid by rememberSaveable { mutableStateOf("") }
     var wifiPass by rememberSaveable { mutableStateOf("") }
     var wifiAuth by rememberSaveable { mutableStateOf("WPA") }

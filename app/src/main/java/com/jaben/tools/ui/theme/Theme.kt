@@ -77,24 +77,40 @@ fun Modifier.liquidPress(
     val visuals = LocalAppThemeVisuals.current
     val source = interactionSource ?: remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
+    val scaleXAnim by animateFloatAsState(
+        targetValue = if (pressed) {
+            if (visuals.isLiquidGlass) (pressedScale + 0.015f).coerceAtMost(0.99f) else pressedScale
+        } else 1f,
         animationSpec = spring(
-            dampingRatio = if (visuals.isLiquidGlass) 0.42f else 0.72f,
+            dampingRatio = if (visuals.isLiquidGlass) 0.36f else 0.72f,
             stiffness = if (visuals.isLiquidGlass) Spring.StiffnessMediumLow else Spring.StiffnessMedium
         ),
-        label = "liquidPressScale"
+        label = "liquidPressScaleX"
     )
-    val pressAlpha by animateFloatAsState(
-        targetValue = if (pressed && visuals.isLiquidGlass) 0.92f else 1f,
-        animationSpec = tween(140),
-        label = "liquidPressAlpha"
+    val scaleYAnim by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = if (visuals.isLiquidGlass) 0.36f else 0.72f,
+            stiffness = if (visuals.isLiquidGlass) Spring.StiffnessMediumLow else Spring.StiffnessMedium
+        ),
+        label = "liquidPressScaleY"
     )
-    this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-        alpha = pressAlpha
-    }
+    val pressGlow by animateFloatAsState(
+        targetValue = if (pressed && visuals.isLiquidGlass) 1f else 0f,
+        animationSpec = tween(120),
+        label = "liquidPressGlow"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scaleXAnim
+            scaleY = scaleYAnim
+        }
+        .drawWithContent {
+            drawContent()
+            if (pressGlow > 0.01f) {
+                drawRect(Color.White.copy(alpha = (if (visuals.isDark) 0.10f else 0.20f) * pressGlow))
+            }
+        }
 }
 
 fun Modifier.liquidGlassSurface(
@@ -109,7 +125,7 @@ fun Modifier.liquidGlassSurface(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = LinearEasing),
+            animation = tween(durationMillis = 4800, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "liquidShimmerPhase"
@@ -117,9 +133,15 @@ fun Modifier.liquidGlassSurface(
 
     // 结合列表滑动位置 rootY 与缓慢流动光泽，产生滑动透视折射感
     val scrollShift = ((rootY % 900f) / 900f).coerceIn(0f, 1f)
-    val dynamicShift = (scrollShift * 0.55f + shimmer * 0.45f).coerceIn(0f, 1f)
+    val dynamicShift = (scrollShift * 0.60f + shimmer * 0.40f).coerceIn(0f, 1f)
 
     this
+        .shadow(
+            elevation = if (visuals.isDark) 12.dp else 8.dp,
+            shape = RoundedCornerShape(cornerRadius),
+            ambientColor = if (visuals.isDark) Color.Black.copy(alpha = 0.45f) else Color(0xFF1A3B6E).copy(alpha = 0.12f),
+            spotColor = if (visuals.isDark) Color.Black.copy(alpha = 0.50f) else Color(0xFF1A3B6E).copy(alpha = 0.14f)
+        )
         .onGloballyPositioned { coords ->
             rootY = coords.positionInRoot().y
         }
@@ -129,14 +151,28 @@ fun Modifier.liquidGlassSurface(
             val w = size.width.coerceAtLeast(1f)
             val h = size.height.coerceAtLeast(1f)
 
-            // 1. 滑动透视高光折射层（随滚动位置和流光相位移动）
+            // 1. 凸面玻璃纵深：顶部高光倒影 + 底部微弱反光
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (visuals.isDark) 0.16f else 0.44f),
+                        Color.Transparent,
+                        Color.White.copy(alpha = if (visuals.isDark) 0.05f else 0.14f)
+                    ),
+                    startY = 0f,
+                    endY = h
+                ),
+                cornerRadius = cr
+            )
+
+            // 2. 滑动透视高光折射带（随滚动位置和流光相位移动）
             val sheenStart = Offset(w * (dynamicShift - 0.35f), 0f)
-            val sheenEnd = Offset(w * (dynamicShift + 0.55f), h)
+            val sheenEnd = Offset(w * (dynamicShift + 0.50f), h)
             drawRoundRect(
                 brush = Brush.linearGradient(
                     colors = listOf(
                         Color.Transparent,
-                        Color.White.copy(alpha = if (visuals.isDark) 0.09f else 0.24f),
+                        Color.White.copy(alpha = if (visuals.isDark) 0.11f else 0.28f),
                         Color.Transparent
                     ),
                     start = sheenStart,
@@ -145,26 +181,29 @@ fun Modifier.liquidGlassSurface(
                 cornerRadius = cr
             )
 
-            // 2. 顶部液态高光倒影
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (visuals.isDark) 0.14f else 0.36f),
-                        Color.Transparent
+            // 3. 内倒角厚度高光
+            val insetPx = 1.6.dp.toPx()
+            if (w > insetPx * 4 && h > insetPx * 4) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = if (visuals.isDark) 0.07f else 0.22f),
+                    topLeft = Offset(insetPx, insetPx),
+                    size = androidx.compose.ui.geometry.Size(w - insetPx * 2f, h - insetPx * 2f),
+                    cornerRadius = CornerRadius(
+                        (cornerRadius.toPx() - insetPx).coerceAtLeast(0f),
+                        (cornerRadius.toPx() - insetPx).coerceAtLeast(0f)
                     ),
-                    startY = 0f,
-                    endY = h * 0.42f
-                ),
-                cornerRadius = cr
-            )
+                    style = Stroke(width = 0.8.dp.toPx())
+                )
+            }
 
-            // 3. 动态高光描边（随滑动角度偏移）
+            // 4. 双弧折射高光描边（含轻微色散与随滑动偏移的高光弧）
             val rimBrush = if (visuals.isDark) {
                 Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.40f),
+                        Color.White.copy(alpha = 0.48f),
+                        Color(0xFF7AC8FF).copy(alpha = 0.14f),
                         Color.White.copy(alpha = 0.08f),
-                        Color.White.copy(alpha = 0.20f)
+                        Color.White.copy(alpha = 0.28f)
                     ),
                     start = Offset(0f, h * scrollShift * 0.4f),
                     end = Offset(w, h * (1f - scrollShift * 0.3f))
@@ -172,9 +211,10 @@ fun Modifier.liquidGlassSurface(
             } else {
                 Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.92f),
-                        Color.White.copy(alpha = 0.22f),
-                        Color.White.copy(alpha = 0.58f)
+                        Color.White.copy(alpha = 0.96f),
+                        Color(0xFFD6ECFF).copy(alpha = 0.45f),
+                        Color.White.copy(alpha = 0.24f),
+                        Color.White.copy(alpha = 0.72f)
                     ),
                     start = Offset(0f, h * scrollShift * 0.4f),
                     end = Offset(w, h * (1f - scrollShift * 0.3f))
@@ -183,7 +223,7 @@ fun Modifier.liquidGlassSurface(
             drawRoundRect(
                 brush = rimBrush,
                 cornerRadius = cr,
-                style = Stroke(width = 1.05.dp.toPx())
+                style = Stroke(width = 1.15.dp.toPx())
             )
         }
 }
@@ -225,18 +265,18 @@ private val FallbackDarkColorScheme = darkColorScheme(
 private val IosGlassLightColorScheme = lightColorScheme(
     primary = Color(0xFF007AFF),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0x26007AFF),
+    primaryContainer = Color(0xFFE1EFFF),
     onPrimaryContainer = Color(0xFF0051B3),
     secondary = Color(0xFF5A5A60),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0x22000000),
+    secondaryContainer = Color(0xFFE9ECF2),
     onSecondaryContainer = Color(0xFF1C1C1E),
-    surface = Color(0xFFF2F2F7),
-    surfaceContainerLowest = Color(0xB8FFFFFF),
-    surfaceContainerLow = Color(0x8CFFFFFF),
-    surfaceContainer = Color(0xB3FFFFFF),
-    surfaceContainerHigh = Color(0xCCFFFFFF),
-    surfaceContainerHighest = Color(0xE0FFFFFF),
+    surface = Color(0xFFF2F4F8),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF7F8FC),
+    surfaceContainer = Color(0xFFF0F2F7),
+    surfaceContainerHigh = Color(0xFFF5F7FB),
+    surfaceContainerHighest = Color(0xFFFFFFFF),
     onSurface = Color(0xFF1C1C1E),
     onSurfaceVariant = Color(0xFF48484E),
     outline = Color(0x33000000),
@@ -246,18 +286,18 @@ private val IosGlassLightColorScheme = lightColorScheme(
 private val IosGlassDarkColorScheme = darkColorScheme(
     primary = Color(0xFF0A84FF),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0x380A84FF),
-    onPrimaryContainer = Color(0xFF70B8FF),
+    primaryContainer = Color(0xFF17365D),
+    onPrimaryContainer = Color(0xFF8CC5FF),
     secondary = Color(0xFFAEAEB2),
     onSecondary = Color(0xFF1C1C1E),
-    secondaryContainer = Color(0x2EFFFFFF),
+    secondaryContainer = Color(0xFF2C2F3A),
     onSecondaryContainer = Color(0xFFFFFFFF),
-    surface = Color(0xFF0B0B0E),
-    surfaceContainerLowest = Color(0x80141418),
-    surfaceContainerLow = Color(0x8C1C1C22),
-    surfaceContainer = Color(0xA61C1C22),
-    surfaceContainerHigh = Color(0xBF26262E),
-    surfaceContainerHighest = Color(0xD92E2E38),
+    surface = Color(0xFF0E1015),
+    surfaceContainerLowest = Color(0xFF14161D),
+    surfaceContainerLow = Color(0xFF1A1C24),
+    surfaceContainer = Color(0xFF1E212B),
+    surfaceContainerHigh = Color(0xFF222530),
+    surfaceContainerHighest = Color(0xFF2A2D3A),
     onSurface = Color(0xFFF5F5F7),
     onSurfaceVariant = Color(0xFFC2C2CA),
     outline = Color(0x38FFFFFF),

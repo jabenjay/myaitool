@@ -70,11 +70,17 @@ struct ToolboxHomeView: View {
 
                 LazyVGrid(columns: columns, spacing: colsCount >= 3 ? 10 : 12) {
                     ForEach(prefs.toolOrder) { tool in
+                        let corner: CGFloat = colsCount >= 3 ? 20 : 24
                         toolTile(tool: tool, colsCount: colsCount)
+                            .contentShape(.dragPreview, RoundedRectangle(cornerRadius: corner, style: .continuous))
                             .onDrag {
                                 draggedTool = tool
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                 return NSItemProvider(object: tool.rawValue as NSString)
+                            } preview: {
+                                toolTileBody(tool: tool, colsCount: colsCount, showReorderBadge: false)
+                                    .frame(width: colsCount == 1 ? 300 : (colsCount == 4 ? 82 : 108))
+                                    .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
                             }
                             .onDrop(
                                 of: [UTType.text],
@@ -98,13 +104,16 @@ struct ToolboxHomeView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
+        .onDrop(of: [UTType.text], isTargeted: nil) { _ in
+            draggedTool = nil
+            return true
+        }
         .joolsPageBackground(prefs)
     }
 
     @ViewBuilder
     private func toolTile(tool: JoolsToolId, colsCount: Int) -> some View {
         let isDragging = draggedTool == tool
-        let corner: CGFloat = colsCount >= 3 ? 20 : 24
 
         Button {
             if !isReorderMode {
@@ -112,71 +121,76 @@ struct ToolboxHomeView: View {
                 onOpenTool(tool)
             }
         } label: {
-            ZStack(alignment: .topTrailing) {
-                if colsCount == 1 {
-                    HStack(spacing: 14) {
-                        squircleIcon(tool: tool, size: 50, iconSize: 22, radius: 14)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(tool.title)
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(.primary)
-                            Text(tool.subtitle)
-                                .font(.system(size: 12.5))
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Image(systemName: isReorderMode ? "line.3.horizontal" : "chevron.right")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-                    .frame(maxWidth: .infinity)
-                    .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: corner)
-                } else {
-                    VStack(spacing: colsCount == 4 ? 7 : 10) {
-                        squircleIcon(
-                            tool: tool,
-                            size: colsCount == 4 ? 42 : 48,
-                            iconSize: colsCount == 4 ? 19 : 21,
-                            radius: colsCount == 4 ? 12 : 14
-                        )
-
-                        VStack(spacing: 3) {
-                            Text(tool.title)
-                                .font(.system(size: colsCount == 4 ? 12 : 14, weight: .semibold))
-                                .foregroundColor(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.78)
-                            if colsCount == 2 {
-                                Text(tool.subtitle)
-                                    .font(.system(size: 11))
-                                    .foregroundColor(.secondary)
-                                    .multilineTextAlignment(.center)
-                                    .lineLimit(2)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, colsCount == 4 ? 14 : 16)
-                    .padding(.horizontal, colsCount == 4 ? 6 : 10)
-                    .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: corner)
-                }
-
-                if isReorderMode {
-                    Image(systemName: "line.3.horizontal.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundColor(.accentColor)
-                        .background(Circle().fill(Color(uiColor: .systemBackground)))
-                        .padding(6)
-                }
-            }
-            .scaleEffect(isDragging ? 1.05 : 1.0)
-            .opacity(isDragging ? 0.85 : 1.0)
-            .animation(.spring(response: 0.25, dampingFraction: 0.72), value: isDragging)
+            toolTileBody(tool: tool, colsCount: colsCount, showReorderBadge: isReorderMode)
+                .opacity(isDragging ? 0.0 : 1.0)
+                .animation(.easeInOut(duration: 0.16), value: isDragging)
         }
         .buttonStyle(JoolsScaleButtonStyle())
+    }
+
+    @ViewBuilder
+    private func toolTileBody(tool: JoolsToolId, colsCount: Int, showReorderBadge: Bool) -> some View {
+        let corner: CGFloat = colsCount >= 3 ? 20 : 24
+        ZStack(alignment: .topTrailing) {
+            if colsCount == 1 {
+                HStack(spacing: 14) {
+                    squircleIcon(tool: tool, size: 50, iconSize: 22, radius: 14)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(tool.title)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.primary)
+                        Text(tool.subtitle)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: showReorderBadge ? "line.3.horizontal" : "chevron.right")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity)
+                .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: corner)
+            } else {
+                VStack(spacing: colsCount == 4 ? 7 : 10) {
+                    squircleIcon(
+                        tool: tool,
+                        size: colsCount == 4 ? 42 : 48,
+                        iconSize: colsCount == 4 ? 19 : 21,
+                        radius: colsCount == 4 ? 12 : 14
+                    )
+
+                    VStack(spacing: 3) {
+                        Text(tool.title)
+                            .font(.system(size: colsCount == 4 ? 12 : 14, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
+                        if colsCount == 2 {
+                            Text(tool.subtitle)
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, colsCount == 4 ? 14 : 16)
+                .padding(.horizontal, colsCount == 4 ? 6 : 10)
+                .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: corner)
+            }
+
+            if showReorderBadge {
+                Image(systemName: "line.3.horizontal.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundColor(.accentColor)
+                    .background(Circle().fill(Color(uiColor: .systemBackground)))
+                    .padding(6)
+            }
+        }
     }
 
     private func squircleIcon(tool: JoolsToolId, size: CGFloat, iconSize: CGFloat, radius: CGFloat) -> some View {
