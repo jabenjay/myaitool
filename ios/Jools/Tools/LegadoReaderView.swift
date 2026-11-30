@@ -837,29 +837,59 @@ struct LegadoReaderView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showPasteJsonAlert) {
+            .confirmationDialog("添加订阅", isPresented: $showAddSubMenu, titleVisibility: .visible) {
+                Button("选择文件") {
+                    showJsonFileImporter = true
+                }
+                Button("添加订阅链接") {
+                    pasteImportName = ""
+                    pasteSubUrl = ""
+                    showAddSubUrlSheet = true
+                }
+                Button("粘贴 JSON") {
+                    pasteImportName = ""
+                    pasteJsonText = ""
+                    showPasteJsonAlert = true
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .fileImporter(
+                isPresented: $showJsonFileImporter,
+                allowedContentTypes: [.json, .plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                guard case .success(let urls) = result, let url = urls.first else { return }
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                let fileName = url.deletingPathExtension().lastPathComponent
+                if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
+                    if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(text, importName: fileName) {
+                        sources = parsed
+                        savedImports = LegadoBookSourceManager.shared.loadSavedImports()
+                        activeSourceName = LegadoBookSourceManager.shared.activeSourceName
+                        pasteJsonText = ""
+                        pasteImportName = ""
+                        toastMsg = "已从文件导入 \(parsed.count) 条书源"
+                    } else {
+                        toastMsg = "文件中的 JSON 格式无效"
+                    }
+                } else {
+                    toastMsg = "读取文件失败"
+                }
+            }
+            .sheet(isPresented: $showAddSubUrlSheet) {
                 NavigationStack {
                     VStack(spacing: 14) {
-                        Button {
-                            showJsonFileImporter = true
-                        } label: {
-                            Label("选择 JSON 文件导入", systemImage: "folder")
-                                .font(.system(size: 14.5, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                        }
-                        .buttonStyle(.bordered)
-
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("订阅名称（选填）")
+                            Text("订阅名称")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(.secondary)
-                            TextField("例如：我的精选书源", text: $pasteImportName)
+                            TextField("例如：我的精选书源（选填）", text: $pasteImportName)
                                 .textFieldStyle(.roundedBorder)
                         }
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("或输入订阅链接（http/https）")
+                            Text("订阅链接")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(.secondary)
                             TextField("https://.../bookSource.json", text: $pasteSubUrl)
@@ -869,8 +899,58 @@ struct LegadoReaderView: View {
                                 .textFieldStyle(.roundedBorder)
                         }
 
+                        if isImportingSubUrl {
+                            ProgressView("正在拉取订阅...")
+                        }
+                        Spacer()
+                    }
+                    .padding(16)
+                    .navigationTitle("添加订阅链接")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { showAddSubUrlSheet = false }
+                                .disabled(isImportingSubUrl)
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(isImportingSubUrl ? "添加中..." : "添加") {
+                                let subUrl = pasteSubUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                                isImportingSubUrl = true
+                                Task {
+                                    do {
+                                        let parsed = try await LegadoBookSourceManager.shared.importSourcesFromUrl(subUrl, importName: pasteImportName)
+                                        sources = parsed
+                                        savedImports = LegadoBookSourceManager.shared.loadSavedImports()
+                                        activeSourceName = LegadoBookSourceManager.shared.activeSourceName
+                                        pasteImportName = ""
+                                        pasteSubUrl = ""
+                                        showAddSubUrlSheet = false
+                                        toastMsg = "已添加订阅 \(parsed.count) 条书源"
+                                    } catch {
+                                        toastMsg = "订阅添加失败: \(error.localizedDescription)"
+                                    }
+                                    isImportingSubUrl = false
+                                }
+                            }
+                            .disabled(isImportingSubUrl || pasteSubUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+                .presentationDetents([.height(270)])
+            }
+            .sheet(isPresented: $showPasteJsonAlert) {
+                NavigationStack {
+                    VStack(spacing: 14) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("或直接粘贴 JSON 内容")
+                            Text("订阅名称")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(.secondary)
+                            TextField("例如：我的精选书源（选填）", text: $pasteImportName)
+                                .textFieldStyle(.roundedBorder)
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("JSON 配置")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(.secondary)
                             TextEditor(text: $pasteJsonText)
@@ -883,82 +963,29 @@ struct LegadoReaderView: View {
                                         .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
                                 )
                         }
-                        if isImportingSubUrl {
-                            ProgressView("正在拉取订阅...")
-                        }
                     }
                     .padding(16)
-                    .navigationTitle("导入书源")
+                    .navigationTitle("粘贴 JSON")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("取消") { showPasteJsonAlert = false }
-                                .disabled(isImportingSubUrl)
                         }
                         ToolbarItem(placement: .confirmationAction) {
-                            Button(isImportingSubUrl ? "导入中..." : "导入") {
-                                let subUrl = pasteSubUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !subUrl.isEmpty {
-                                    isImportingSubUrl = true
-                                    Task {
-                                        do {
-                                            let parsed = try await LegadoBookSourceManager.shared.importSourcesFromUrl(subUrl, importName: pasteImportName)
-                                            sources = parsed
-                                            savedImports = LegadoBookSourceManager.shared.loadSavedImports()
-                                            activeSourceName = LegadoBookSourceManager.shared.activeSourceName
-                                            pasteJsonText = ""
-                                            pasteImportName = ""
-                                            pasteSubUrl = ""
-                                            showPasteJsonAlert = false
-                                            toastMsg = "已从订阅链接导入 \(parsed.count) 条书源"
-                                        } catch {
-                                            toastMsg = "订阅导入失败: \(error.localizedDescription)"
-                                        }
-                                        isImportingSubUrl = false
-                                    }
+                            Button("添加") {
+                                if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(pasteJsonText, importName: pasteImportName) {
+                                    sources = parsed
+                                    savedImports = LegadoBookSourceManager.shared.loadSavedImports()
+                                    activeSourceName = LegadoBookSourceManager.shared.activeSourceName
+                                    pasteJsonText = ""
+                                    pasteImportName = ""
+                                    showPasteJsonAlert = false
+                                    toastMsg = "已添加 \(parsed.count) 条书源"
                                 } else {
-                                    if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(pasteJsonText, importName: pasteImportName) {
-                                        sources = parsed
-                                        savedImports = LegadoBookSourceManager.shared.loadSavedImports()
-                                        activeSourceName = LegadoBookSourceManager.shared.activeSourceName
-                                        pasteJsonText = ""
-                                        pasteImportName = ""
-                                        pasteSubUrl = ""
-                                        showPasteJsonAlert = false
-                                        toastMsg = "已导入 \(parsed.count) 条书源"
-                                    } else {
-                                        toastMsg = "JSON 格式无效"
-                                    }
+                                    toastMsg = "JSON 格式无效"
                                 }
                             }
-                            .disabled(isImportingSubUrl || (pasteSubUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pasteJsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                        }
-                    }
-                    .fileImporter(
-                        isPresented: $showJsonFileImporter,
-                        allowedContentTypes: [.json, .plainText],
-                        allowsMultipleSelection: false
-                    ) { result in
-                        guard case .success(let urls) = result, let url = urls.first else { return }
-                        let accessed = url.startAccessingSecurityScopedResource()
-                        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                        let fileName = url.deletingPathExtension().lastPathComponent
-                        if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
-                            if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(text, importName: fileName) {
-                                sources = parsed
-                                savedImports = LegadoBookSourceManager.shared.loadSavedImports()
-            activeSourceName = LegadoBookSourceManager.shared.activeSourceName
-                                pasteJsonText = ""
-                                pasteImportName = ""
-                                showPasteJsonAlert = false
-                                toastMsg = "已从文件导入 \(parsed.count) 条书源"
-                            } else {
-                                pasteJsonText = text
-                                if pasteImportName.isEmpty { pasteImportName = fileName }
-                                toastMsg = "JSON 格式无效"
-                            }
-                        } else {
-                            toastMsg = "读取文件失败"
+                            .disabled(pasteJsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
