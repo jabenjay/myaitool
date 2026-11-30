@@ -147,6 +147,8 @@ fun LegadoReaderScreen(
         searchQuery = ""
     }
     var showSourcesSheet by remember { mutableStateOf(false) }
+    var showAddSubMenuDialog by remember { mutableStateOf(false) }
+    var showAddSubUrlDialog by remember { mutableStateOf(false) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
     var savedImports by remember { mutableStateOf(LegadoBookSourceManager.loadSavedImports(context)) }
     var pasteImportName by remember { mutableStateOf("") }
@@ -1204,10 +1206,10 @@ fun LegadoReaderScreen(
                     }
                 }
                 OutlinedButton(
-                    onClick = { showPasteJsonDialog = true },
+                    onClick = { showAddSubMenuDialog = true },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("导入 JSON", maxLines = 1)
+                    Text("添加订阅", maxLines = 1)
                 }
                 Text("已加载书源 (${sources.count { it.enabled }}/${sources.size} 启用)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 LazyColumn(
@@ -1425,45 +1427,101 @@ fun LegadoReaderScreen(
         )
     }
 
-    if (showPasteJsonDialog) {
+    if (showAddSubMenuDialog) {
         AlertDialog(
-            onDismissRequest = { showPasteJsonDialog = false },
-            title = { Text("导入书源 JSON") },
+            onDismissRequest = { showAddSubMenuDialog = false },
+            title = { Text("添加订阅") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showAddSubMenuDialog = false
+                                jsonFilePicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text("选择文件", fontSize = 14.5.sp)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showAddSubMenuDialog = false
+                                pasteImportName = ""
+                                pasteSubUrl = ""
+                                showAddSubUrlDialog = true
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text("添加订阅链接", fontSize = 14.5.sp)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showAddSubMenuDialog = false
+                                pasteImportName = ""
+                                pasteJsonText = ""
+                                showPasteJsonDialog = true
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text("粘贴 JSON", fontSize = 14.5.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAddSubMenuDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showAddSubUrlDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isImportingSubUrl) showAddSubUrlDialog = false },
+            title = { Text("添加订阅链接") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            jsonFilePicker.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("选择 JSON 文件导入", maxLines = 1)
-                    }
                     OutlinedTextField(
                         value = pasteImportName,
                         onValueChange = { pasteImportName = it },
-                        label = { Text("订阅名称（选填）") },
-                        placeholder = { Text("例如：我的精选书源") },
+                        label = { Text("订阅名称") },
+                        placeholder = { Text("例如：我的精选书源（选填）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = pasteSubUrl,
                         onValueChange = { pasteSubUrl = it },
-                        label = { Text("或输入订阅链接（http/https）") },
+                        label = { Text("订阅链接") },
                         placeholder = { Text("https://.../bookSource.json") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = pasteJsonText,
-                        onValueChange = { pasteJsonText = it },
-                        label = { Text("或直接粘贴 JSON 内容") },
-                        placeholder = { Text("[{\"bookSourceName\": ...}]") },
-                        minLines = 4,
-                        maxLines = 8,
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (isImportingSubUrl) {
@@ -1473,47 +1531,84 @@ fun LegadoReaderScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = !isImportingSubUrl,
+                    enabled = !isImportingSubUrl && pasteSubUrl.trim().isNotBlank(),
                     onClick = {
                         val subUrl = pasteSubUrl.trim()
-                        if (subUrl.isNotBlank()) {
-                            isImportingSubUrl = true
-                            scope.launch {
-                                LegadoBookSourceManager.importSourcesFromUrl(context, subUrl, pasteImportName)
-                                    .onSuccess {
-                                        sources = it
-                                        savedImports = LegadoBookSourceManager.loadSavedImports(context)
-                                        savedImports.firstOrNull()?.let { LegadoBookSourceManager.setActiveSourceName(context, it.name); activeSourceName = it.name }
-                                        showPasteJsonDialog = false
-                                        pasteJsonText = ""
-                                        pasteImportName = ""
-                                        pasteSubUrl = ""
-                                        Toast.makeText(context, "已从订阅链接导入 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
-                                    }
-                                    .onFailure {
-                                        Toast.makeText(context, "订阅导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
-                                    }
-                                isImportingSubUrl = false
-                            }
-                        } else {
-                            LegadoBookSourceManager.importSourcesFromText(context, pasteJsonText, pasteImportName)
+                        isImportingSubUrl = true
+                        scope.launch {
+                            LegadoBookSourceManager.importSourcesFromUrl(context, subUrl, pasteImportName)
                                 .onSuccess {
                                     sources = it
                                     savedImports = LegadoBookSourceManager.loadSavedImports(context)
                                     savedImports.firstOrNull()?.let { LegadoBookSourceManager.setActiveSourceName(context, it.name); activeSourceName = it.name }
-                                    showPasteJsonDialog = false
-                                    pasteJsonText = ""
+                                    showAddSubUrlDialog = false
                                     pasteImportName = ""
                                     pasteSubUrl = ""
-                                    Toast.makeText(context, "已导入 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "已添加订阅 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
                                 }
                                 .onFailure {
-                                    Toast.makeText(context, "导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "订阅添加失败: ${it.message}", Toast.LENGTH_SHORT).show()
                                 }
+                            isImportingSubUrl = false
                         }
                     }
                 ) {
-                    Text(if (isImportingSubUrl) "导入中..." else "导入")
+                    Text(if (isImportingSubUrl) "添加中..." else "添加")
+                }
+            },
+            dismissButton = {
+                if (!isImportingSubUrl) {
+                    TextButton(onClick = { showAddSubUrlDialog = false }) { Text("取消") }
+                }
+            }
+        )
+    }
+
+    if (showPasteJsonDialog) {
+        AlertDialog(
+            onDismissRequest = { showPasteJsonDialog = false },
+            title = { Text("粘贴 JSON") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = pasteImportName,
+                        onValueChange = { pasteImportName = it },
+                        label = { Text("订阅名称") },
+                        placeholder = { Text("例如：我的精选书源（选填）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pasteJsonText,
+                        onValueChange = { pasteJsonText = it },
+                        label = { Text("JSON 配置") },
+                        placeholder = { Text("[{\"bookSourceName\": ...}]") },
+                        minLines = 5,
+                        maxLines = 9,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = pasteJsonText.trim().isNotBlank(),
+                    onClick = {
+                        LegadoBookSourceManager.importSourcesFromText(context, pasteJsonText, pasteImportName)
+                            .onSuccess {
+                                sources = it
+                                savedImports = LegadoBookSourceManager.loadSavedImports(context)
+                                savedImports.firstOrNull()?.let { LegadoBookSourceManager.setActiveSourceName(context, it.name); activeSourceName = it.name }
+                                showPasteJsonDialog = false
+                                pasteJsonText = ""
+                                pasteImportName = ""
+                                Toast.makeText(context, "已添加 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure {
+                                Toast.makeText(context, "添加失败: ${it.message}", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                ) {
+                    Text("添加")
                 }
             },
             dismissButton = {

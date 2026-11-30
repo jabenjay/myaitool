@@ -34,6 +34,8 @@ struct LegadoReaderView: View {
     @State private var activeSourceName: String = LegadoBookSourceManager.shared.activeSourceName
     @State private var showSourcePickerSheet = false
     @State private var pasteImportName = ""
+    @State private var pasteSubUrl = ""
+    @State private var isImportingSubUrl = false
     @State private var renamingImport: LegadoSavedImport?
     @State private var renameImportDraft = ""
     @State private var pasteJsonText = ""
@@ -849,10 +851,21 @@ struct LegadoReaderView: View {
                         .buttonStyle(.bordered)
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("订阅名称（粘贴时可自定义）")
+                            Text("订阅名称（选填）")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(.secondary)
                             TextField("例如：我的精选书源", text: $pasteImportName)
+                                .textFieldStyle(.roundedBorder)
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("或输入订阅链接（http/https）")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(.secondary)
+                            TextField("https://.../bookSource.json", text: $pasteSubUrl)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
                                 .textFieldStyle(.roundedBorder)
                         }
 
@@ -870,29 +883,55 @@ struct LegadoReaderView: View {
                                         .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
                                 )
                         }
+                        if isImportingSubUrl {
+                            ProgressView("正在拉取订阅...")
+                        }
                     }
                     .padding(16)
-                    .navigationTitle("导入书源 JSON")
+                    .navigationTitle("导入书源")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("取消") { showPasteJsonAlert = false }
+                                .disabled(isImportingSubUrl)
                         }
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("导入") {
-                                if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(pasteJsonText, importName: pasteImportName) {
-                                    sources = parsed
-                                    savedImports = LegadoBookSourceManager.shared.loadSavedImports()
-            activeSourceName = LegadoBookSourceManager.shared.activeSourceName
-                                    pasteJsonText = ""
-                                    pasteImportName = ""
-                                    showPasteJsonAlert = false
-                                    toastMsg = "已导入 \(parsed.count) 条书源"
+                            Button(isImportingSubUrl ? "导入中..." : "导入") {
+                                let subUrl = pasteSubUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !subUrl.isEmpty {
+                                    isImportingSubUrl = true
+                                    Task {
+                                        do {
+                                            let parsed = try await LegadoBookSourceManager.shared.importSourcesFromUrl(subUrl, importName: pasteImportName)
+                                            sources = parsed
+                                            savedImports = LegadoBookSourceManager.shared.loadSavedImports()
+                                            activeSourceName = LegadoBookSourceManager.shared.activeSourceName
+                                            pasteJsonText = ""
+                                            pasteImportName = ""
+                                            pasteSubUrl = ""
+                                            showPasteJsonAlert = false
+                                            toastMsg = "已从订阅链接导入 \(parsed.count) 条书源"
+                                        } catch {
+                                            toastMsg = "订阅导入失败: \(error.localizedDescription)"
+                                        }
+                                        isImportingSubUrl = false
+                                    }
                                 } else {
-                                    toastMsg = "JSON 格式无效"
+                                    if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(pasteJsonText, importName: pasteImportName) {
+                                        sources = parsed
+                                        savedImports = LegadoBookSourceManager.shared.loadSavedImports()
+                                        activeSourceName = LegadoBookSourceManager.shared.activeSourceName
+                                        pasteJsonText = ""
+                                        pasteImportName = ""
+                                        pasteSubUrl = ""
+                                        showPasteJsonAlert = false
+                                        toastMsg = "已导入 \(parsed.count) 条书源"
+                                    } else {
+                                        toastMsg = "JSON 格式无效"
+                                    }
                                 }
                             }
-                            .disabled(pasteJsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(isImportingSubUrl || (pasteSubUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pasteJsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                         }
                     }
                     .fileImporter(
