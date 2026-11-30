@@ -508,16 +508,20 @@ final class LegadoBookSourceManager {
     }
 
     func fetchToc(source: LegadoBookSource, bookUrl: String) async -> [LegadoTocChapter] {
-        guard var html = try? await httpFetch(urlStr: bookUrl, method: "GET", body: nil, headersJson: source.header) else {
+        let (cleanBookUrl, _) = splitUrlAndOptions(bookUrl)
+        let resolvedBookUrl = resolveUrl(base: source.bookSourceUrl, rel: cleanBookUrl)
+        guard resolvedBookUrl.hasPrefix("http"),
+              var html = try? await httpFetch(urlStr: resolvedBookUrl, method: "GET", body: nil, headersJson: source.header) else {
             return []
         }
-        var tocBase = bookUrl
+        var tocBase = resolvedBookUrl
         let infoToc = source.ruleBookInfo.tocUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !infoToc.isEmpty {
-            let nextToc = evaluateRuleText(html: html, rule: infoToc)
-            if !nextToc.isEmpty {
-                let resolved = resolveUrl(base: bookUrl, rel: nextToc)
-                if resolved != bookUrl, let nextHtml = try? await httpFetch(urlStr: resolved, method: "GET", body: nil, headersJson: source.header) {
+            let (cleanNext, _) = splitUrlAndOptions(evaluateRuleText(html: html, rule: infoToc))
+            if !cleanNext.isEmpty {
+                let resolved = resolveUrl(base: resolvedBookUrl, rel: cleanNext)
+                if resolved != resolvedBookUrl, resolved.hasPrefix("http"),
+                   let nextHtml = try? await httpFetch(urlStr: resolved, method: "GET", body: nil, headersJson: source.header) {
                     tocBase = resolved
                     html = nextHtml
                 }
@@ -778,7 +782,7 @@ final class LegadoBookSourceManager {
         let ns = html as NSString
         var out: [String] = []
         var searchLoc = 0
-        while searchLoc < ns.length && out.count < 80 {
+        while searchLoc < ns.length && out.count < 5000 {
             let range = NSRange(location: searchLoc, length: ns.length - searchLoc)
             guard let m = openRegex.firstMatch(in: html, range: range) else { break }
             let tag = ns.substring(with: m.range(at: 1))

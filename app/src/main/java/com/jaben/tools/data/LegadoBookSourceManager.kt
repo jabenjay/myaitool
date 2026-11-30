@@ -545,11 +545,14 @@ object LegadoBookSourceManager {
         source: LegadoBookSource,
         categoryUrl: String
     ): List<LegadoSearchBook> = withContext(Dispatchers.IO) {
-        val (rawUrlPart, optJson) = splitUrlAndOptions(categoryUrl)
-        val charsetName = optJson?.optString("charset", "utf-8")?.ifBlank { "utf-8" } ?: "utf-8"
-        val resolved = resolveUrl(source.bookSourceUrl, rawUrlPart.replace("{{page}}", "1"))
-        val html = httpGet(resolved, source.header, charsetName)
-        parseBookList(html, source, resolved)
+        runCatching {
+            val (rawUrlPart, optJson) = splitUrlAndOptions(categoryUrl)
+            val charsetName = optJson?.optString("charset", "utf-8")?.ifBlank { "utf-8" } ?: "utf-8"
+            val resolved = resolveUrl(source.bookSourceUrl, rawUrlPart.replace("{{page}}", "1"))
+            if (!resolved.startsWith("http://") && !resolved.startsWith("https://")) return@runCatching emptyList()
+            val html = httpGet(resolved, source.header, charsetName)
+            parseBookList(html, source, resolved)
+        }.getOrElse { emptyList() }
     }
 
     private fun parseBookList(html: String, source: LegadoBookSource, baseUrl: String): List<LegadoSearchBook> {
@@ -595,19 +598,26 @@ object LegadoBookSourceManager {
         source: LegadoBookSource,
         bookUrl: String
     ): List<LegadoTocChapter> = withContext(Dispatchers.IO) {
-        var tocPageHtml = httpGet(bookUrl, source.header)
-        var tocBaseUrl = bookUrl
-        val infoTocRule = source.ruleBookInfo.tocUrl.trim()
-        if (infoTocRule.isNotBlank()) {
-            val nextTocUrl = evaluateRuleText(tocPageHtml, infoTocRule)
-            if (nextTocUrl.isNotBlank()) {
-                val resolvedToc = resolveUrl(bookUrl, nextTocUrl)
-                if (resolvedToc != bookUrl) {
-                    tocBaseUrl = resolvedToc
-                    tocPageHtml = httpGet(resolvedToc, source.header)
+        runCatching {
+            val (cleanBookUrl, _) = splitUrlAndOptions(bookUrl)
+            val resolvedBookUrl = resolveUrl(source.bookSourceUrl, cleanBookUrl)
+            if (!resolvedBookUrl.startsWith("http://") && !resolvedBookUrl.startsWith("https://")) {
+                return@runCatching emptyList()
+            }
+            var tocPageHtml = httpGet(resolvedBookUrl, source.header)
+            var tocBaseUrl = resolvedBookUrl
+            val infoTocRule = source.ruleBookInfo.tocUrl.trim()
+            if (infoTocRule.isNotBlank()) {
+                val rawNextToc = evaluateRuleText(tocPageHtml, infoTocRule)
+                val (cleanNextToc, _) = splitUrlAndOptions(rawNextToc)
+                if (cleanNextToc.isNotBlank()) {
+                    val resolvedToc = resolveUrl(resolvedBookUrl, cleanNextToc)
+                    if (resolvedToc != resolvedBookUrl && (resolvedToc.startsWith("http://") || resolvedToc.startsWith("https://"))) {
+                        tocBaseUrl = resolvedToc
+                        tocPageHtml = httpGet(resolvedToc, source.header)
+                    }
                 }
             }
-        }
         val listRule = source.ruleToc.chapterList.trim()
         val items = if (listRule.isNotBlank()) {
             selectHtmlBlocks(tocPageHtml, listRule)
@@ -626,6 +636,7 @@ object LegadoBookSourceManager {
             }
         }
         chapters
+        }.getOrElse { emptyList() }
     }
 
     suspend fun fetchTocFallback(tocUrl: String): List<LegadoTocChapter> = withContext(Dispatchers.IO) {
@@ -925,7 +936,7 @@ object LegadoBookSourceManager {
     private fun extractMatchedBlocks(html: String, openPattern: Regex): List<String> {
         val out = ArrayList<String>()
         var searchFrom = 0
-        while (searchFrom < html.length && out.size < 80) {
+        while (searchFrom < html.length && out.size < 5000) {
             val m = openPattern.find(html, searchFrom) ?: break
             val tag = m.groupValues[1]
             val start = m.range.first

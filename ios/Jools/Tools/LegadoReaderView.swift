@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LegadoReaderView: View {
     @ObservedObject var prefs: AppPreferences
@@ -19,12 +20,14 @@ struct LegadoReaderView: View {
     @State private var bookshelf: [NovelBookEntry] = []
     @State private var showSourcesSheet = false
     @State private var showPasteJsonAlert = false
+    @State private var showJsonFileImporter = false
     @State private var pasteJsonText = ""
     @State private var toastMsg: String?
 
     @State private var activeDetailBook: LegadoSearchBook?
     @State private var detailToc: [LegadoTocChapter] = []
     @State private var isLoadingToc = false
+    @State private var expandedTocGroups: Set<Int> = []
 
     @State private var activeReaderBookTitle: String = ""
     @State private var activeReaderChapter: NovelChapterData?
@@ -207,6 +210,21 @@ struct LegadoReaderView: View {
             } else if searchResults.isEmpty {
                 hotRankSection
             } else {
+                HStack {
+                    Button {
+                        searchResults = []
+                        searchQuery = ""
+                    } label: {
+                        Label("返回书城热榜", systemImage: "chevron.left")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    Spacer()
+                    Text("共 \(searchResults.count) 条结果")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16)
+
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(searchResults) { book in
@@ -462,55 +480,37 @@ struct LegadoReaderView: View {
 
     @ViewBuilder
     private func shelfBookSlot(item: NovelBookEntry) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .topTrailing) {
-                bookSpine(title: item.bookTitle, width: 76, height: 88)
-                    .frame(maxWidth: .infinity)
-                HStack(spacing: 4) {
-                    Button {
-                        NovelReaderManager.shared.toggleFavorite(id: item.id)
-                        reloadBookshelf()
-                    } label: {
-                        Image(systemName: item.isFavorite ? "star.fill" : "star")
-                            .font(.system(size: 11))
-                            .foregroundColor(item.isFavorite ? .yellow : .white)
-                    }
-                    Button {
-                        NovelReaderManager.shared.deleteBook(bookId: item.id)
-                        reloadBookshelf()
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 11))
-                            .foregroundColor(.white.opacity(0.9))
-                    }
-                }
-                .padding(.horizontal, 5)
-                .padding(.vertical, 3)
-                .background(Color.black.opacity(0.38))
-                .clipShape(Capsule())
-                .padding(4)
-            }
+        VStack(spacing: 5) {
+            bookSpine(title: item.bookTitle, width: 82, height: 112)
+                .frame(maxWidth: .infinity)
             Text(item.bookTitle)
-                .font(.system(size: 12.5, weight: .bold))
+                .font(.system(size: 11.5, weight: .semibold))
                 .lineLimit(1)
-            Text(item.currentChapterTitle.isEmpty ? "点击阅读" : item.currentChapterTitle)
-                .font(.system(size: 10.5))
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-            if !item.cachedChapters.isEmpty {
-                Text("缓存\(item.cachedChapters.count)章")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundColor(.accentColor)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(Color.accentColor.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-            }
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(7)
+        .frame(maxWidth: .infinity)
+        .frame(height: 150)
         .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 16)
         .onTapGesture { openShelfEntry(item) }
+        .contextMenu {
+            Button {
+                openShelfEntry(item)
+            } label: {
+                Label("继续阅读", systemImage: "book")
+            }
+            Button {
+                NovelReaderManager.shared.toggleFavorite(id: item.id)
+                reloadBookshelf()
+            } label: {
+                Label(item.isFavorite ? "取消收藏" : "加入收藏", systemImage: item.isFavorite ? "star.slash" : "star")
+            }
+            Button(role: .destructive) {
+                NovelReaderManager.shared.deleteBook(bookId: item.id)
+                reloadBookshelf()
+            } label: {
+                Label("从书架移除", systemImage: "trash")
+            }
+        }
     }
 
     @ViewBuilder
@@ -524,7 +524,7 @@ struct LegadoReaderView: View {
                 .foregroundColor(.secondary.opacity(0.65))
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 138)
+        .frame(height: 150)
         .background(Color.primary.opacity(0.03))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -538,19 +538,46 @@ struct LegadoReaderView: View {
     private func bookDetailSheet(book: LegadoSearchBook) -> some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(book.name).font(.system(size: 18, weight: .bold))
-                        Text([book.author.isEmpty ? nil : "作者：\(book.author)", "书源：\(book.sourceName)"].compactMap { $0 }.joined(separator: " · "))
-                            .font(.system(size: 12))
-                            .foregroundColor(.secondary)
+                HStack(alignment: .top, spacing: 12) {
+                    if let curl = URL(string: book.coverUrl), !book.coverUrl.isEmpty {
+                        AsyncImage(url: curl) { phase in
+                            if let img = phase.image {
+                                img.resizable().scaledToFill()
+                            } else {
+                                bookSpine(title: book.name, width: 64, height: 88)
+                            }
+                        }
+                        .frame(width: 64, height: 88)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    } else {
+                        bookSpine(title: book.name, width: 64, height: 88)
                     }
-                    Spacer()
-                    Button("加入书架") {
-                        addBookToShelf(book, chapter: nil)
-                        toastMsg = "已加入书架"
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(book.name)
+                            .font(.system(size: 17.5, weight: .bold))
+                            .lineLimit(2)
+                        if !book.author.isEmpty {
+                            Text("作者：\(book.author)")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                        HStack {
+                            Text(book.sourceName)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(.accentColor)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            Spacer()
+                            Button("加入书架") {
+                                addBookToShelf(book, chapter: nil)
+                                toastMsg = "已加入书架"
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                     }
-                    .buttonStyle(.bordered)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -563,6 +590,10 @@ struct LegadoReaderView: View {
                         .padding(.horizontal, 16)
                 }
 
+                Text("目录章节 (共 \(detailToc.count) 章)")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .padding(.horizontal, 16)
+
                 if isLoadingToc {
                     Spacer()
                     HStack { Spacer(); ProgressView("正在加载目录..."); Spacer() }
@@ -572,14 +603,39 @@ struct LegadoReaderView: View {
                     HStack { Spacer(); Text("未解析到目录，可切换其他书源").foregroundColor(.secondary); Spacer() }
                     Spacer()
                 } else {
-                    List(Array(detailToc.enumerated()), id: \.offset) { idx, ch in
-                        Button {
-                            openChapter(book: book, toc: detailToc, index: idx)
-                        } label: {
-                            Text(ch.title)
-                                .font(.system(size: 14))
-                                .foregroundColor(.primary)
-                                .lineLimit(1)
+                    let groupCount = (detailToc.count + 99) / 100
+                    List {
+                        ForEach(0..<groupCount, id: \.self) { gIdx in
+                            let start = gIdx * 100
+                            let end = min(detailToc.count, start + 100)
+                            let isExp = expandedTocGroups.contains(gIdx)
+                            Button {
+                                if isExp { expandedTocGroups.remove(gIdx) }
+                                else { expandedTocGroups.insert(gIdx) }
+                            } label: {
+                                HStack {
+                                    Text("第 \(start + 1) - \(end) 章")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.primary)
+                                    Spacer()
+                                    Image(systemName: isExp ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            if isExp {
+                                ForEach(start..<end, id: \.self) { idx in
+                                    Button {
+                                        openChapter(book: book, toc: detailToc, index: idx)
+                                    } label: {
+                                        Text(detailToc[idx].title)
+                                            .font(.system(size: 13.5))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                            .padding(.leading, 10)
+                                    }
+                                }
+                            }
                         }
                     }
                     .listStyle(.plain)
@@ -642,7 +698,7 @@ struct LegadoReaderView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(isSyncingSources)
 
-                        Button("粘贴 JSON") {
+                        Button("导入 JSON") {
                             showPasteJsonAlert = true
                         }
                         .buttonStyle(.bordered)
@@ -672,18 +728,79 @@ struct LegadoReaderView: View {
                     Button("完成") { showSourcesSheet = false }
                 }
             }
-            .alert("粘贴阅读 3.0 书源 JSON", isPresented: $showPasteJsonAlert) {
-                TextField("[{\"bookSourceName\": ...}]", text: $pasteJsonText)
-                Button("导入") {
-                    if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(pasteJsonText) {
-                        sources = parsed
-                        pasteJsonText = ""
-                        toastMsg = "已导入 \(parsed.count) 条书源"
-                    } else {
-                        toastMsg = "JSON 格式无效"
+            .sheet(isPresented: $showPasteJsonAlert) {
+                NavigationStack {
+                    VStack(spacing: 14) {
+                        Button {
+                            showJsonFileImporter = true
+                        } label: {
+                            Label("选择 JSON 文件导入", systemImage: "folder")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.bordered)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("或直接粘贴 JSON 内容")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(.secondary)
+                            TextEditor(text: $pasteJsonText)
+                                .font(.system(size: 13))
+                                .padding(8)
+                                .background(Color.primary.opacity(0.05))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                                )
+                        }
+                    }
+                    .padding(16)
+                    .navigationTitle("导入阅读 3.0 书源 JSON")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { showPasteJsonAlert = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("导入") {
+                                if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(pasteJsonText) {
+                                    sources = parsed
+                                    pasteJsonText = ""
+                                    showPasteJsonAlert = false
+                                    toastMsg = "已导入 \(parsed.count) 条书源"
+                                } else {
+                                    toastMsg = "JSON 格式无效"
+                                }
+                            }
+                            .disabled(pasteJsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .fileImporter(
+                        isPresented: $showJsonFileImporter,
+                        allowedContentTypes: [.json, .plainText],
+                        allowsMultipleSelection: false
+                    ) { result in
+                        guard case .success(let urls) = result, let url = urls.first else { return }
+                        let accessed = url.startAccessingSecurityScopedResource()
+                        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                        if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
+                            if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(text) {
+                                sources = parsed
+                                pasteJsonText = ""
+                                showPasteJsonAlert = false
+                                toastMsg = "已从文件导入 \(parsed.count) 条书源"
+                            } else {
+                                pasteJsonText = text
+                                toastMsg = "JSON 格式无效"
+                            }
+                        } else {
+                            toastMsg = "读取文件失败"
+                        }
                     }
                 }
-                Button("取消", role: .cancel) {}
+                .presentationDetents([.medium, .large])
             }
         }
     }
@@ -703,6 +820,7 @@ struct LegadoReaderView: View {
     }
 
     private func openBookDetail(_ book: LegadoSearchBook) {
+        expandedTocGroups = []
         activeDetailBook = book
         detailToc = []
         isLoadingToc = true

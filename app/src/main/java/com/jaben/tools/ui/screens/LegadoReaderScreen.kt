@@ -6,6 +6,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +49,9 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RssFeed
@@ -100,7 +108,7 @@ import com.jaben.tools.ui.theme.liquidGlassSurface
 import com.jaben.tools.ui.theme.liquidPress
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun LegadoReaderScreen(
     onBack: () -> Unit
@@ -125,9 +133,43 @@ fun LegadoReaderScreen(
     var isLoadingHotRank by remember { mutableStateOf(false) }
 
     var bookshelf by remember { mutableStateOf(NovelReaderManager.getBookshelf(context)) }
+    var shelfMenuBook by remember { mutableStateOf<NovelBookEntry?>(null) }
+    var expandedTocGroups by remember(activeDetailBook?.bookUrl) { mutableStateOf<Set<Int>>(emptySet()) }
+
+    BackHandler(enabled = selectedTab == 0 && (searchResults.isNotEmpty() || searchQuery.isNotEmpty())) {
+        searchResults = emptyList()
+        searchQuery = ""
+    }
     var showSourcesSheet by remember { mutableStateOf(false) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
     var pasteJsonText by remember { mutableStateOf("") }
+    val jsonFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }.onSuccess { text ->
+                if (text.isBlank()) {
+                    Toast.makeText(context, "所选文件内容为空", Toast.LENGTH_SHORT).show()
+                } else {
+                    LegadoBookSourceManager.importSourcesFromText(context, text)
+                        .onSuccess {
+                            sources = it
+                            showPasteJsonDialog = false
+                            pasteJsonText = ""
+                            Toast.makeText(context, "已从文件导入 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { err ->
+                            pasteJsonText = text
+                            Toast.makeText(context, "解析失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                        }
+                }
+            }.onFailure { err ->
+                Toast.makeText(context, "读取文件失败: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     var activeDetailBook by remember { mutableStateOf<LegadoSearchBook?>(null) }
     var detailToc by remember { mutableStateOf<List<LegadoTocChapter>>(emptyList()) }
@@ -255,7 +297,17 @@ fun LegadoReaderScreen(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.liquidPress()) {
+            IconButton(
+                onClick = {
+                    if (selectedTab == 0 && (searchResults.isNotEmpty() || searchQuery.isNotEmpty())) {
+                        searchResults = emptyList()
+                        searchQuery = ""
+                    } else {
+                        onBack()
+                    }
+                },
+                modifier = Modifier.liquidPress()
+            ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
             }
 
@@ -785,98 +837,42 @@ fun LegadoReaderScreen(
                                                 color = visuals.cardContainerColor,
                                                 modifier = Modifier
                                                     .weight(1f)
+                                                    .height(150.dp)
                                                     .liquidPress(pressedScale = 0.97f)
                                                     .liquidGlassSurface(16.dp)
-                                                    .clickable { openShelfEntry(item) }
+                                                    .combinedClickable(
+                                                        onClick = { openShelfEntry(item) },
+                                                        onLongClick = { shelfMenuBook = item }
+                                                    )
                                             ) {
                                                 Column(
-                                                    modifier = Modifier.padding(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .padding(7.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally
                                                 ) {
-                                                    Box(modifier = Modifier.fillMaxWidth()) {
-                                                        BookSpineCover(
-                                                            title = item.bookTitle,
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .height(92.dp)
-                                                        )
-                                                        Row(
-                                                            modifier = Modifier
-                                                                .align(Alignment.TopEnd)
-                                                                .padding(4.dp)
-                                                                .clip(CircleShape)
-                                                                .background(Color.Black.copy(alpha = 0.36f))
-                                                                .padding(horizontal = 2.dp, vertical = 1.dp),
-                                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = if (item.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                                                contentDescription = "收藏",
-                                                                tint = if (item.isFavorite) Color(0xFFFBBF24) else Color.White,
-                                                                modifier = Modifier
-                                                                    .size(16.dp)
-                                                                    .clickable {
-                                                                        val ch = item.cachedChapters.firstOrNull { it.url == item.currentChapterUrl }
-                                                                            ?: item.cachedChapters.firstOrNull()
-                                                                            ?: NovelChapterData(
-                                                                                url = item.currentChapterUrl,
-                                                                                title = item.currentChapterTitle,
-                                                                                paragraphs = emptyList(),
-                                                                                tocUrl = item.tocUrl
-                                                                            )
-                                                                        NovelReaderManager.toggleFavorite(context, item.bookTitle, ch)
-                                                                        reloadBookshelf()
-                                                                    }
-                                                            )
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                                contentDescription = "移除",
-                                                                tint = Color.White.copy(alpha = 0.9f),
-                                                                modifier = Modifier
-                                                                    .size(16.dp)
-                                                                    .clickable {
-                                                                        NovelReaderManager.deleteBook(context, item.id)
-                                                                        reloadBookshelf()
-                                                                    }
-                                                            )
-                                                        }
-                                                    }
+                                                    BookSpineCover(
+                                                        title = item.bookTitle,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .weight(1f)
+                                                    )
                                                     Text(
                                                         text = item.bookTitle,
-                                                        fontSize = 12.5.sp,
-                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
                                                         color = visuals.cardContentColor,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
-                                                    Text(
-                                                        text = item.currentChapterTitle.ifBlank { "点击阅读" },
-                                                        fontSize = 10.5.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    if (item.cachedChapters.isNotEmpty()) {
-                                                        Surface(
-                                                            shape = RoundedCornerShape(5.dp),
-                                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                                        ) {
-                                                            Text(
-                                                                text = "缓存${item.cachedChapters.size}章",
-                                                                fontSize = 9.5.sp,
-                                                                color = MaterialTheme.colorScheme.primary,
-                                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                                                maxLines = 1
-                                                            )
-                                                        }
-                                                    }
                                                 }
                                             }
                                         } else {
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .height(142.dp)
+                                                    .height(150.dp)
                                                     .clip(RoundedCornerShape(16.dp))
                                                     .border(
                                                         width = 1.dp,
@@ -947,25 +943,49 @@ fun LegadoReaderScreen(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(book.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            listOfNotNull(
-                                book.author.takeIf { it.isNotBlank() }?.let { "作者：$it" },
-                                "书源：${book.sourceName}"
-                            ).joinToString(" · "),
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    OutlinedButton(onClick = {
-                        addBookToShelf(book, null)
-                        Toast.makeText(context, "已加入书架", Toast.LENGTH_SHORT).show()
-                    }) {
-                        Text("加入书架", maxLines = 1)
+                    HotBookCoverThumb(
+                        title = book.name,
+                        coverUrl = book.coverUrl,
+                        modifier = Modifier.size(width = 64.dp, height = 88.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(book.name, fontSize = 17.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (book.author.isNotBlank()) {
+                            Text("作者：${book.author}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            ) {
+                                Text(
+                                    text = book.sourceName,
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    addBookToShelf(book, null)
+                                    Toast.makeText(context, "已加入书架", Toast.LENGTH_SHORT).show()
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("加入书架", fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
                     }
                 }
                 if (book.intro.isNotBlank()) {
@@ -977,7 +997,7 @@ fun LegadoReaderScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text("目录章节 (${detailToc.size})", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("目录章节 (共 ${detailToc.size} 章)", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 if (isLoadingToc) {
                     Box(modifier = Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
@@ -987,28 +1007,65 @@ fun LegadoReaderScreen(
                         Text("未解析到目录，可切换其他书源", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
+                    val groupCount = (detailToc.size + 99) / 100
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 360.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(detailToc.size) { idx ->
-                            val ch = detailToc[idx]
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { openChapterInReader(book, detailToc, idx) }
-                            ) {
-                                Text(
-                                    text = ch.title,
-                                    fontSize = 13.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                )
+                        for (gIdx in 0 until groupCount) {
+                            val start = gIdx * 100
+                            val end = minOf(detailToc.size, start + 100)
+                            val isExpanded = gIdx in expandedTocGroups
+                            item(key = "toc_group_$gIdx") {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            expandedTocGroups = if (isExpanded) expandedTocGroups - gIdx else expandedTocGroups + gIdx
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "第 ${start + 1} - $end 章",
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Icon(
+                                            imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (isExpanded) {
+                                items(end - start, key = { offset -> "toc_ch_${start + offset}" }) { offset ->
+                                    val idx = start + offset
+                                    val ch = detailToc[idx]
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { openChapterInReader(book, detailToc, idx) }
+                                    ) {
+                                        Text(
+                                            text = ch.title,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1095,7 +1152,7 @@ fun LegadoReaderScreen(
                         onClick = { showPasteJsonDialog = true },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("粘贴 JSON 导入", maxLines = 1)
+                        Text("导入 JSON", maxLines = 1)
                     }
                 }
                 Text("已加载书源 (${sources.count { it.enabled }}/${sources.size} 启用)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -1137,15 +1194,29 @@ fun LegadoReaderScreen(
     if (showPasteJsonDialog) {
         AlertDialog(
             onDismissRequest = { showPasteJsonDialog = false },
-            title = { Text("粘贴阅读 3.0 书源 JSON") },
+            title = { Text("导入阅读 3.0 书源 JSON") },
             text = {
-                OutlinedTextField(
-                    value = pasteJsonText,
-                    onValueChange = { pasteJsonText = it },
-                    placeholder = { Text("[{\"bookSourceName\": ...}]") },
-                    maxLines = 8,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            jsonFilePicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("选择 JSON 文件导入", maxLines = 1)
+                    }
+                    OutlinedTextField(
+                        value = pasteJsonText,
+                        onValueChange = { pasteJsonText = it },
+                        label = { Text("或直接粘贴 JSON 内容") },
+                        placeholder = { Text("[{\"bookSourceName\": ...}]") },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(onClick = {
@@ -1165,6 +1236,75 @@ fun LegadoReaderScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showPasteJsonDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    shelfMenuBook?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { shelfMenuBook = null },
+            title = { Text(entry.bookTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                shelfMenuBook = null
+                                openShelfEntry(entry)
+                            }
+                    ) {
+                        Text("继续阅读", fontSize = 14.5.sp, modifier = Modifier.padding(14.dp))
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val ch = entry.cachedChapters.firstOrNull { it.url == entry.currentChapterUrl }
+                                    ?: entry.cachedChapters.firstOrNull()
+                                    ?: NovelChapterData(
+                                        url = entry.currentChapterUrl,
+                                        title = entry.currentChapterTitle,
+                                        paragraphs = emptyList(),
+                                        tocUrl = entry.tocUrl
+                                    )
+                                NovelReaderManager.toggleFavorite(context, entry.bookTitle, ch)
+                                reloadBookshelf()
+                                shelfMenuBook = null
+                            }
+                    ) {
+                        Text(
+                            text = if (entry.isFavorite) "取消收藏" else "加入收藏",
+                            fontSize = 14.5.sp,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFEF4444).copy(alpha = 0.10f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                NovelReaderManager.deleteBook(context, entry.id)
+                                reloadBookshelf()
+                                shelfMenuBook = null
+                            }
+                    ) {
+                        Text(
+                            text = "从书架移除",
+                            fontSize = 14.5.sp,
+                            color = Color(0xFFEF4444),
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { shelfMenuBook = null }) { Text("取消") }
             }
         )
     }
