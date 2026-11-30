@@ -48,7 +48,9 @@ data class NovelBookEntry(
     val currentChapterTitle: String,
     val isFavorite: Boolean,
     val cachedChapters: List<NovelChapterData>,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val coverUrl: String = "",
+    val sourceUrl: String = ""
 )
 
 object NovelReaderManager {
@@ -291,7 +293,9 @@ object NovelReaderManager {
                             currentChapterTitle = o.optString("currentChapterTitle"),
                             isFavorite = o.optBoolean("isFavorite", false),
                             cachedChapters = chapters,
-                            updatedAt = o.optLong("updatedAt", 0L)
+                            updatedAt = o.optLong("updatedAt", 0L),
+                            coverUrl = o.optString("coverUrl", ""),
+                            sourceUrl = o.optString("sourceUrl", "")
                         )
                     )
                 }
@@ -312,6 +316,8 @@ object NovelReaderManager {
             o.put("currentChapterTitle", b.currentChapterTitle)
             o.put("isFavorite", b.isFavorite)
             o.put("updatedAt", b.updatedAt)
+            o.put("coverUrl", b.coverUrl)
+            o.put("sourceUrl", b.sourceUrl)
             val chArr = JSONArray()
             b.cachedChapters.forEach { c ->
                 val co = JSONObject()
@@ -334,7 +340,13 @@ object NovelReaderManager {
     fun isFavorite(context: Context, bookId: String): Boolean =
         getBookshelf(context).firstOrNull { it.id == bookId }?.isFavorite == true
 
-    fun toggleFavorite(context: Context, bookTitle: String, chapter: NovelChapterData): Boolean {
+    fun toggleFavorite(
+        context: Context,
+        bookTitle: String,
+        chapter: NovelChapterData,
+        coverUrl: String = "",
+        sourceUrl: String = ""
+    ): Boolean {
         val id = makeBookId(bookTitle, chapter.url)
         val host = runCatching { URI(chapter.url).host ?: "" }.getOrDefault("")
         val list = getBookshelf(context).toMutableList()
@@ -351,7 +363,9 @@ object NovelReaderManager {
                     currentChapterUrl = chapter.url,
                     currentChapterTitle = chapter.title,
                     tocUrl = chapter.tocUrl ?: cur.tocUrl,
-                    updatedAt = System.currentTimeMillis()
+                    updatedAt = System.currentTimeMillis(),
+                    coverUrl = coverUrl.ifBlank { cur.coverUrl },
+                    sourceUrl = sourceUrl.ifBlank { cur.sourceUrl }
                 )
             }
         } else {
@@ -365,8 +379,10 @@ object NovelReaderManager {
                     currentChapterUrl = chapter.url,
                     currentChapterTitle = chapter.title,
                     isFavorite = true,
-                    cachedChapters = listOf(chapter),
-                    updatedAt = System.currentTimeMillis()
+                    cachedChapters = if (chapter.paragraphs.isNotEmpty()) listOf(chapter) else emptyList(),
+                    updatedAt = System.currentTimeMillis(),
+                    coverUrl = coverUrl,
+                    sourceUrl = sourceUrl
                 )
             )
         }
@@ -374,15 +390,25 @@ object NovelReaderManager {
         return nowFav
     }
 
-    fun updateReadingProgress(context: Context, bookTitle: String, chapter: NovelChapterData) {
+    fun updateReadingProgress(
+        context: Context,
+        bookTitle: String,
+        chapter: NovelChapterData,
+        coverUrl: String = "",
+        sourceUrl: String = ""
+    ) {
         val id = makeBookId(bookTitle, chapter.url)
         val list = getBookshelf(context).toMutableList()
         val idx = list.indexOfFirst { it.id == id }
         if (idx >= 0) {
-            list[idx] = list[idx].copy(
+            val cur = list[idx]
+            list[idx] = cur.copy(
                 currentChapterUrl = chapter.url,
                 currentChapterTitle = chapter.title,
-                updatedAt = System.currentTimeMillis()
+                tocUrl = chapter.tocUrl ?: cur.tocUrl,
+                updatedAt = System.currentTimeMillis(),
+                coverUrl = coverUrl.ifBlank { cur.coverUrl },
+                sourceUrl = sourceUrl.ifBlank { cur.sourceUrl }
             )
             saveBookshelf(context, list)
         }

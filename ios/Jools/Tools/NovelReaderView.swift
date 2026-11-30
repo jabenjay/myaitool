@@ -21,6 +21,7 @@ struct NovelReaderView: View {
     @State private var tocList: [LegadoTocChapter]
     @State private var isLoadingToc = false
     @State private var showTocSheet = false
+    @State private var expandedTocGroups: Set<Int> = []
     @State private var currentPage = 0
     @State private var dragX: CGFloat = 0
     @State private var showCacheSheet = false
@@ -410,6 +411,8 @@ struct NovelReaderView: View {
                     Spacer()
                     Button {
                         showControls = false
+                        let curIdx = max(0, tocList.firstIndex(where: { $0.url == chapter.url }) ?? 0)
+                        expandedTocGroups = [curIdx / 100]
                         ensureTocLoaded()
                         showTocSheet = true
                     } label: {
@@ -495,16 +498,42 @@ struct NovelReaderView: View {
                         .font(.system(size: 14))
                         .foregroundColor(.secondary)
                 } else {
-                    List(Array(tocList.enumerated()), id: \.offset) { _, item in
-                        let isCur = item.url == chapter.url
-                        Button {
-                            showTocSheet = false
-                            loadChapter(url: item.url, titleHint: item.title)
-                        } label: {
-                            Text(item.title)
-                                .font(.system(size: 14, weight: isCur ? .bold : .regular))
-                                .foregroundColor(isCur ? .accentColor : .primary)
-                                .lineLimit(1)
+                    let groupCount = (tocList.count + 99) / 100
+                    List {
+                        ForEach(0..<groupCount, id: \.self) { gIdx in
+                            let start = gIdx * 100
+                            let end = min(tocList.count, start + 100)
+                            let isExp = expandedTocGroups.contains(gIdx)
+                            Button {
+                                if isExp { expandedTocGroups.remove(gIdx) }
+                                else { expandedTocGroups.insert(gIdx) }
+                            } label: {
+                                HStack {
+                                    Text("第 \(start + 1) - \(end) 章")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.primary)
+                                    Spacer()
+                                    Image(systemName: isExp ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            if isExp {
+                                ForEach(start..<end, id: \.self) { idx in
+                                    let item = tocList[idx]
+                                    let isCur = item.url == chapter.url
+                                    Button {
+                                        showTocSheet = false
+                                        loadChapter(url: item.url, titleHint: item.title)
+                                    } label: {
+                                        Text(item.title)
+                                            .font(.system(size: 13.5, weight: isCur ? .bold : .regular))
+                                            .foregroundColor(isCur ? .accentColor : .primary)
+                                            .lineLimit(1)
+                                            .padding(.leading, 10)
+                                    }
+                                }
+                            }
                         }
                     }
                     .listStyle(.plain)

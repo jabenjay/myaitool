@@ -81,6 +81,11 @@ data class LegadoTocChapter(
     val url: String
 )
 
+data class LegadoBookDetail(
+    val book: LegadoSearchBook,
+    val toc: List<LegadoTocChapter>
+)
+
 data class LegadoHotRankBook(
     val rank: Int,
     val title: String,
@@ -95,21 +100,47 @@ data class LegadoPresetSubscription(
     val urls: List<String>
 )
 
+data class LegadoSavedImport(
+    val id: String,
+    val name: String,
+    val jsonText: String,
+    val sourceCount: Int,
+    val updatedAt: Long
+)
+
 object LegadoBookSourceManager {
     private const val PREFS_NAME = "jools_legado_reader"
     private const val KEY_SUBSCRIPTION_URL = "subscription_url"
     private const val KEY_LAST_SYNC = "last_sync_at"
     private const val SOURCES_FILE = "legado_book_sources.json"
+    private const val SAVED_IMPORTS_FILE = "legado_saved_imports.json"
 
-    const val DEFAULT_SUBSCRIPTION_URL = "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json"
+    const val DEFAULT_SUBSCRIPTION_URL = "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json"
     private val FALLBACK_SUBSCRIPTION_URLS = listOf(
+        "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
+        "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
         "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
-        "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yck-novel.json",
-        "https://raw.githubusercontent.com/liufuyou/read/main/sources/yck-novel.json",
         "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan"
     )
 
     val PRESET_SUBSCRIPTIONS = listOf(
+        LegadoPresetSubscription(
+            name = "默认书源 (20260925)",
+            urls = listOf(
+                "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
+                "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
+                "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json"
+            )
+        ),
+        LegadoPresetSubscription(
+            name = "订阅源 RSS (20260925)",
+            urls = listOf(
+                "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/rssSource_20260925.json",
+                "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/rssSource_20260925.json",
+                "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/rssSource_20260925.json"
+            )
+        ),
         LegadoPresetSubscription(
             name = "YCK 精选小说源 (267条)",
             urls = listOf(
@@ -227,8 +258,8 @@ object LegadoBookSourceManager {
         val list = ArrayList<LegadoBookSource>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val name = o.optString("bookSourceName", "").trim()
-            val url = o.optString("bookSourceUrl", "").trim()
+            val name = o.optString("bookSourceName", "").ifBlank { o.optString("sourceName", "") }.trim()
+            val url = o.optString("bookSourceUrl", "").ifBlank { o.optString("sourceUrl", "") }.trim()
             if (name.isBlank() || url.isBlank()) continue
             val rs = o.optJSONObject("ruleSearch")
             val rbi = o.optJSONObject("ruleBookInfo")
@@ -336,13 +367,99 @@ object LegadoBookSourceManager {
         }
     }
 
-    fun importSourcesFromText(context: Context, jsonText: String): Result<List<LegadoBookSource>> {
+    fun loadSavedImports(context: Context): List<LegadoSavedImport> {
+        return runCatching {
+            val file = File(context.applicationContext.filesDir, SAVED_IMPORTS_FILE)
+            if (!file.exists()) return emptyList()
+            val arr = JSONArray(file.readText())
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id", "").trim()
+                val name = o.optString("name", "").trim()
+                val jsonText = o.optString("jsonText", "")
+                if (id.isBlank() || name.isBlank() || jsonText.isBlank()) return@mapNotNull null
+                LegadoSavedImport(
+                    id = id,
+                    name = name,
+                    jsonText = jsonText,
+                    sourceCount = o.optInt("sourceCount", 0),
+                    updatedAt = o.optLong("updatedAt", 0L)
+                )
+            }.sortedByDescending { it.updatedAt }
+        }.getOrElse { emptyList() }
+    }
+
+    private fun saveSavedImports(context: Context, list: List<LegadoSavedImport>) {
+        runCatching {
+            val arr = JSONArray()
+            list.forEach { item ->
+                arr.put(JSONObject().apply {
+                    put("id", item.id)
+                    put("name", item.name)
+                    put("jsonText", item.jsonText)
+                    put("sourceCount", item.sourceCount)
+                    put("updatedAt", item.updatedAt)
+                })
+            }
+            File(context.applicationContext.filesDir, SAVED_IMPORTS_FILE).writeText(arr.toString())
+        }
+    }
+
+    fun renameSavedImport(context: Context, id: String, newName: String): List<LegadoSavedImport> {
+        val clean = newName.trim()
+        if (clean.isBlank()) return loadSavedImports(context)
+        val updated = loadSavedImports(context).map {
+            if (it.id == id) it.copy(name = clean) else it
+        }
+        saveSavedImports(context, updated)
+        return updated
+    }
+
+    fun deleteSavedImport(context: Context, id: String): List<LegadoSavedImport> {
+        val updated = loadSavedImports(context).filterNot { it.id == id }
+        saveSavedImports(context, updated)
+        return updated
+    }
+
+    fun activateSavedImport(context: Context, item: LegadoSavedImport): Result<List<LegadoBookSource>> {
+        return runCatching {
+            val parsed = parseSourcesJson(item.jsonText)
+            require(parsed.isNotEmpty()) { "该订阅内无有效书源" }
+            saveSources(context, parsed)
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putLong(KEY_LAST_SYNC, System.currentTimeMillis()).apply()
+            parsed
+        }
+    }
+
+    fun importSourcesFromText(
+        context: Context,
+        jsonText: String,
+        importName: String? = null
+    ): Result<List<LegadoBookSource>> {
         return runCatching {
             val parsed = parseSourcesJson(jsonText)
             require(parsed.isNotEmpty()) { "未解析到有效书源 JSON" }
             saveSources(context, parsed)
+            val now = System.currentTimeMillis()
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putLong(KEY_LAST_SYNC, System.currentTimeMillis()).apply()
+                .edit().putLong(KEY_LAST_SYNC, now).apply()
+            val cleanName = importName?.trim().orEmpty().ifBlank {
+                val stamp = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(now))
+                "自定义导入 ($stamp)"
+            }
+            val current = loadSavedImports(context).toMutableList()
+            current.add(
+                0,
+                LegadoSavedImport(
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = cleanName,
+                    jsonText = jsonText,
+                    sourceCount = parsed.size,
+                    updatedAt = now
+                )
+            )
+            saveSavedImports(context, current)
             parsed
         }
     }
@@ -592,6 +709,84 @@ object LegadoBookSourceManager {
             )
         }
         return results
+    }
+
+    suspend fun fetchBookDetailAndToc(
+        source: LegadoBookSource,
+        book: LegadoSearchBook
+    ): LegadoBookDetail = withContext(Dispatchers.IO) {
+        runCatching {
+            val (cleanBookUrl, _) = splitUrlAndOptions(book.bookUrl)
+            val resolvedBookUrl = resolveUrl(source.bookSourceUrl, cleanBookUrl)
+            if (!resolvedBookUrl.startsWith("http://") && !resolvedBookUrl.startsWith("https://")) {
+                return@runCatching LegadoBookDetail(book, emptyList())
+            }
+            var tocPageHtml = httpGet(resolvedBookUrl, source.header)
+            val parsedAuthor = evaluateRuleText(tocPageHtml, source.ruleBookInfo.author)
+                .ifBlank { extractMetaContent(tocPageHtml, "og:novel:author") }
+                .ifBlank { book.author }
+            val parsedIntro = evaluateRuleText(tocPageHtml, source.ruleBookInfo.intro)
+                .ifBlank { extractMetaContent(tocPageHtml, "og:description") }
+                .ifBlank { extractMetaContent(tocPageHtml, "description") }
+                .ifBlank { book.intro }
+            val parsedCover = resolveUrl(
+                resolvedBookUrl,
+                evaluateRuleText(tocPageHtml, source.ruleBookInfo.coverUrl)
+                    .ifBlank { extractMetaContent(tocPageHtml, "og:image") }
+            ).ifBlank { book.coverUrl }
+            val parsedLast = evaluateRuleText(tocPageHtml, source.ruleBookInfo.lastChapter)
+                .ifBlank { extractMetaContent(tocPageHtml, "og:novel:latest_chapter_name") }
+                .ifBlank { book.lastChapter }
+
+            val updatedBook = book.copy(
+                author = parsedAuthor,
+                intro = parsedIntro,
+                coverUrl = parsedCover,
+                lastChapter = parsedLast
+            )
+
+            var tocBaseUrl = resolvedBookUrl
+            val infoTocRule = source.ruleBookInfo.tocUrl.trim()
+            if (infoTocRule.isNotBlank()) {
+                val rawNextToc = evaluateRuleText(tocPageHtml, infoTocRule)
+                val (cleanNextToc, _) = splitUrlAndOptions(rawNextToc)
+                if (cleanNextToc.isNotBlank()) {
+                    val resolvedToc = resolveUrl(resolvedBookUrl, cleanNextToc)
+                    if (resolvedToc != resolvedBookUrl && (resolvedToc.startsWith("http://") || resolvedToc.startsWith("https://"))) {
+                        tocBaseUrl = resolvedToc
+                        tocPageHtml = httpGet(resolvedToc, source.header)
+                    }
+                }
+            }
+            val listRule = source.ruleToc.chapterList.trim()
+            val items = if (listRule.isNotBlank()) {
+                selectHtmlBlocks(tocPageHtml, listRule)
+            } else {
+                Regex("<a\\b[^>]*href=[\"'][^\"']+[\"'][^>]*>.*?</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    .findAll(tocPageHtml).map { it.value }.toList()
+            }
+            val chapters = ArrayList<LegadoTocChapter>(items.size)
+            val seen = HashSet<String>()
+            for (item in items) {
+                val title = evaluateRuleText(item, source.ruleToc.chapterName).ifBlank { stripHtml(item) }
+                val rawHref = evaluateRuleText(item, source.ruleToc.chapterUrl).ifBlank { extractAttr(item, "href") }
+                val url = resolveUrl(tocBaseUrl, rawHref)
+                if (title.isNotBlank() && url.startsWith("http") && seen.add(url)) {
+                    chapters.add(LegadoTocChapter(title = title, url = url))
+                }
+            }
+            LegadoBookDetail(updatedBook, chapters)
+        }.getOrElse { LegadoBookDetail(book, emptyList()) }
+    }
+
+    private fun extractMetaContent(html: String, key: String): String {
+        val esc = Regex.escape(key)
+        val p1 = Regex("<meta\\b[^>]*(?:property|name)=[\"']$esc[\"'][^>]*content=[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE)
+        val p2 = Regex("<meta\\b[^>]*content=[\"']([^\"']*)[\"'][^>]*(?:property|name)=[\"']$esc[\"']", RegexOption.IGNORE_CASE)
+        val raw = p1.find(html)?.groupValues?.getOrNull(1)
+            ?: p2.find(html)?.groupValues?.getOrNull(1)
+            ?: ""
+        return stripHtml(raw).trim()
     }
 
     suspend fun fetchToc(

@@ -21,6 +21,10 @@ struct LegadoReaderView: View {
     @State private var showSourcesSheet = false
     @State private var showPasteJsonAlert = false
     @State private var showJsonFileImporter = false
+    @State private var savedImports: [LegadoSavedImport] = []
+    @State private var pasteImportName = ""
+    @State private var renamingImport: LegadoSavedImport?
+    @State private var renameImportDraft = ""
     @State private var pasteJsonText = ""
     @State private var toastMsg: String?
 
@@ -69,6 +73,7 @@ struct LegadoReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             sources = LegadoBookSourceManager.shared.loadSources()
+            savedImports = LegadoBookSourceManager.shared.loadSavedImports()
             reloadBookshelf()
             if sources.isEmpty {
                 Task {
@@ -481,8 +486,21 @@ struct LegadoReaderView: View {
     @ViewBuilder
     private func shelfBookSlot(item: NovelBookEntry) -> some View {
         VStack(spacing: 5) {
-            bookSpine(title: item.bookTitle, width: 82, height: 112)
+            if let cStr = item.coverUrl, let curl = URL(string: cStr), !cStr.isEmpty {
+                AsyncImage(url: curl) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        bookSpine(title: item.bookTitle, width: 82, height: 112)
+                    }
+                }
+                .frame(width: 82, height: 112)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .frame(maxWidth: .infinity)
+            } else {
+                bookSpine(title: item.bookTitle, width: 82, height: 112)
+                    .frame(maxWidth: .infinity)
+            }
             Text(item.bookTitle)
                 .font(.system(size: 11.5, weight: .semibold))
                 .lineLimit(1)
@@ -582,13 +600,27 @@ struct LegadoReaderView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
 
-                if !book.intro.isEmpty {
-                    Text(book.intro)
-                        .font(.system(size: 12.5))
+                if !book.lastChapter.isEmpty {
+                    Text("最新章节：\(book.lastChapter)")
+                        .font(.system(size: 12))
                         .foregroundColor(.secondary)
-                        .lineLimit(3)
+                        .lineLimit(1)
                         .padding(.horizontal, 16)
                 }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("剧情简介")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text(book.intro.isEmpty ? (isLoadingToc ? "正在加载简介..." : "该书源未提供剧情简介") : book.intro)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(5)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.primary.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
 
                 Text("目录章节 (共 \(detailToc.count) 章)")
                     .font(.system(size: 13.5, weight: .semibold))
@@ -705,6 +737,52 @@ struct LegadoReaderView: View {
                     }
                 }
 
+                if !savedImports.isEmpty {
+                    Section("已保存的导入订阅（\(savedImports.count)）") {
+                        ForEach(savedImports) { imp in
+                            HStack(spacing: 8) {
+                                Button {
+                                    if let loaded = try? LegadoBookSourceManager.shared.activateSavedImport(imp) {
+                                        sources = loaded
+                                        toastMsg = "已切换到「\(imp.name)」(\(loaded.count)条)"
+                                    } else {
+                                        toastMsg = "切换失败"
+                                    }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(imp.name)
+                                            .font(.system(size: 14, weight: .medium))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        Text("共 \(imp.sourceCount) 条书源 · 点击切换")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                Spacer()
+                                Button {
+                                    renameImportDraft = imp.name
+                                    renamingImport = imp
+                                } label: {
+                                    Image(systemName: "pencil")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(.accentColor)
+                                }
+                                .buttonStyle(.borderless)
+                                Button(role: .destructive) {
+                                    savedImports = LegadoBookSourceManager.shared.deleteSavedImport(id: imp.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(.red)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+
                 Section("已加载书源（\(sources.filter { $0.enabled }.count)/\(sources.count)）") {
                     ForEach(Array(sources.enumerated()), id: \.offset) { _, src in
                         Toggle(isOn: Binding(
@@ -742,6 +820,14 @@ struct LegadoReaderView: View {
                         .buttonStyle(.bordered)
 
                         VStack(alignment: .leading, spacing: 6) {
+                            Text("订阅名称（粘贴时可自定义）")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(.secondary)
+                            TextField("例如：我的精选书源", text: $pasteImportName)
+                                .textFieldStyle(.roundedBorder)
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
                             Text("或直接粘贴 JSON 内容")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(.secondary)
@@ -765,9 +851,11 @@ struct LegadoReaderView: View {
                         }
                         ToolbarItem(placement: .confirmationAction) {
                             Button("导入") {
-                                if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(pasteJsonText) {
+                                if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(pasteJsonText, importName: pasteImportName) {
                                     sources = parsed
+                                    savedImports = LegadoBookSourceManager.shared.loadSavedImports()
                                     pasteJsonText = ""
+                                    pasteImportName = ""
                                     showPasteJsonAlert = false
                                     toastMsg = "已导入 \(parsed.count) 条书源"
                                 } else {
@@ -785,14 +873,18 @@ struct LegadoReaderView: View {
                         guard case .success(let urls) = result, let url = urls.first else { return }
                         let accessed = url.startAccessingSecurityScopedResource()
                         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                        let fileName = url.deletingPathExtension().lastPathComponent
                         if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
-                            if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(text) {
+                            if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(text, importName: fileName) {
                                 sources = parsed
+                                savedImports = LegadoBookSourceManager.shared.loadSavedImports()
                                 pasteJsonText = ""
+                                pasteImportName = ""
                                 showPasteJsonAlert = false
                                 toastMsg = "已从文件导入 \(parsed.count) 条书源"
                             } else {
                                 pasteJsonText = text
+                                if pasteImportName.isEmpty { pasteImportName = fileName }
                                 toastMsg = "JSON 格式无效"
                             }
                         } else {
@@ -801,6 +893,16 @@ struct LegadoReaderView: View {
                     }
                 }
                 .presentationDetents([.medium, .large])
+            }
+            .alert("修改订阅名称", isPresented: Binding(get: { renamingImport != nil }, set: { if !$0 { renamingImport = nil } })) {
+                TextField("订阅名称", text: $renameImportDraft)
+                Button("保存") {
+                    if let target = renamingImport {
+                        savedImports = LegadoBookSourceManager.shared.renameSavedImport(id: target.id, newName: renameImportDraft)
+                    }
+                    renamingImport = nil
+                }
+                Button("取消", role: .cancel) { renamingImport = nil }
             }
         }
     }
@@ -827,7 +929,9 @@ struct LegadoReaderView: View {
         let src = sources.first { $0.bookSourceUrl == book.sourceUrl }
         Task {
             if let src {
-                detailToc = await LegadoBookSourceManager.shared.fetchToc(source: src, bookUrl: book.bookUrl)
+                let detail = await LegadoBookSourceManager.shared.fetchBookDetailAndToc(source: src, book: book)
+                activeDetailBook = detail.book
+                detailToc = detail.toc
             }
             isLoadingToc = false
         }
@@ -849,6 +953,7 @@ struct LegadoReaderView: View {
             chapter: ch,
             setFavorite: true
         )
+        NovelReaderManager.shared.updateBookMeta(bookTitle: book.name, url: ch.url, coverUrl: book.coverUrl, sourceUrl: book.sourceUrl)
         reloadBookshelf()
     }
 
@@ -881,23 +986,57 @@ struct LegadoReaderView: View {
     }
 
     private func openShelfEntry(_ entry: NovelBookEntry) {
+        let src = sources.first { $0.bookSourceUrl == (entry.sourceUrl ?? "") }
+            ?? sources.first { !entry.sourceHost.isEmpty && $0.bookSourceUrl.contains(entry.sourceHost) }
         if let cached = entry.cachedChapters.first(where: { $0.url == entry.currentChapterUrl }) ?? entry.cachedChapters.last,
            !cached.paragraphs.isEmpty {
-            activeReaderSource = nil
+            activeReaderSource = src
             activeReaderToc = []
             activeReaderBookTitle = entry.bookTitle
             activeReaderChapter = cached
+            let tocUrl = entry.tocUrl ?? cached.tocUrl ?? ""
+            if !tocUrl.isEmpty {
+                Task {
+                    let toc = src != nil
+                        ? await LegadoBookSourceManager.shared.fetchToc(source: src!, bookUrl: tocUrl)
+                        : await LegadoBookSourceManager.shared.fetchTocFallback(tocUrl: tocUrl)
+                    if !toc.isEmpty { activeReaderToc = toc }
+                }
+            }
             return
         }
         Task {
-            toastMsg = "正在加载章节..."
-            if let fetched = await NovelReaderManager.shared.fetchChapter(urlStr: entry.currentChapterUrl) {
-                activeReaderSource = nil
-                activeReaderToc = []
+            toastMsg = "正在加载书籍内容..."
+            let tocUrl = (entry.tocUrl?.isEmpty == false ? entry.tocUrl! : entry.currentChapterUrl)
+            let toc: [LegadoTocChapter] = tocUrl.isEmpty ? [] : (
+                src != nil
+                    ? await LegadoBookSourceManager.shared.fetchToc(source: src!, bookUrl: tocUrl)
+                    : await LegadoBookSourceManager.shared.fetchTocFallback(tocUrl: tocUrl)
+            )
+            let needsFirst = entry.currentChapterUrl == entry.tocUrl || entry.currentChapterUrl == tocUrl
+            let targetIdx = needsFirst ? 0 : (toc.firstIndex(where: { $0.url == entry.currentChapterUrl }) ?? -1)
+            let targetCh = (targetIdx >= 0 && targetIdx < toc.count) ? toc[targetIdx] : nil
+            let targetUrl = targetCh?.url ?? (needsFirst ? "" : entry.currentChapterUrl)
+            let prev = (targetIdx > 0 && targetIdx < toc.count) ? toc[targetIdx - 1].url : nil
+            let next = (targetIdx >= 0 && targetIdx + 1 < toc.count) ? toc[targetIdx + 1].url : nil
+
+            if !targetUrl.isEmpty,
+               let loaded = await LegadoBookSourceManager.shared.fetchChapter(
+                   source: src,
+                   chapterUrl: targetUrl,
+                   chapterTitleHint: targetCh?.title ?? entry.currentChapterTitle,
+                   prevUrl: prev,
+                   nextUrl: next,
+                   tocUrl: tocUrl
+               ) {
+                activeReaderSource = src
+                activeReaderToc = toc
                 activeReaderBookTitle = entry.bookTitle
-                activeReaderChapter = fetched
+                activeReaderChapter = loaded
+                NovelReaderManager.shared.updateReadingProgress(bookTitle: entry.bookTitle, chapter: loaded)
+                reloadBookshelf()
             } else {
-                toastMsg = "离线缓存为空且网络加载失败"
+                toastMsg = "章节加载失败，请检查网络或书源"
             }
         }
     }

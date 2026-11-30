@@ -50,6 +50,8 @@ import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -873,36 +875,75 @@ fun NovelReaderOverlay(
                     }
                 } else {
                     val curIdx = tocList.indexOfFirst { it.url == chapter.url }.coerceAtLeast(0)
-                    val tocListState = rememberLazyListState(initialFirstVisibleItemIndex = (curIdx - 2).coerceAtLeast(0))
+                    val curGroup = curIdx / 100
+                    var expandedGroups by remember(chapter.url, tocList.size) {
+                        mutableStateOf(setOf(curGroup))
+                    }
+                    val groupCount = (tocList.size + 99) / 100
                     LazyColumn(
-                        state = tocListState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(380.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(tocList.size) { idx ->
-                            val item = tocList[idx]
-                            val isCur = item.url == chapter.url
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isCur) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        showTocSheet = false
-                                        loadChapterByUrl(item.url, item.title)
+                        for (gIdx in 0 until groupCount) {
+                            val start = gIdx * 100
+                            val end = minOf(tocList.size, start + 100)
+                            val isExpanded = gIdx in expandedGroups
+                            item(key = "reader_toc_group_$gIdx") {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            expandedGroups = if (isExpanded) expandedGroups - gIdx else expandedGroups + gIdx
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "第 ${start + 1} - $end 章",
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Icon(
+                                            imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
-                            ) {
-                                Text(
-                                    text = item.title,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isCur) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                )
+                                }
+                            }
+                            if (isExpanded) {
+                                items(end - start, key = { offset -> "reader_toc_ch_${start + offset}" }) { offset ->
+                                    val idx = start + offset
+                                    val item = tocList[idx]
+                                    val isCur = item.url == chapter.url
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isCur) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                showTocSheet = false
+                                                loadChapterByUrl(item.url, item.title)
+                                            }
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isCur) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

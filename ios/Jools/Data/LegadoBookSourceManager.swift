@@ -86,19 +86,44 @@ struct LegadoPresetSubscription: Identifiable {
     let urls: [String]
 }
 
+struct LegadoSavedImport: Codable, Identifiable {
+    let id: String
+    var name: String
+    let jsonText: String
+    let sourceCount: Int
+    let updatedAt: TimeInterval
+}
+
 @MainActor
 final class LegadoBookSourceManager {
     static let shared = LegadoBookSourceManager()
 
-    static let defaultSubscriptionUrl = "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json"
+    static let defaultSubscriptionUrl = "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json"
     private let fallbackSubscriptionUrls = [
+        "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
+        "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
         "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
-        "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yck-novel.json",
-        "https://raw.githubusercontent.com/liufuyou/read/main/sources/yck-novel.json",
         "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan"
     ]
 
     static let presetSubscriptions: [LegadoPresetSubscription] = [
+        LegadoPresetSubscription(
+            name: "默认书源 (20260925)",
+            urls: [
+                "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
+                "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
+                "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json"
+            ]
+        ),
+        LegadoPresetSubscription(
+            name: "订阅源 RSS (20260925)",
+            urls: [
+                "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/rssSource_20260925.json",
+                "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/rssSource_20260925.json",
+                "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/rssSource_20260925.json"
+            ]
+        ),
         LegadoPresetSubscription(
             name: "YCK 精选小说源 (267条)",
             urls: [
@@ -129,6 +154,11 @@ final class LegadoBookSourceManager {
     private var sourcesFileURL: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         return docs.appendingPathComponent("legado_book_sources.json")
+    }
+
+    private var savedImportsFileURL: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        return docs.appendingPathComponent("legado_saved_imports.json")
     }
 
     private init() {}
@@ -186,8 +216,8 @@ final class LegadoBookSourceManager {
         }
         var out: [LegadoBookSource] = []
         for d in dicts {
-            let name = (d["bookSourceName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let url = (d["bookSourceUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let name = ((d["bookSourceName"] as? String) ?? (d["sourceName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let url = ((d["bookSourceUrl"] as? String) ?? (d["sourceUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty, !url.isEmpty else { continue }
             let rs = d["ruleSearch"] as? [String: Any] ?? [:]
             let rbi = d["ruleBookInfo"] as? [String: Any] ?? [:]
@@ -286,12 +316,73 @@ final class LegadoBookSourceManager {
         return out
     }
 
-    func importSourcesFromText(_ text: String) throws -> [LegadoBookSource] {
+    func loadSavedImports() -> [LegadoSavedImport] {
+        guard let data = try? Data(contentsOf: savedImportsFileURL),
+              let list = try? JSONDecoder().decode([LegadoSavedImport].self, from: data) else {
+            return []
+        }
+        return list.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private func saveSavedImports(_ list: [LegadoSavedImport]) {
+        if let data = try? JSONEncoder().encode(list) {
+            try? data.write(to: savedImportsFileURL, options: .atomic)
+        }
+    }
+
+    func renameSavedImport(id: String, newName: String) -> [LegadoSavedImport] {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return loadSavedImports() }
+        var list = loadSavedImports()
+        for i in list.indices where list[i].id == id {
+            list[i].name = clean
+        }
+        saveSavedImports(list)
+        return list
+    }
+
+    func deleteSavedImport(id: String) -> [LegadoSavedImport] {
+        let list = loadSavedImports().filter { $0.id != id }
+        saveSavedImports(list)
+        return list
+    }
+
+    func activateSavedImport(_ item: LegadoSavedImport) throws -> [LegadoBookSource] {
+        let parsed = parseSourcesJson(item.jsonText)
+        guard !parsed.isEmpty else {
+            throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "该订阅内无有效书源"])
+        }
+        saveSources(parsed)
+        return parsed
+    }
+
+    func importSourcesFromText(_ text: String, importName: String? = nil) throws -> [LegadoBookSource] {
         let parsed = parseSourcesJson(text)
         guard !parsed.isEmpty else {
             throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "未解析到有效书源 JSON"])
         }
         saveSources(parsed)
+        let now = Date().timeIntervalSince1970
+        let cleanName: String
+        if let n = importName?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
+            cleanName = n
+        } else {
+            let f = DateFormatter()
+            f.dateFormat = "MM-dd HH:mm"
+            cleanName = "自定义导入 (\(f.string(from: Date())))"
+        }
+        var current = loadSavedImports()
+        current.insert(
+            LegadoSavedImport(
+                id: UUID().uuidString,
+                name: cleanName,
+                jsonText: text,
+                sourceCount: parsed.count,
+                updatedAt: now
+            ),
+            at: 0
+        )
+        saveSavedImports(current)
         return parsed
     }
 
@@ -505,6 +596,79 @@ final class LegadoBookSourceManager {
             return []
         }
         return parseBookList(html: html, source: source, baseUrl: urlStr)
+    }
+
+    func fetchBookDetailAndToc(source: LegadoBookSource, book: LegadoSearchBook) async -> (book: LegadoSearchBook, toc: [LegadoTocChapter]) {
+        let (cleanBookUrl, _) = splitUrlAndOptions(book.bookUrl)
+        let resolvedBookUrl = resolveUrl(base: source.bookSourceUrl, rel: cleanBookUrl)
+        guard resolvedBookUrl.hasPrefix("http"),
+              var html = try? await httpFetch(urlStr: resolvedBookUrl, method: "GET", body: nil, headersJson: source.header) else {
+            return (book, [])
+        }
+        let parsedAuthor = evaluateRuleText(html: html, rule: source.ruleBookInfo.author)
+        let author = !parsedAuthor.isEmpty ? parsedAuthor : (extractMetaContent(html, key: "og:novel:author") ?? book.author)
+        let parsedIntro = evaluateRuleText(html: html, rule: source.ruleBookInfo.intro)
+        let intro = !parsedIntro.isEmpty ? parsedIntro : (extractMetaContent(html, key: "og:description") ?? extractMetaContent(html, key: "description") ?? book.intro)
+        let rawCover = evaluateRuleText(html: html, rule: source.ruleBookInfo.coverUrl)
+        let resolvedCover = resolveUrl(base: resolvedBookUrl, rel: !rawCover.isEmpty ? rawCover : (extractMetaContent(html, key: "og:image") ?? ""))
+        let cover = !resolvedCover.isEmpty ? resolvedCover : book.coverUrl
+        let parsedLast = evaluateRuleText(html: html, rule: source.ruleBookInfo.lastChapter)
+        let lastChapter = !parsedLast.isEmpty ? parsedLast : (extractMetaContent(html, key: "og:novel:latest_chapter_name") ?? book.lastChapter)
+
+        let updatedBook = LegadoSearchBook(
+            name: book.name,
+            author: author,
+            bookUrl: book.bookUrl,
+            coverUrl: cover,
+            intro: intro,
+            lastChapter: lastChapter,
+            sourceName: book.sourceName,
+            sourceUrl: book.sourceUrl
+        )
+
+        var tocBase = resolvedBookUrl
+        let infoToc = source.ruleBookInfo.tocUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !infoToc.isEmpty {
+            let (cleanNext, _) = splitUrlAndOptions(evaluateRuleText(html: html, rule: infoToc))
+            if !cleanNext.isEmpty {
+                let resolved = resolveUrl(base: resolvedBookUrl, rel: cleanNext)
+                if resolved != resolvedBookUrl, resolved.hasPrefix("http"),
+                   let nextHtml = try? await httpFetch(urlStr: resolved, method: "GET", body: nil, headersJson: source.header) {
+                    tocBase = resolved
+                    html = nextHtml
+                }
+            }
+        }
+        let listRule = source.ruleToc.chapterList.trimmingCharacters(in: .whitespacesAndNewlines)
+        let items: [String]
+        if !listRule.isEmpty {
+            items = selectHtmlBlocks(html: html, rule: listRule)
+        } else {
+            items = regexMatches(html, pattern: #"<a\b[^>]*href=["'][^"']+["'][^>]*>.*?</a>"#)
+        }
+        var chapters: [LegadoTocChapter] = []
+        var seen = Set<String>()
+        for item in items {
+            var title = evaluateRuleText(html: item, rule: source.ruleToc.chapterName)
+            if title.isEmpty { title = stripHtml(item) }
+            var href = evaluateRuleText(html: item, rule: source.ruleToc.chapterUrl)
+            if href.isEmpty { href = extractAttr(item, attr: "href") }
+            let url = resolveUrl(base: tocBase, rel: href)
+            if !title.isEmpty && url.hasPrefix("http") && !seen.contains(url) {
+                seen.insert(url)
+                chapters.append(LegadoTocChapter(title: title, url: url))
+            }
+        }
+        return (updatedBook, chapters)
+    }
+
+    private func extractMetaContent(_ html: String, key: String) -> String? {
+        let esc = NSRegularExpression.escapedPattern(for: key)
+        let p1 = "<meta\\b[^>]*(?:property|name)=[\"']\(esc)[\"'][^>]*content=[\"']([^\"']*)[\"']"
+        let p2 = "<meta\\b[^>]*content=[\"']([^\"']*)[\"'][^>]*(?:property|name)=[\"']\(esc)[\"']"
+        guard let raw = firstMatch(in: html, pattern: p1) ?? firstMatch(in: html, pattern: p2) else { return nil }
+        let cleaned = stripHtml(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     func fetchToc(source: LegadoBookSource, bookUrl: String) async -> [LegadoTocChapter] {

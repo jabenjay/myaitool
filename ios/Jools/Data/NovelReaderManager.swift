@@ -79,6 +79,8 @@ struct NovelBookEntry: Codable, Identifiable {
     var isFavorite: Bool
     var cachedChapters: [NovelChapterData]
     var updatedAt: TimeInterval
+    var coverUrl: String? = nil
+    var sourceUrl: String? = nil
 }
 
 @MainActor
@@ -310,6 +312,16 @@ final class NovelReaderManager {
             list.insert(entry, at: 0)
             saveBookshelf(list)
             return true
+        }
+    }
+
+    func updateBookMeta(bookTitle: String, url: String, coverUrl: String, sourceUrl: String) {
+        let id = makeBookId(bookTitle: bookTitle, url: url)
+        var list = getBookshelf()
+        if let idx = list.firstIndex(where: { $0.id == id }) {
+            if !coverUrl.isEmpty { list[idx].coverUrl = coverUrl }
+            if !sourceUrl.isEmpty { list[idx].sourceUrl = sourceUrl }
+            saveBookshelf(list)
         }
     }
 

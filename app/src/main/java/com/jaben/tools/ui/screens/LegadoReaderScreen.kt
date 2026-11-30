@@ -2,6 +2,7 @@ package com.jaben.tools.ui.screens
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -97,6 +99,7 @@ import androidx.compose.ui.unit.sp
 import com.jaben.tools.data.LegadoBookSource
 import com.jaben.tools.data.LegadoBookSourceManager
 import com.jaben.tools.data.LegadoHotRankBook
+import com.jaben.tools.data.LegadoSavedImport
 import com.jaben.tools.data.LegadoSearchBook
 import com.jaben.tools.data.LegadoTocChapter
 import com.jaben.tools.data.NovelBookEntry
@@ -141,26 +144,43 @@ fun LegadoReaderScreen(
     }
     var showSourcesSheet by remember { mutableStateOf(false) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
+    var savedImports by remember { mutableStateOf(LegadoBookSourceManager.loadSavedImports(context)) }
+    var pasteImportName by remember { mutableStateOf("") }
     var pasteJsonText by remember { mutableStateOf("") }
+    var renamingImport by remember { mutableStateOf<LegadoSavedImport?>(null) }
+    var renameImportDraft by remember { mutableStateOf("") }
     val jsonFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
+            val fileDisplayName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull().orEmpty()
+                .ifBlank { uri.lastPathSegment.orEmpty().substringAfterLast('/') }
+                .replace(Regex("\\.(json|txt)$", RegexOption.IGNORE_CASE), "")
+                .trim()
             runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
             }.onSuccess { text ->
                 if (text.isBlank()) {
                     Toast.makeText(context, "所选文件内容为空", Toast.LENGTH_SHORT).show()
                 } else {
-                    LegadoBookSourceManager.importSourcesFromText(context, text)
+                    LegadoBookSourceManager.importSourcesFromText(context, text, fileDisplayName.ifBlank { null })
                         .onSuccess {
                             sources = it
+                            savedImports = LegadoBookSourceManager.loadSavedImports(context)
                             showPasteJsonDialog = false
                             pasteJsonText = ""
+                            pasteImportName = ""
                             Toast.makeText(context, "已从文件导入 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
                         }
                         .onFailure { err ->
                             pasteJsonText = text
+                            if (pasteImportName.isBlank() && fileDisplayName.isNotBlank()) {
+                                pasteImportName = fileDisplayName
+                            }
                             Toast.makeText(context, "解析失败: ${err.message}", Toast.LENGTH_SHORT).show()
                         }
                 }
@@ -209,9 +229,11 @@ fun LegadoReaderScreen(
         isLoadingToc = true
         val src = sources.firstOrNull { it.bookSourceUrl == book.sourceUrl }
         scope.launch {
-            detailToc = if (src != null) {
-                LegadoBookSourceManager.fetchToc(src, book.bookUrl)
-            } else emptyList()
+            if (src != null) {
+                val detail = LegadoBookSourceManager.fetchBookDetailAndToc(src, book)
+                activeDetailBook = detail.book
+                detailToc = detail.toc
+            }
             isLoadingToc = false
         }
     }
@@ -225,9 +247,9 @@ fun LegadoReaderScreen(
         )
         val bookId = NovelReaderManager.makeBookId(book.name, ch.url)
         if (!NovelReaderManager.isFavorite(context, bookId)) {
-            NovelReaderManager.toggleFavorite(context, book.name, ch)
+            NovelReaderManager.toggleFavorite(context, book.name, ch, coverUrl = book.coverUrl, sourceUrl = book.sourceUrl)
         } else {
-            NovelReaderManager.updateReadingProgress(context, book.name, ch)
+            NovelReaderManager.updateReadingProgress(context, book.name, ch, coverUrl = book.coverUrl, sourceUrl = book.sourceUrl)
         }
         reloadBookshelf()
     }
@@ -261,25 +283,56 @@ fun LegadoReaderScreen(
     }
 
     fun openShelfEntry(entry: NovelBookEntry) {
+        val src = sources.firstOrNull { it.bookSourceUrl == entry.sourceUrl }
+            ?: sources.firstOrNull { entry.sourceHost.isNotBlank() && it.bookSourceUrl.contains(entry.sourceHost) }
         val cached = entry.cachedChapters.firstOrNull { it.url == entry.currentChapterUrl }
             ?: entry.cachedChapters.lastOrNull()
         if (cached != null && cached.paragraphs.isNotEmpty()) {
-            activeReaderSource = null
+            activeReaderSource = src
             activeReaderToc = emptyList()
             activeReaderBookTitle = entry.bookTitle
             activeReaderChapter = cached
+            val tocUrl = entry.tocUrl ?: cached.tocUrl
+            if (!tocUrl.isNullOrBlank()) {
+                scope.launch {
+                    val toc = if (src != null) LegadoBookSourceManager.fetchToc(src, tocUrl) else LegadoBookSourceManager.fetchTocFallback(tocUrl)
+                    if (toc.isNotEmpty()) activeReaderToc = toc
+                }
+            }
             return
         }
         scope.launch {
-            Toast.makeText(context, "正在加载章节...", Toast.LENGTH_SHORT).show()
-            val fetched = NovelReaderManager.fetchChapter(entry.currentChapterUrl)
-            if (fetched != null) {
-                activeReaderSource = null
-                activeReaderToc = emptyList()
+            Toast.makeText(context, "正在加载书籍内容...", Toast.LENGTH_SHORT).show()
+            val tocUrl = entry.tocUrl?.takeIf { it.isNotBlank() } ?: entry.currentChapterUrl
+            val toc = if (tocUrl.isNotBlank()) {
+                if (src != null) LegadoBookSourceManager.fetchToc(src, tocUrl) else LegadoBookSourceManager.fetchTocFallback(tocUrl)
+            } else emptyList()
+
+            val needsFirstChapter = entry.currentChapterUrl == entry.tocUrl || entry.currentChapterUrl == tocUrl
+            val targetIdx = if (needsFirstChapter) 0 else toc.indexOfFirst { it.url == entry.currentChapterUrl }
+            val targetCh = toc.getOrNull(targetIdx)
+            val targetUrl = targetCh?.url ?: if (!needsFirstChapter) entry.currentChapterUrl else ""
+
+            val loaded = if (targetUrl.isNotBlank()) {
+                LegadoBookSourceManager.fetchChapter(
+                    source = src,
+                    chapterUrl = targetUrl,
+                    chapterTitleHint = targetCh?.title ?: entry.currentChapterTitle,
+                    prevUrl = if (targetIdx > 0) toc.getOrNull(targetIdx - 1)?.url else null,
+                    nextUrl = if (targetIdx >= 0) toc.getOrNull(targetIdx + 1)?.url else null,
+                    tocUrl = tocUrl
+                )
+            } else null
+
+            if (loaded != null) {
+                activeReaderSource = src
+                activeReaderToc = toc
                 activeReaderBookTitle = entry.bookTitle
-                activeReaderChapter = fetched
+                activeReaderChapter = loaded
+                NovelReaderManager.updateReadingProgress(context, entry.bookTitle, loaded, coverUrl = entry.coverUrl, sourceUrl = entry.sourceUrl)
+                reloadBookshelf()
             } else {
-                Toast.makeText(context, "离线缓存为空且网络加载失败", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "章节加载失败，请检查网络或书源", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -852,8 +905,9 @@ fun LegadoReaderScreen(
                                                     verticalArrangement = Arrangement.spacedBy(5.dp),
                                                     horizontalAlignment = Alignment.CenterHorizontally
                                                 ) {
-                                                    BookSpineCover(
+                                                    HotBookCoverThumb(
                                                         title = item.bookTitle,
+                                                        coverUrl = item.coverUrl,
                                                         modifier = Modifier
                                                             .fillMaxWidth()
                                                             .weight(1f)
@@ -988,14 +1042,34 @@ fun LegadoReaderScreen(
                         }
                     }
                 }
-                if (book.intro.isNotBlank()) {
+                if (book.lastChapter.isNotBlank()) {
                     Text(
-                        text = book.intro,
-                        fontSize = 12.5.sp,
+                        text = "最新章节：${book.lastChapter}",
+                        fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("剧情简介", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = book.intro.ifBlank { if (isLoadingToc) "正在加载简介..." else "该书源未提供剧情简介" },
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Text("目录章节 (共 ${detailToc.size} 章)", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 if (isLoadingToc) {
@@ -1155,6 +1229,62 @@ fun LegadoReaderScreen(
                         Text("导入 JSON", maxLines = 1)
                     }
                 }
+                if (savedImports.isNotEmpty()) {
+                    Text("已保存的导入订阅 (${savedImports.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 160.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(savedImports.size, key = { idx -> savedImports[idx].id }) { idx ->
+                            val imp = savedImports[idx]
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        LegadoBookSourceManager.activateSavedImport(context, imp)
+                                            .onSuccess {
+                                                sources = it
+                                                Toast.makeText(context, "已切换到「${imp.name}」(${it.size}条)", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(context, "切换失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(imp.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("共 ${imp.sourceCount} 条书源 · 点击切换", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            renamingImport = imp
+                                            renameImportDraft = imp.name
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = "重命名", modifier = Modifier.size(17.dp))
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            savedImports = LegadoBookSourceManager.deleteSavedImport(context, imp.id)
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", modifier = Modifier.size(17.dp), tint = Color(0xFFEF4444))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Text("已加载书源 (${sources.count { it.enabled }}/${sources.size} 启用)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 LazyColumn(
                     modifier = Modifier
@@ -1191,6 +1321,33 @@ fun LegadoReaderScreen(
         }
     }
 
+    renamingImport?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renamingImport = null },
+            title = { Text("修改订阅名称") },
+            text = {
+                OutlinedTextField(
+                    value = renameImportDraft,
+                    onValueChange = { renameImportDraft = it },
+                    label = { Text("订阅名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    savedImports = LegadoBookSourceManager.renameSavedImport(context, target.id, renameImportDraft)
+                    renamingImport = null
+                }) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingImport = null }) { Text("取消") }
+            }
+        )
+    }
+
     if (showPasteJsonDialog) {
         AlertDialog(
             onDismissRequest = { showPasteJsonDialog = false },
@@ -1208,6 +1365,14 @@ fun LegadoReaderScreen(
                         Text("选择 JSON 文件导入", maxLines = 1)
                     }
                     OutlinedTextField(
+                        value = pasteImportName,
+                        onValueChange = { pasteImportName = it },
+                        label = { Text("订阅名称（粘贴时可自定义）") },
+                        placeholder = { Text("例如：我的精选书源") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
                         value = pasteJsonText,
                         onValueChange = { pasteJsonText = it },
                         label = { Text("或直接粘贴 JSON 内容") },
@@ -1220,11 +1385,13 @@ fun LegadoReaderScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    LegadoBookSourceManager.importSourcesFromText(context, pasteJsonText)
+                    LegadoBookSourceManager.importSourcesFromText(context, pasteJsonText, pasteImportName)
                         .onSuccess {
                             sources = it
+                            savedImports = LegadoBookSourceManager.loadSavedImports(context)
                             showPasteJsonDialog = false
                             pasteJsonText = ""
+                            pasteImportName = ""
                             Toast.makeText(context, "已导入 ${it.size} 条书源", Toast.LENGTH_SHORT).show()
                         }
                         .onFailure {
