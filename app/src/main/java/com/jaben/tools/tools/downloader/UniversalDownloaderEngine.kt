@@ -6,6 +6,7 @@ import android.webkit.URLUtil
 import com.jaben.tools.data.AppLogManager
 import com.jaben.tools.data.OutputStorageHelper
 import com.jaben.tools.data.ProxyManager
+import com.jaben.tools.service.DownloaderForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -195,13 +196,38 @@ class UniversalDownloaderEngine(
         val next = transform(_tasks.value)
         _tasks.value = next
         persistTasks(next)
+        DownloaderForegroundService.syncProgress(context.applicationContext, next, forceUpdate = true)
     }
 
     @Synchronized
     private fun updateTask(id: String, transform: (MultiDownloadTask) -> MultiDownloadTask) {
+        val prev = _tasks.value.firstOrNull { it.id == id }
         val next = _tasks.value.map { if (it.id == id) transform(it) else it }
         _tasks.value = next
         persistTasks(next)
+        val updated = next.firstOrNull { it.id == id }
+        val statusChanged = prev?.status != updated?.status
+        DownloaderForegroundService.syncProgress(context.applicationContext, next, forceUpdate = statusChanged)
+        if (statusChanged && updated != null &&
+            (updated.status == MultiDownloadStatus.COMPLETED || updated.status == MultiDownloadStatus.FAILED)
+        ) {
+            DownloaderForegroundService.notifyTaskResult(context.applicationContext, updated)
+        }
+    }
+
+    fun pauseAllActive() {
+        val activeIds = _tasks.value.filter { it.status == MultiDownloadStatus.DOWNLOADING }.map { it.id }
+        activeIds.forEach { id ->
+            activeJobs[id]?.cancel()
+            activeJobs.remove(id)
+        }
+        updateList { list ->
+            list.map { t ->
+                if (t.status == MultiDownloadStatus.DOWNLOADING) {
+                    t.copy(status = MultiDownloadStatus.PAUSED, speedBytesPerSec = 0L)
+                } else t
+            }
+        }
     }
 
     fun startOrEnqueueLink(
@@ -904,10 +930,23 @@ class UniversalDownloaderEngine(
         }
     }
 
-    private companion object {
-        const val KEY_TASKS = "universal_dl_tasks_v1"
-        const val KEY_ARIA2_URL = "aria2_rpc_url"
-        const val KEY_ARIA2_SECRET = "aria2_rpc_secret"
-        const val DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    companion object {
+        @Volatile
+        private var instance: UniversalDownloaderEngine? = null
+
+        fun getInstance(context: Context, proxyManager: ProxyManager): UniversalDownloaderEngine {
+            return instance ?: synchronized(this) {
+                instance ?: UniversalDownloaderEngine(context.applicationContext, proxyManager).also {
+                    instance = it
+                }
+            }
+        }
+
+        fun peekInstance(): UniversalDownloaderEngine? = instance
+
+        private const val KEY_TASKS = "universal_dl_tasks_v1"
+        private const val KEY_ARIA2_URL = "aria2_rpc_url"
+        private const val KEY_ARIA2_SECRET = "aria2_rpc_secret"
+        private const val DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     }
 }

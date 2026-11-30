@@ -1,6 +1,10 @@
 package com.jaben.tools.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import android.net.Uri
 import android.text.format.Formatter
 import android.widget.Toast
@@ -101,7 +105,19 @@ fun DownloaderScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    val engine = remember(context, proxyManager) { UniversalDownloaderEngine(context, proxyManager) }
+    val engine = remember(context, proxyManager) { UniversalDownloaderEngine.getInstance(context, proxyManager) }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+    val ensureNotifPermission = remember(context) {
+        {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
     val tasks by engine.tasks.collectAsState()
 
     var selectedMode by remember { mutableStateOf(DownloaderSourceMode.DIRECT_LINK) }
@@ -421,7 +437,7 @@ fun DownloaderScreen(
                                         Toast.makeText(context, "请输入下载链接", Toast.LENGTH_SHORT).show()
                                         return@Button
                                     }
-                                    engine.startOrEnqueueLink(
+                                    ensureNotifPermission(); engine.startOrEnqueueLink(
                                         rawInput = raw,
                                         threads = threadCount,
                                         customFileName = customFileName,
@@ -521,7 +537,7 @@ fun DownloaderScreen(
                                             }
                                             FilledTonalButton(
                                                 onClick = {
-                                                    engine.startOrEnqueueLink(
+                                                    ensureNotifPermission(); engine.startOrEnqueueLink(
                                                         rawInput = cand.url,
                                                         threads = threadCount,
                                                         customFileName = cand.fileName,
@@ -591,7 +607,7 @@ fun DownloaderScreen(
                         DownloaderTaskCard(
                             task = task,
                             onPause = { engine.pauseTask(task.id) },
-                            onResume = { engine.resumeTask(task.id) },
+                            onResume = { ensureNotifPermission(); engine.resumeTask(task.id) },
                             onDelete = { engine.removeTask(task.id) },
                             onCopy = {
                                 clipboard.setText(AnnotatedString(task.url))
