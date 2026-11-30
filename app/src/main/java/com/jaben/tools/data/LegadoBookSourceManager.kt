@@ -114,6 +114,8 @@ object LegadoBookSourceManager {
     private const val KEY_SUBSCRIPTION_URL = "subscription_url"
     private const val KEY_LAST_SYNC = "last_sync_at"
     private const val KEY_ACTIVE_SOURCE_NAME = "active_source_name"
+    private const val KEY_DELETED_PRESETS = "deleted_preset_subscriptions_v1"
+    private const val KEY_SUB_ORDER = "subscription_order_v1"
     private const val SOURCES_FILE = "legado_book_sources.json"
     private const val SAVED_IMPORTS_FILE = "legado_saved_imports.json"
 
@@ -486,6 +488,68 @@ object LegadoBookSourceManager {
         }
         saveSavedImports(context, updated)
         return updated
+    }
+
+    data class LegadoSubscriptionItem(
+        val key: String,
+        val isPreset: Boolean,
+        val name: String,
+        val subtitle: String,
+        val savedImport: LegadoSavedImport? = null,
+        val preset: LegadoPresetSubscription? = null
+    )
+
+    fun getOrderedSubscriptions(context: Context): List<LegadoSubscriptionItem> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val deletedPresets = prefs.getStringSet(KEY_DELETED_PRESETS, emptySet()) ?: emptySet()
+        val orderRaw = prefs.getString(KEY_SUB_ORDER, "[]") ?: "[]"
+        val orderList = runCatching {
+            val arr = JSONArray(orderRaw)
+            List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+        }.getOrElse { emptyList() }
+        val orderIndex = orderList.withIndex().associate { it.value to it.index }
+
+        val savedItems = loadSavedImports(context).map { imp ->
+            LegadoSubscriptionItem(
+                key = "saved:${imp.id}",
+                isPreset = false,
+                name = imp.name,
+                subtitle = "${imp.sourceCount} 条书源 · 本地导入",
+                savedImport = imp
+            )
+        }
+        val presetItems = PRESET_SUBSCRIPTIONS
+            .filterNot { it.name in deletedPresets }
+            .map { preset ->
+                LegadoSubscriptionItem(
+                    key = "preset:${preset.name}",
+                    isPreset = true,
+                    name = preset.name,
+                    subtitle = "默认订阅源",
+                    preset = preset
+                )
+            }
+
+        val all = savedItems + presetItems
+        if (orderIndex.isEmpty()) return all
+        val newSaved = all.filter { !it.isPreset && it.key !in orderIndex }
+        val orderedExisting = all.filter { it.key in orderIndex }.sortedBy { orderIndex[it.key] ?: Int.MAX_VALUE }
+        val newPresets = all.filter { it.isPreset && it.key !in orderIndex }
+        return newSaved + orderedExisting + newPresets
+    }
+
+    fun saveSubscriptionOrder(context: Context, keys: List<String>) {
+        val arr = JSONArray()
+        keys.forEach { arr.put(it) }
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SUB_ORDER, arr.toString()).apply()
+    }
+
+    fun deletePresetSubscription(context: Context, presetName: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cur = (prefs.getStringSet(KEY_DELETED_PRESETS, emptySet()) ?: emptySet()).toMutableSet()
+        cur.add(presetName)
+        prefs.edit().putStringSet(KEY_DELETED_PRESETS, cur).apply()
     }
 
     fun deleteSavedImport(context: Context, id: String): List<LegadoSavedImport> {

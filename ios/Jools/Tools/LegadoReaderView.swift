@@ -33,6 +33,7 @@ struct LegadoReaderView: View {
     @State private var showAddSubMenu = false
     @State private var showAddSubUrlSheet = false
     @State private var savedImports: [LegadoSavedImport] = []
+    @State private var orderedSubscriptions: [LegadoBookSourceManager.LegadoSubscriptionItem] = []
     @State private var activeSourceName: String = LegadoBookSourceManager.shared.activeSourceName
     @State private var showSourcePickerSheet = false
     @State private var pasteImportName = ""
@@ -89,6 +90,7 @@ struct LegadoReaderView: View {
         .onAppear {
             sources = LegadoBookSourceManager.shared.loadSources()
             savedImports = LegadoBookSourceManager.shared.loadSavedImports()
+            orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
             activeSourceName = LegadoBookSourceManager.shared.activeSourceName
             reloadBookshelf()
             if sources.isEmpty {
@@ -672,6 +674,7 @@ struct LegadoReaderView: View {
             List {
                 Section {
                     Button {
+                        orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
                         showSourcePickerSheet = true
                     } label: {
                         HStack {
@@ -751,6 +754,7 @@ struct LegadoReaderView: View {
                     if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(text, importName: fileName) {
                         sources = parsed
                         savedImports = LegadoBookSourceManager.shared.loadSavedImports()
+            orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
                         activeSourceName = LegadoBookSourceManager.shared.activeSourceName
                         pasteJsonText = ""
                         pasteImportName = ""
@@ -773,6 +777,7 @@ struct LegadoReaderView: View {
                 Button("保存") {
                     if let target = renamingImport {
                         savedImports = LegadoBookSourceManager.shared.renameSavedImport(id: target.id, newName: renameImportDraft)
+                        orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
                     }
                     renamingImport = nil
                 }
@@ -784,11 +789,11 @@ struct LegadoReaderView: View {
     private var sourcePickerSheetContent: some View {
         NavigationStack {
             List {
-                if !savedImports.isEmpty {
-                    Section("已保存的导入书源") {
-                        ForEach(savedImports) { imp in
-                            HStack(spacing: 8) {
-                                Button {
+                Section("书源列表（长按可拖动排序）") {
+                    ForEach(orderedSubscriptions) { item in
+                        HStack(spacing: 8) {
+                            Button {
+                                if let imp = item.savedImport {
                                     if let loaded = try? LegadoBookSourceManager.shared.activateSavedImport(imp) {
                                         sources = loaded
                                         LegadoBookSourceManager.shared.activeSourceName = imp.name
@@ -796,74 +801,30 @@ struct LegadoReaderView: View {
                                         showSourcePickerSheet = false
                                         toastMsg = "已切换到「\(imp.name)」(\(loaded.count)条)"
                                     }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(imp.name)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundColor(.primary)
-                                            .lineLimit(1)
-                                        Text("\(imp.sourceCount) 条书源 · 本地导入")
-                                            .font(.system(size: 11))
-                                            .foregroundColor(.secondary)
+                                } else if let preset = item.preset {
+                                    let u = preset.urls.first ?? ""
+                                    subscriptionUrl = u
+                                    showSourcePickerSheet = false
+                                    Task {
+                                        isSyncingSources = true
+                                        if let loaded = try? await LegadoBookSourceManager.shared.syncSubscription(customUrl: u) {
+                                            sources = loaded
+                                            LegadoBookSourceManager.shared.activeSourceName = preset.name
+                                            activeSourceName = preset.name
+                                            toastMsg = "已切换到 \(preset.name) (\(loaded.count)条)"
+                                        } else {
+                                            toastMsg = "同步失败，请重试"
+                                        }
+                                        isSyncingSources = false
                                     }
-                                }
-                                .buttonStyle(.plain)
-                                Spacer()
-                                Button {
-                                    if let loaded = try? LegadoBookSourceManager.shared.activateSavedImport(imp) {
-                                        sources = loaded
-                                        LegadoBookSourceManager.shared.activeSourceName = imp.name
-                                        activeSourceName = imp.name
-                                        toastMsg = "已更新「\(imp.name)」"
-                                    }
-                                } label: {
-                                    Image(systemName: "arrow.clockwise").font(.system(size: 14))
-                                }
-                                .buttonStyle(.borderless)
-                                Button {
-                                    renameImportDraft = imp.name
-                                    renamingImport = imp
-                                } label: {
-                                    Image(systemName: "pencil").font(.system(size: 14))
-                                }
-                                .buttonStyle(.borderless)
-                                Button(role: .destructive) {
-                                    savedImports = LegadoBookSourceManager.shared.deleteSavedImport(id: imp.id)
-                                } label: {
-                                    Image(systemName: "trash").font(.system(size: 14)).foregroundColor(.red)
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                        }
-                    }
-                }
-
-                Section("内置订阅源") {
-                    ForEach(LegadoBookSourceManager.presetSubscriptions) { preset in
-                        HStack(spacing: 8) {
-                            Button {
-                                let u = preset.urls.first ?? ""
-                                subscriptionUrl = u
-                                showSourcePickerSheet = false
-                                Task {
-                                    isSyncingSources = true
-                                    if let loaded = try? await LegadoBookSourceManager.shared.syncSubscription(customUrl: u) {
-                                        sources = loaded
-                                        LegadoBookSourceManager.shared.activeSourceName = preset.name
-                                        activeSourceName = preset.name
-                                        toastMsg = "已切换到 \(preset.name) (\(loaded.count)条)"
-                                    } else {
-                                        toastMsg = "同步失败，请重试"
-                                    }
-                                    isSyncingSources = false
                                 }
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(preset.name)
+                                    Text(item.name)
                                         .font(.system(size: 14, weight: .semibold))
-                                        .foregroundColor(.primary)
+                                        .foregroundColor(activeSourceName == item.name ? .accentColor : .primary)
                                         .lineLimit(1)
-                                    Text("内置订阅源")
+                                    Text(item.subtitle)
                                         .font(.system(size: 11))
                                         .foregroundColor(.secondary)
                                 }
@@ -871,24 +832,63 @@ struct LegadoReaderView: View {
                             .buttonStyle(.plain)
                             Spacer()
                             Button {
-                                let u = preset.urls.first ?? ""
-                                Task {
-                                    isSyncingSources = true
-                                    if let loaded = try? await LegadoBookSourceManager.shared.syncSubscription(customUrl: u) {
+                                if let imp = item.savedImport {
+                                    if let loaded = try? LegadoBookSourceManager.shared.activateSavedImport(imp) {
                                         sources = loaded
-                                        LegadoBookSourceManager.shared.activeSourceName = preset.name
-                                        activeSourceName = preset.name
-                                        toastMsg = "已更新 \(preset.name)"
-                                    } else {
-                                        toastMsg = "更新失败"
+                                        LegadoBookSourceManager.shared.activeSourceName = imp.name
+                                        activeSourceName = imp.name
+                                        toastMsg = "已更新「\(imp.name)」"
                                     }
-                                    isSyncingSources = false
+                                } else if let preset = item.preset {
+                                    let u = preset.urls.first ?? ""
+                                    Task {
+                                        isSyncingSources = true
+                                        if let loaded = try? await LegadoBookSourceManager.shared.syncSubscription(customUrl: u) {
+                                            sources = loaded
+                                            LegadoBookSourceManager.shared.activeSourceName = preset.name
+                                            activeSourceName = preset.name
+                                            toastMsg = "已更新 \(preset.name)"
+                                        } else {
+                                            toastMsg = "更新失败"
+                                        }
+                                        isSyncingSources = false
+                                    }
                                 }
                             } label: {
                                 Image(systemName: "arrow.clockwise").font(.system(size: 14))
                             }
                             .buttonStyle(.borderless)
+                            Button {
+                                if item.isPreset {
+                                    toastMsg = "默认源不允许编辑"
+                                } else if let imp = item.savedImport {
+                                    renameImportDraft = imp.name
+                                    renamingImport = imp
+                                }
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(item.isPreset ? .secondary.opacity(0.4) : .accentColor)
+                            }
+                            .buttonStyle(.borderless)
+                            Button(role: .destructive) {
+                                if item.isPreset {
+                                    LegadoBookSourceManager.shared.deletePresetSubscription(name: item.name)
+                                    orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
+                                    toastMsg = "已删除默认源「\(item.name)」"
+                                } else if let imp = item.savedImport {
+                                    savedImports = LegadoBookSourceManager.shared.deleteSavedImport(id: imp.id)
+                                    orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
+                                }
+                            } label: {
+                                Image(systemName: "trash").font(.system(size: 14)).foregroundColor(.red)
+                            }
+                            .buttonStyle(.borderless)
                         }
+                    }
+                    .onMove { from, to in
+                        orderedSubscriptions.move(fromOffsets: from, toOffset: to)
+                        LegadoBookSourceManager.shared.saveSubscriptionOrder(orderedSubscriptions.map { $0.id })
                     }
                 }
             }
@@ -946,6 +946,7 @@ struct LegadoReaderView: View {
                                 let parsed = try await LegadoBookSourceManager.shared.importSourcesFromUrl(subUrl, importName: pasteImportName)
                                 sources = parsed
                                 savedImports = LegadoBookSourceManager.shared.loadSavedImports()
+            orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
                                 activeSourceName = LegadoBookSourceManager.shared.activeSourceName
                                 pasteImportName = ""
                                 pasteSubUrl = ""
@@ -1002,6 +1003,7 @@ struct LegadoReaderView: View {
                         if let parsed = try? LegadoBookSourceManager.shared.importSourcesFromText(pasteJsonText, importName: pasteImportName) {
                             sources = parsed
                             savedImports = LegadoBookSourceManager.shared.loadSavedImports()
+            orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
                             activeSourceName = LegadoBookSourceManager.shared.activeSourceName
                             pasteJsonText = ""
                             pasteImportName = ""

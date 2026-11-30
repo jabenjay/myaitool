@@ -80,13 +80,13 @@ struct LegadoHotRankBook: Identifiable, Hashable {
     let coverUrl: String
 }
 
-struct LegadoPresetSubscription: Identifiable {
+struct LegadoPresetSubscription: Identifiable, Equatable {
     var id: String { name }
     let name: String
     let urls: [String]
 }
 
-struct LegadoSavedImport: Codable, Identifiable {
+struct LegadoSavedImport: Codable, Identifiable, Equatable {
     let id: String
     var name: String
     let jsonText: String
@@ -409,6 +409,68 @@ final class LegadoBookSourceManager {
         }
         saveSavedImports(list)
         return list
+    }
+
+    struct LegadoSubscriptionItem: Identifiable, Equatable {
+        let id: String
+        let isPreset: Bool
+        let name: String
+        let subtitle: String
+        let savedImport: LegadoSavedImport?
+        let preset: LegadoPresetSubscription?
+    }
+
+    private let deletedPresetsKey = "legado_deleted_presets_v1"
+    private let subOrderKey = "legado_sub_order_v1"
+
+    func getOrderedSubscriptions() -> [LegadoSubscriptionItem] {
+        let deletedPresets = Set(UserDefaults.standard.stringArray(forKey: deletedPresetsKey) ?? [])
+        let orderList = UserDefaults.standard.stringArray(forKey: subOrderKey) ?? []
+        var orderIndex: [String: Int] = [:]
+        for (idx, k) in orderList.enumerated() {
+            orderIndex[k] = idx
+        }
+
+        let savedItems = loadSavedImports().map { imp in
+            LegadoSubscriptionItem(
+                id: "saved:\(imp.id)",
+                isPreset: false,
+                name: imp.name,
+                subtitle: "\(imp.sourceCount) 条书源 · 本地导入",
+                savedImport: imp,
+                preset: nil
+            )
+        }
+        let presetItems = Self.presetSubscriptions
+            .filter { !deletedPresets.contains($0.name) }
+            .map { preset in
+                LegadoSubscriptionItem(
+                    id: "preset:\(preset.name)",
+                    isPreset: true,
+                    name: preset.name,
+                    subtitle: "默认订阅源",
+                    savedImport: nil,
+                    preset: preset
+                )
+            }
+
+        let all = savedItems + presetItems
+        if orderIndex.isEmpty { return all }
+        let newSaved = all.filter { !$0.isPreset && orderIndex[$0.id] == nil }
+        let orderedExisting = all.filter { orderIndex[$0.id] != nil }
+            .sorted { (orderIndex[$0.id] ?? Int.max) < (orderIndex[$1.id] ?? Int.max) }
+        let newPresets = all.filter { $0.isPreset && orderIndex[$0.id] == nil }
+        return newSaved + orderedExisting + newPresets
+    }
+
+    func saveSubscriptionOrder(_ ids: [String]) {
+        UserDefaults.standard.set(ids, forKey: subOrderKey)
+    }
+
+    func deletePresetSubscription(name: String) {
+        var cur = Set(UserDefaults.standard.stringArray(forKey: deletedPresetsKey) ?? [])
+        cur.insert(name)
+        UserDefaults.standard.set(Array(cur), forKey: deletedPresetsKey)
     }
 
     func deleteSavedImport(id: String) -> [LegadoSavedImport] {
