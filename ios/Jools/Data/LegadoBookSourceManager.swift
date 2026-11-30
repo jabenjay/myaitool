@@ -888,7 +888,7 @@ final class LegadoBookSourceManager {
         let rawTitle = extractMetaContent(html, key: "og:novel:book_name")
             ?? extractMetaContent(html, key: "og:title")
             ?? extractFirstTagText(html, tag: "h1")
-        let title = (rawTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawImg = extractMetaContent(html, key: "og:image")
             ?? firstMatch(in: html, pattern: #"<div[^>]+(?:id=["']fmimg["']|class=["'][^"']*book-img[^"']*["'])[^>]*>[\s\S]*?<img[^>]+(?:data-original|data-src|src)=["']([^"']+)["']"#)
             ?? ""
