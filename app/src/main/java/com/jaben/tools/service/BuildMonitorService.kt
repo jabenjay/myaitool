@@ -9,6 +9,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -140,17 +145,30 @@ class BuildMonitorService : Service() {
         }
 
         private fun progressFor(subtitle: String): Int {
+            if (subtitle.contains("完成") || subtitle.contains("成功")) return 100
             val elapsedSec = ((System.currentTimeMillis() - sessionStartTimeMs) / 1000L).coerceAtLeast(0L)
-            val isIos = subtitle.contains("iOS", ignoreCase = true) || subtitle.contains("IPA", ignoreCase = true)
-            val expectedBuildSec = if (isIos) 280L else 55L
-            return when {
-                subtitle.contains("完成") || subtitle.contains("成功") -> 100
-                subtitle.contains("构建中") -> (18 + ((elapsedSec * 72L) / expectedBuildSec).toInt()).coerceIn(18, 90)
-                subtitle.contains("排队中") -> 15
-                subtitle.contains("重试") -> 12
-                subtitle.contains("等待") -> 8
-                else -> 10
+            return ((elapsedSec * 95L) / 450L).toInt().coerceIn(0, 95)
+        }
+
+        private fun resolveSystemAccentColor(context: Context): Int {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+                val resId = if (night) android.R.color.system_accent1_200 else android.R.color.system_accent1_500
+                return ContextCompat.getColor(context, resId)
             }
+            return ContextCompat.getColor(context, R.color.ic_bg_base)
+        }
+
+        private fun createEndDotIcon(color: Int): Icon {
+            val size = 24
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                style = Paint.Style.FILL
+            }
+            canvas.drawCircle(size / 2f, size / 2f, size * 0.34f, paint)
+            return Icon.createWithBitmap(bmp)
         }
 
         private fun ensureChannel(context: Context): NotificationManager {
@@ -199,18 +217,20 @@ class BuildMonitorService : Service() {
             val startTime = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(sessionStartTimeMs))
             val statusLine = "$startTime · 已构建 ${elapsedSec}秒 · $buildDesc"
             val formattedBody = "$buildName\n$statusLine"
+            val systemAccent = resolveSystemAccentColor(context)
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
-                val accentColor = ContextCompat.getColor(context, R.color.ic_bg_base)
                 val progressStyle = Notification.ProgressStyle()
                     .setStyledByProgress(true)
                     .setProgressSegments(
-                        listOf(Notification.ProgressStyle.Segment(100).setColor(accentColor))
+                        listOf(Notification.ProgressStyle.Segment(100).setColor(systemAccent))
                     )
                     .setProgressIndeterminate(false)
                     .setProgress(progress)
+                    .setProgressTrackerIcon(null)
+                    .setProgressEndIcon(createEndDotIcon(systemAccent))
                 val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_jools)
-                    .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
+                    .setColor(systemAccent)
                     .setContentTitle(dynamicTitle)
                     .setContentText(formattedBody)
                     .setStyle(progressStyle)
@@ -240,7 +260,7 @@ class BuildMonitorService : Service() {
             }
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_jools)
-                .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
+                .setColor(systemAccent)
                 .setContentTitle(dynamicTitle)
                 .setContentText(formattedBody)
                 .setContentIntent(pi)
