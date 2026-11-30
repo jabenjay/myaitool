@@ -172,6 +172,7 @@ struct FormatFactoryView: View {
             }
             .padding(16)
         }
+        .joolsPageBackground(prefs)
         .navigationTitle("格式工厂")
         .onChange(of: selectedPhoto) { _, item in
             Task {

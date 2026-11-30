@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct LogViewerView: View {
+    @ObservedObject private var prefs = AppPreferences.shared
     @EnvironmentObject private var logger: AppLogManager
     @State private var copiedToast = false
 
@@ -32,6 +33,7 @@ struct LogViewerView: View {
             }
             .padding(14)
         }
+        .joolsPageBackground(prefs)
         .navigationTitle("运行日志")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {

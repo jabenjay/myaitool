@@ -126,6 +126,7 @@ import com.jaben.tools.tools.git.WorkflowInfo
 import com.jaben.tools.tools.git.WorkflowInputField
 import com.jaben.tools.tools.git.WorkflowRunInfo
 import kotlinx.coroutines.delay
+import com.jaben.tools.ui.theme.LocalAppThemeVisuals
 import com.jaben.tools.ui.theme.liquidGlassSurface
 import kotlinx.coroutines.launch
 
@@ -482,8 +483,11 @@ fun PushGitScreen(
             // Card 1: Saved Account Selector + Target Repository + PAT
             Surface(
                 shape = RoundedCornerShape(18.dp),
+                color = LocalAppThemeVisuals.current.cardContainerColor,
+                contentColor = LocalAppThemeVisuals.current.cardContentColor,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
                     .liquidGlassSurface(cornerRadius = 18.dp)
             ) {
                 Column(
@@ -641,8 +645,11 @@ fun PushGitScreen(
             // Card 2: Branch & Commit
             Surface(
                 shape = RoundedCornerShape(18.dp),
+                color = LocalAppThemeVisuals.current.cardContainerColor,
+                contentColor = LocalAppThemeVisuals.current.cardContentColor,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
                     .liquidGlassSurface(cornerRadius = 18.dp)
             ) {
                 Column(
@@ -710,8 +717,11 @@ fun PushGitScreen(
             // Card 3: Native Android File Picker & Diff Preview
             Surface(
                 shape = RoundedCornerShape(18.dp),
+                color = LocalAppThemeVisuals.current.cardContainerColor,
+                contentColor = LocalAppThemeVisuals.current.cardContentColor,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
                     .liquidGlassSurface(cornerRadius = 18.dp)
             ) {
                 Column(

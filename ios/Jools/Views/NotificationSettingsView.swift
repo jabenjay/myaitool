@@ -101,6 +101,7 @@ struct NotificationSettingsView: View {
             }
             .padding(16)
         }
+        .joolsPageBackground(prefs)
         .navigationTitle("消息通知")
         .navigationBarTitleDisplayMode(.inline)
     }

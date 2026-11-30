@@ -57,6 +57,7 @@ struct QrToolView: View {
             }
             .padding(16)
         }
+        .joolsPageBackground(prefs)
         .navigationTitle("二维码生成")
         .onAppear {
             if qrImage == nil {

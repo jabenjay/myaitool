@@ -162,6 +162,8 @@ struct SettingsView: View {
                             Text("主页每行 \(prefs.homeColumns) 个工具")
                                 .font(.system(size: 11.5))
                                 .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         Spacer()
                         Picker("", selection: $prefs.homeColumns) {

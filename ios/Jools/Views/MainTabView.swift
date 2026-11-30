@@ -15,6 +15,7 @@ struct MainTabView: View {
     @StateObject private var proxyManager = ProxyManager.shared
     @ObservedObject private var incomingRouter = IncomingFileRouter.shared
 
+    @Namespace private var dockNamespace
     @State private var selectedTab: Int = 0
     @State private var path: [JoolsRoute] = []
     @State private var pendingNotices: [PendingNoticeItem] = []
@@ -176,8 +177,6 @@ struct MainTabView: View {
     }
 
     @ViewBuilder
-
-    @ViewBuilder
     private var floatingLiquidGlassDock: some View {
         let dockOpacity = min(0.95, prefs.glassOpacity + 0.14)
         HStack(spacing: 8) {
@@ -212,7 +211,7 @@ struct MainTabView: View {
     private func dockTabButton(index: Int, title: String, icon: String) -> some View {
         let isSelected = selectedTab == index
         Button {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.68)) {
                 selectedTab = index
             }
         } label: {
@@ -226,10 +225,17 @@ struct MainTabView: View {
             .foregroundColor(isSelected ? .accentColor : .primary.opacity(0.72))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
-            )
+            .background {
+                if isSelected {
+                    Capsule(style: .continuous)
+                        .fill(Color.accentColor.opacity(0.18))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(Color.white.opacity(0.35), lineWidth: 0.6)
+                        )
+                        .matchedGeometryEffect(id: "dockPill", in: dockNamespace)
+                }
+            }
         }
         .buttonStyle(.plain)
     }

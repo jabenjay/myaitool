@@ -146,6 +146,7 @@ struct AboutView: View {
             }
             .padding(16)
         }
+        .joolsPageBackground(prefs)
         .navigationTitle("关于")
         .alert(toastMsg ?? "", isPresented: Binding(get: { toastMsg != nil }, set: { if !$0 { toastMsg = nil } })) {
             Button("确定", role: .cancel) {}

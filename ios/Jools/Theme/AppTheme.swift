@@ -64,20 +64,70 @@ struct JoolsCardModifier: ViewModifier {
                     }
                 }
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(
-                        LinearGradient(
-                            colors: [
-                                colorScheme == .dark ? Color.white.opacity(isGlass ? 0.22 : 0.08) : Color.white.opacity(0.9),
-                                colorScheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.06)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.75
-                    )
-            )
+            .overlay {
+                if isGlass {
+                    GeometryReader { geo in
+                        let minY = geo.frame(in: .global).minY
+                        let norm = max(0.0, min(1.0, (minY.truncatingRemainder(dividingBy: 800) + 800).truncatingRemainder(dividingBy: 800) / 800.0))
+                        ZStack {
+                            // 滑动透视折射光泽
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            .clear,
+                                            Color.white.opacity(colorScheme == .dark ? 0.09 : 0.24),
+                                            .clear
+                                        ],
+                                        startPoint: UnitPoint(x: norm - 0.3, y: 0),
+                                        endPoint: UnitPoint(x: norm + 0.5, y: 1)
+                                    )
+                                )
+                            // 顶部高光倒影
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(colorScheme == .dark ? 0.14 : 0.34),
+                                            .clear
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .center
+                                    )
+                                )
+                            // 动态高光描边
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .stroke(
+                                    LinearGradient(
+                                        colors: [
+                                            colorScheme == .dark ? Color.white.opacity(0.32) : Color.white.opacity(0.95),
+                                            colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.06),
+                                            colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.55)
+                                        ],
+                                        startPoint: UnitPoint(x: 0, y: norm * 0.4),
+                                        endPoint: UnitPoint(x: 1, y: 1 - norm * 0.3)
+                                    ),
+                                    lineWidth: 0.9
+                                )
+                        }
+                    }
+                    .allowsHitTesting(false)
+                } else {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .stroke(
+                            LinearGradient(
+                                colors: [
+                                    colorScheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.9),
+                                    colorScheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.06)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.75
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .shadow(
                 color: Color.black.opacity(colorScheme == .dark ? 0.25 : 0.05),
@@ -93,7 +143,7 @@ struct JoolsScaleButtonStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
             .opacity(configuration.isPressed ? 0.92 : 1.0)
-            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: configuration.isPressed)
+            .animation(.spring(response: 0.28, dampingFraction: 0.52), value: configuration.isPressed)
     }
 }
 

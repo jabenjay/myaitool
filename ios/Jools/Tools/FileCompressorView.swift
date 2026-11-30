@@ -192,6 +192,7 @@ struct FileCompressorView: View {
             }
             .padding(16)
         }
+        .joolsPageBackground(prefs)
         .navigationTitle("文件压缩")
         .onChange(of: selectedPhoto) { _, item in
             Task {

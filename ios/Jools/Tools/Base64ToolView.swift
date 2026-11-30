@@ -77,6 +77,7 @@ struct Base64ToolView: View {
             }
             .padding(16)
         }
+        .joolsPageBackground(prefs)
         .navigationTitle("Base64 编解码")
         .onAppear {
             if let url = IncomingFileRouter.shared.consumeFile(for: .base64),

@@ -71,6 +71,8 @@ struct ProxySettingsView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .joolsPageBackground(prefs)
         .navigationTitle("网络代理")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

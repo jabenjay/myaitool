@@ -87,6 +87,8 @@ import com.jaben.tools.tools.downloader.MultiDownloadStatus
 import com.jaben.tools.tools.downloader.MultiDownloadTask
 import com.jaben.tools.tools.downloader.ParsedMediaCandidate
 import com.jaben.tools.tools.downloader.UniversalDownloaderEngine
+import com.jaben.tools.ui.theme.LocalAppThemeVisuals
+import com.jaben.tools.ui.theme.liquidGlassSurface
 import kotlinx.coroutines.launch
 
 @Composable
@@ -233,10 +235,15 @@ fun DownloaderScreen(
                     )
                 }
                 items(engine.onlineParserSites, key = { it.url }) { site ->
+                    val siteVisuals = LocalAppThemeVisuals.current
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.fillMaxWidth()
+                        color = if (siteVisuals.isLiquidGlass) siteVisuals.cardContainerColor else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        contentColor = siteVisuals.cardContentColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .liquidGlassSurface(14.dp)
                     ) {
                         Row(
                             modifier = Modifier
@@ -297,12 +304,16 @@ fun DownloaderScreen(
             }
         } else {
             // Input & Controls Card
+            val inputVisuals = LocalAppThemeVisuals.current
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                color = if (inputVisuals.isLiquidGlass) inputVisuals.cardContainerColor else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                contentColor = inputVisuals.cardContentColor,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .liquidGlassSurface(16.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
@@ -700,10 +711,15 @@ private fun DownloaderTaskCard(
         }
     }
 
+    val cardVisuals = LocalAppThemeVisuals.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        modifier = Modifier.fillMaxWidth()
+        color = if (cardVisuals.isLiquidGlass) cardVisuals.cardContainerColor else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        contentColor = cardVisuals.cardContentColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .liquidGlassSurface(14.dp)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),

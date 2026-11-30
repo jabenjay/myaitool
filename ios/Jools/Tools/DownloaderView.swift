@@ -44,6 +44,8 @@ struct DownloaderView: View {
                 taskListSection
             }
         }
+        .scrollContentBackground(.hidden)
+        .joolsPageBackground(prefs)
         .navigationTitle("全能下载器")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

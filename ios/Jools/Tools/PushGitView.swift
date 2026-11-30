@@ -273,6 +273,8 @@ struct PushGitView: View {
             }
             bottomActionArea
         }
+        .scrollContentBackground(.hidden)
+        .joolsPageBackground(prefs)
         .navigationTitle("PushGit")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {

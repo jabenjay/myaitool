@@ -6,6 +6,11 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -24,7 +29,9 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -35,7 +42,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -62,7 +72,7 @@ val LocalAppThemeVisuals = staticCompositionLocalOf { AppThemeVisuals() }
 
 fun Modifier.liquidPress(
     interactionSource: MutableInteractionSource? = null,
-    pressedScale: Float = 0.96f
+    pressedScale: Float = 0.955f
 ): Modifier = composed {
     val visuals = LocalAppThemeVisuals.current
     val source = interactionSource ?: remember { MutableInteractionSource() }
@@ -70,14 +80,20 @@ fun Modifier.liquidPress(
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
         animationSpec = spring(
-            dampingRatio = if (visuals.isLiquidGlass) 0.50f else 0.72f,
+            dampingRatio = if (visuals.isLiquidGlass) 0.42f else 0.72f,
             stiffness = if (visuals.isLiquidGlass) Spring.StiffnessMediumLow else Spring.StiffnessMedium
         ),
         label = "liquidPressScale"
     )
+    val pressAlpha by animateFloatAsState(
+        targetValue = if (pressed && visuals.isLiquidGlass) 0.92f else 1f,
+        animationSpec = tween(140),
+        label = "liquidPressAlpha"
+    )
     this.graphicsLayer {
         scaleX = scale
         scaleY = scale
+        alpha = pressAlpha
     }
 }
 
@@ -87,43 +103,87 @@ fun Modifier.liquidGlassSurface(
     val visuals = LocalAppThemeVisuals.current
     if (!visuals.isLiquidGlass) return@composed this
 
-    val shape = RoundedCornerShape(cornerRadius)
-    val rimBrush = if (visuals.isDark) {
-        Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.34f),
-                Color.White.copy(alpha = 0.06f),
-                Color.White.copy(alpha = 0.14f)
-            )
-        )
-    } else {
-        Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.85f),
-                Color.White.copy(alpha = 0.18f),
-                Color.White.copy(alpha = 0.45f)
-            )
-        )
-    }
+    var rootY by remember { mutableFloatStateOf(0f) }
+    val infiniteTransition = rememberInfiniteTransition(label = "liquidGlassShimmer")
+    val shimmer by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5200, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "liquidShimmerPhase"
+    )
+
+    // 结合列表滑动位置 rootY 与缓慢流动光泽，产生滑动透视折射感
+    val scrollShift = ((rootY % 900f) / 900f).coerceIn(0f, 1f)
+    val dynamicShift = (scrollShift * 0.55f + shimmer * 0.45f).coerceIn(0f, 1f)
 
     this
+        .onGloballyPositioned { coords ->
+            rootY = coords.positionInRoot().y
+        }
         .drawWithContent {
             drawContent()
+            val cr = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
+            val w = size.width.coerceAtLeast(1f)
+            val h = size.height.coerceAtLeast(1f)
+
+            // 1. 滑动透视高光折射层（随滚动位置和流光相位移动）
+            val sheenStart = Offset(w * (dynamicShift - 0.35f), 0f)
+            val sheenEnd = Offset(w * (dynamicShift + 0.55f), h)
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color.White.copy(alpha = if (visuals.isDark) 0.09f else 0.24f),
+                        Color.Transparent
+                    ),
+                    start = sheenStart,
+                    end = sheenEnd
+                ),
+                cornerRadius = cr
+            )
+
+            // 2. 顶部液态高光倒影
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = if (visuals.isDark) 0.12f else 0.32f),
+                        Color.White.copy(alpha = if (visuals.isDark) 0.14f else 0.36f),
                         Color.Transparent
                     ),
                     startY = 0f,
-                    endY = size.height * 0.45f
+                    endY = h * 0.42f
                 ),
-                cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
+                cornerRadius = cr
             )
+
+            // 3. 动态高光描边（随滑动角度偏移）
+            val rimBrush = if (visuals.isDark) {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.40f),
+                        Color.White.copy(alpha = 0.08f),
+                        Color.White.copy(alpha = 0.20f)
+                    ),
+                    start = Offset(0f, h * scrollShift * 0.4f),
+                    end = Offset(w, h * (1f - scrollShift * 0.3f))
+                )
+            } else {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.92f),
+                        Color.White.copy(alpha = 0.22f),
+                        Color.White.copy(alpha = 0.58f)
+                    ),
+                    start = Offset(0f, h * scrollShift * 0.4f),
+                    end = Offset(w, h * (1f - scrollShift * 0.3f))
+                )
+            }
             drawRoundRect(
                 brush = rimBrush,
-                cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx()),
-                style = Stroke(width = 1.dp.toPx())
+                cornerRadius = cr,
+                style = Stroke(width = 1.05.dp.toPx())
             )
         }
 }
