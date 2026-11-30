@@ -141,13 +141,15 @@ class BuildMonitorService : Service() {
 
         private fun progressFor(subtitle: String): Int {
             val elapsedSec = ((System.currentTimeMillis() - sessionStartTimeMs) / 1000L).coerceAtLeast(0L)
+            val isIos = subtitle.contains("iOS", ignoreCase = true) || subtitle.contains("IPA", ignoreCase = true)
+            val expectedBuildSec = if (isIos) 280L else 55L
             return when {
                 subtitle.contains("完成") || subtitle.contains("成功") -> 100
-                subtitle.contains("构建中") -> (32 + (elapsedSec / 2).toInt()).coerceIn(32, 92)
-                subtitle.contains("排队中") -> 20
-                subtitle.contains("重试") -> 25
-                subtitle.contains("等待") -> 12
-                else -> 15
+                subtitle.contains("构建中") -> (18 + ((elapsedSec * 72L) / expectedBuildSec).toInt()).coerceIn(18, 90)
+                subtitle.contains("排队中") -> 15
+                subtitle.contains("重试") -> 12
+                subtitle.contains("等待") -> 8
+                else -> 10
             }
         }
 
@@ -197,15 +199,15 @@ class BuildMonitorService : Service() {
             val startTime = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(sessionStartTimeMs))
             val statusLine = "$startTime · 已构建 ${elapsedSec}秒 · $buildDesc"
             val formattedBody = "$buildName\n$statusLine"
-            val isCompleted = subtitle.contains("完成") || subtitle.contains("成功")
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
+                val accentColor = ContextCompat.getColor(context, R.color.ic_bg_base)
                 val progressStyle = Notification.ProgressStyle()
                     .setStyledByProgress(true)
-                    .setProgressSegments(listOf(Notification.ProgressStyle.Segment(100)))
-                    .setProgressIndeterminate(!isCompleted)
-                if (isCompleted) {
-                    progressStyle.setProgress(100)
-                }
+                    .setProgressSegments(
+                        listOf(Notification.ProgressStyle.Segment(100).setColor(accentColor))
+                    )
+                    .setProgressIndeterminate(false)
+                    .setProgress(progress)
                 val builder = Notification.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_jools)
                     .setColor(ContextCompat.getColor(context, R.color.ic_bg_base))
@@ -245,7 +247,7 @@ class BuildMonitorService : Service() {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setWhen(sessionStartTimeMs)
-                .setProgress(if (isCompleted) 100 else 0, if (isCompleted) 100 else 0, !isCompleted)
+                .setProgress(100, progress, false)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
         }
