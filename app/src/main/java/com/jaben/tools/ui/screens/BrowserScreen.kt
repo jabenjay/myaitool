@@ -370,6 +370,12 @@ fun BrowserScreen(
     var compiledAdRules by remember { mutableStateOf(adBlockManager.compileActiveRules()) }
     val currentAdBlockEnabled by rememberUpdatedState(adBlockEnabled)
     var activeNovelChapter by remember { mutableStateOf<NovelChapterData?>(null) }
+    var detectedNovelChapter by remember { mutableStateOf<NovelChapterData?>(null) }
+    var detectedNovelBookTitle by remember { mutableStateOf("") }
+    LaunchedEffect(activeTabId) {
+        detectedNovelChapter = null
+        detectedNovelBookTitle = ""
+    }
     var activeNovelBookTitle by remember { mutableStateOf("小说阅读") }
     var showNovelBookshelf by remember { mutableStateOf(false) }
     val currentCompiledAdRules by rememberUpdatedState(compiledAdRules)
@@ -1159,6 +1165,8 @@ fun BrowserScreen(
                                 if (cleanUrl.isNotEmpty() && cleanUrl != lastVideoPageUrl) {
                                     lastVideoPageUrl = cleanUrl
                                     detectedVideoUrl = null
+                                detectedNovelChapter = null
+                                    detectedNovelChapter = null
                                     detectedVideos = emptyList()
                                     showVideoPickerDialog = false
                                     detectedVideoPosMs = 0L
@@ -1190,6 +1198,7 @@ fun BrowserScreen(
                                 isLoading = true
                                 if (!url.isNullOrEmpty()) lastVideoPageUrl = url
                                 detectedVideoUrl = null
+                                detectedNovelChapter = null
                                 detectedVideos = emptyList()
                                 showVideoPickerDialog = false
                                 detectedVideoPosMs = 0L
@@ -1240,6 +1249,26 @@ fun BrowserScreen(
                                 val finishedBlockedJs = adBlockManager.buildApplyBlockedSelectorsJs(finishedHost)
                                 if (finishedBlockedJs.isNotEmpty()) {
                                     view?.evaluateJavascript(finishedBlockedJs, null)
+                                }
+                                if (currentActiveTabId == tabId && !url.isNullOrEmpty() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                                    view?.evaluateJavascript(NovelReaderManager.EXTRACT_NOVEL_JS) { raw ->
+                                        val ch = NovelReaderManager.parseExtractedJson(raw)
+                                        val isNovelSite = ch != null && (
+                                            ch.prevUrl != null ||
+                                            ch.nextUrl != null ||
+                                            ch.tocUrl != null ||
+                                            Regex("^第?\\s*[\\d零一二三四五六七八九十百千万两]+\\s*[章节回话]").containsMatchIn(ch.title) ||
+                                            ch.paragraphs.sumOf { it.length } >= 600
+                                        )
+                                        if (isNovelSite && ch != null) {
+                                            detectedNovelBookTitle = NovelReaderManager.parseBookTitleFromJson(raw)
+                                            detectedNovelChapter = ch
+                                        } else {
+                                            detectedNovelChapter = null
+                                        }
+                                    }
+                                } else if (currentActiveTabId == tabId) {
+                                    detectedNovelChapter = null
                                 }
                             }
 
@@ -1532,6 +1561,53 @@ fun BrowserScreen(
                             focusManager.clearFocus()
                         }
                 )
+            }
+
+            // Floating novel reading mode trigger (auto-shown when novel page is detected)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = detectedNovelChapter != null && !showBookmarks,
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = 14.dp,
+                        bottom = if (detectedVideoUrl != null || detectedVideos.isNotEmpty()) 70.dp else 14.dp
+                    )
+                    .zIndex(2f)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable {
+                            detectedNovelChapter?.let { ch ->
+                                activeNovelBookTitle = detectedNovelBookTitle
+                                activeNovelChapter = ch
+                            }
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MenuBook,
+                            contentDescription = "阅读模式",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "阅读模式",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             // Floating built-in video player trigger (draggable, supports multi-video picker)

@@ -644,6 +644,8 @@ struct BrowserView: View {
         : UserDefaults.standard.bool(forKey: "adblock_enabled")
     @State private var activeNovelBookTitle: String = "小说阅读"
     @State private var activeNovelChapter: NovelChapterData? = nil
+    @State private var detectedNovelChapter: NovelChapterData? = nil
+    @State private var detectedNovelBookTitle: String = ""
     @State private var showNovelBookshelf = false
     @State private var showBlockedAdsSheet = false
     @State private var showDevToolsSheet = false
@@ -706,6 +708,12 @@ struct BrowserView: View {
 
                     if let banner = undoBlockedBanner {
                         undoBlockedBannerView(banner: banner)
+                    }
+
+                    if detectedNovelChapter != nil && !isBlank {
+                        floatingNovelReadButton
+                            .zIndex(40)
+                            .transition(.scale.combined(with: .opacity))
                     }
 
                     if (detectedVideoUrl != nil || !detectedVideos.isEmpty) && !isBlank {
@@ -911,6 +919,37 @@ struct BrowserView: View {
     }
 
     @ViewBuilder
+    private var floatingNovelReadButton: some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                Button {
+                    if let ch = detectedNovelChapter {
+                        activeNovelBookTitle = detectedNovelBookTitle
+                        activeNovelChapter = ch
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "book.pages")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("阅读模式")
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color.accentColor)
+                    .clipShape(Capsule())
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+                }
+                .padding(.trailing, 14)
+                .padding(.bottom, (detectedVideoUrl != nil || !detectedVideos.isEmpty) ? 70 : 14)
+            }
+        }
+    }
+
     private var floatingVideoPlayButton: some View {
         VStack {
             Spacer()
@@ -2202,10 +2241,41 @@ struct BrowserView: View {
                         isLoading = loading
                         canGoBack = back
                         canGoForward = fwd
+                        if loading {
+                            detectedNovelChapter = nil
+                            detectedNovelBookTitle = ""
+                        }
                         if let u, u != blankTabURL {
                             if !isEditingAddress { urlInput = u }
                             UserDefaults.standard.set(u, forKey: lastUrlKey)
-                            if !loading { recordHistory(title: t ?? u, url: u) }
+                            if !loading {
+                                recordHistory(title: t ?? u, url: u)
+                                if let wv = webViewMap[tid] {
+                                    wv.evaluateJavaScript(NovelReaderManager.shared.extractNovelJS) { res, _ in
+                                        if let raw = res as? String,
+                                           let parsed = NovelReaderManager.shared.parseExtracted(jsonString: raw) {
+                                            let ch = parsed.chapter
+                                            let totalLen = ch.paragraphs.reduce(0) { $0 + $1.count }
+                                            let isChapTitle = ch.title.range(of: "^第?\\s*[\\d零一二三四五六七八九十百千万两]+\\s*[章节回话]", options: .regularExpression) != nil
+                                            let isNovelSite = ch.prevUrl != nil || ch.nextUrl != nil || ch.tocUrl != nil || isChapTitle || totalLen >= 600
+                                            DispatchQueue.main.async {
+                                                if tid == activeTabId && isNovelSite {
+                                                    detectedNovelBookTitle = parsed.bookTitle
+                                                    detectedNovelChapter = ch
+                                                } else if tid == activeTabId {
+                                                    detectedNovelChapter = nil
+                                                }
+                                            }
+                                        } else {
+                                            DispatchQueue.main.async {
+                                                if tid == activeTabId { detectedNovelChapter = nil }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if !loading {
+                            detectedNovelChapter = nil
                         }
                     }
                 }
@@ -2278,6 +2348,8 @@ struct BrowserView: View {
         urlInput = target
         detectedVideoUrl = nil
         detectedVideos = []
+        detectedNovelChapter = nil
+        detectedNovelBookTitle = ""
         if let idx = tabs.firstIndex(where: { $0.id == activeTabId }) {
             tabs[idx].url = target
         }
@@ -2511,6 +2583,8 @@ struct BrowserView: View {
         isLoading = false
         detectedVideoUrl = nil
         detectedVideos = []
+        detectedNovelChapter = nil
+        detectedNovelBookTitle = ""
         showTabsSheet = false
     }
 

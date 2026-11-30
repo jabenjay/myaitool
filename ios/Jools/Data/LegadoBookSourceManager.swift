@@ -147,8 +147,62 @@ final class LegadoBookSourceManager {
                 "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yiove-novel.json",
                 "https://raw.githubusercontent.com/liufuyou/read/main/sources/yiove-novel.json"
             ]
+        ),
+        LegadoPresetSubscription(
+            name: "爱下电子书",
+            urls: ["builtin://ixdzs8"]
         )
     ]
+
+    private func buildIxdzs8BookSource() -> LegadoBookSource {
+        LegadoBookSource(
+            bookSourceName: "爱下电子书",
+            bookSourceUrl: "https://ixdzs8.com",
+            bookSourceGroup: "小说",
+            enabled: true,
+            searchUrl: "/bsearch?q={{key}}&page={{page}}",
+            exploreUrl: [
+                "最近更新::/new/?page={{page}}",
+                "完结小说::/end/?page={{page}}",
+                "日榜::/hot/day/?page={{page}}",
+                "月榜::/hot/month/?page={{page}}",
+                "总榜::/hot/?page={{page}}",
+                "玄幻奇幻::/sort/1/index-0-0-0-{{page}}.html",
+                "修真仙侠::/sort/2/index-0-0-0-{{page}}.html",
+                "都市青春::/sort/3/index-0-0-0-{{page}}.html",
+                "军事历史::/sort/4/index-0-0-0-{{page}}.html",
+                "网游竞技::/sort/5/index-0-0-0-{{page}}.html",
+                "科幻灵异::/sort/6/index-0-0-0-{{page}}.html",
+                "言情穿越::/sort/7/index-0-0-0-{{page}}.html",
+                "耽美同人::/sort/8/index-0-0-0-{{page}}.html",
+                "武侠小说::/sort/10/index-0-0-0-{{page}}.html"
+            ].joined(separator: "\n"),
+            header: #"{"User-Agent":"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"}"#,
+            ruleSearch: LegadoRuleSearch(
+                bookList: ".u-list li",
+                name: "a@title",
+                author: ".bauthor a@text",
+                bookUrl: "a@href",
+                coverUrl: "img@src",
+                intro: ".l-p2@text",
+                lastChapter: ".l-chapter@text"
+            ),
+            ruleBookInfo: LegadoRuleBookInfo(
+                name: ".n-text h1@text",
+                author: ".bauthor a@text",
+                intro: "#intro@text",
+                coverUrl: ".n-img img@src"
+            ),
+            ruleToc: LegadoRuleToc(
+                chapterList: "",
+                chapterName: "title",
+                chapterUrl: "url"
+            ),
+            ruleContent: LegadoRuleContent(
+                content: "section@html"
+            )
+        )
+    }
 
     private let keySubUrl = "jools_legado_subscription_url"
     private let keyActiveName = "jools_legado_active_source_name"
@@ -279,6 +333,11 @@ final class LegadoBookSourceManager {
     func syncSubscription(customUrl: String? = nil) async throws -> [LegadoBookSource] {
         let target = (customUrl?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? subscriptionUrl
         subscriptionUrl = target
+        if target == "builtin://ixdzs8" {
+            let builtIn = [buildIxdzs8BookSource()]
+            saveSources(builtIn)
+            return builtIn
+        }
         let candidates = (target == Self.defaultSubscriptionUrl) ? fallbackSubscriptionUrls : [target]
         var lastError: Error?
         for candidate in candidates {
@@ -650,6 +709,12 @@ final class LegadoBookSourceManager {
                 }
             }
         }
+        if source.bookSourceUrl.contains("ixdzs8.com") || resolvedBookUrl.contains("ixdzs8.com") {
+            let ixdzsChapters = await fetchIxdzs8Toc(bookUrl: resolvedBookUrl, pageHtml: html)
+            if !ixdzsChapters.isEmpty {
+                return (updatedBook, ixdzsChapters)
+            }
+        }
         let listRule = source.ruleToc.chapterList.trimmingCharacters(in: .whitespacesAndNewlines)
         let items: [String]
         if !listRule.isEmpty {
@@ -825,6 +890,42 @@ final class LegadoBookSourceManager {
         return (filtered.count >= 5) ? filtered : chapters
     }
 
+    private func fetchIxdzs8Toc(bookUrl: String, pageHtml: String) async -> [LegadoTocChapter] {
+        guard let bid = firstMatch(in: bookUrl, pattern: #"/read/(\d+)"#), !bid.isEmpty else { return [] }
+        let clistHeaders = #"{"X-Requested-With":"XMLHttpRequest","Content-Type":"application/x-www-form-urlencoded"}"#
+        if let body = try? await httpFetch(urlStr: "https://ixdzs8.com/novel/clist/", method: "POST", body: "bid=\(bid)", headersJson: clistHeaders),
+           let data = body.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let arr = obj["data"] as? [[String: Any]] {
+            var list: [LegadoTocChapter] = []
+            for item in arr {
+                if let ctype = item["ctype"], "\(ctype)" == "1" { continue }
+                let title = (item["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let order = item["ordernum"].map { "\($0)" }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !title.isEmpty && !order.isEmpty {
+                    list.append(LegadoTocChapter(title: title, url: "https://ixdzs8.com/read/\(bid)/p\(order).html"))
+                }
+            }
+            if !list.isEmpty { return list }
+        }
+        var seen = Set<Int>()
+        var found: [(Int, LegadoTocChapter)] = []
+        if let rx = try? NSRegularExpression(pattern: #"<a[^>]*href=["']/read/\d+/p(\d+)\.html["'][^>]*>([^<]*)</a>"#, options: [.caseInsensitive]) {
+            let ns = pageHtml as NSString
+            for m in rx.matches(in: pageHtml, range: NSRange(location: 0, length: ns.length)) {
+                guard m.numberOfRanges >= 3 else { continue }
+                let numStr = ns.substring(with: m.range(at: 1))
+                guard let num = Int(numStr), !seen.contains(num) else { continue }
+                seen.insert(num)
+                let title = stripHtml(ns.substring(with: m.range(at: 2))).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty {
+                    found.append((num, LegadoTocChapter(title: title, url: "https://ixdzs8.com/read/\(bid)/p\(num).html")))
+                }
+            }
+        }
+        return found.sorted { $0.0 < $1.0 }.map { $0.1 }
+    }
+
     func fetchChapter(
         source: LegadoBookSource?,
         chapterUrl: String,
@@ -833,7 +934,29 @@ final class LegadoBookSourceManager {
         nextUrl: String?,
         tocUrl: String?
     ) async -> NovelChapterData? {
-        if let html = try? await httpFetch(urlStr: chapterUrl, method: "GET", body: nil, headersJson: source?.header ?? "") {
+        if var html = try? await httpFetch(urlStr: chapterUrl, method: "GET", body: nil, headersJson: source?.header ?? "") {
+            if chapterUrl.contains("ixdzs8.com") || (source?.bookSourceUrl.contains("ixdzs8.com") == true) {
+                if let token = firstMatch(in: html, pattern: #"token\s*=\s*"([^"]+)""#), !token.isEmpty {
+                    let enc = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
+                    let sep = chapterUrl.contains("?") ? "&" : "?"
+                    if let nextHtml = try? await httpFetch(urlStr: "\(chapterUrl)\(sep)challenge=\(enc)", method: "GET", body: nil, headersJson: source?.header ?? "") {
+                        html = nextHtml
+                    }
+                }
+                if let sectionHtml = firstMatch(in: html, pattern: #"(?is)<section[^>]*>([\s\S]*?)</section>"#), !sectionHtml.isEmpty {
+                    let paras = stripHtml(sectionHtml).components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 2 }
+                    if !paras.isEmpty {
+                        return NovelChapterData(
+                            url: chapterUrl,
+                            title: chapterTitleHint.isEmpty ? "章节正文" : chapterTitleHint,
+                            paragraphs: paras,
+                            prevUrl: prevUrl,
+                            nextUrl: nextUrl,
+                            tocUrl: tocUrl
+                        )
+                    }
+                }
+            }
             let rule = source?.ruleContent.content.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !rule.isEmpty {
                 let raw = evaluateRuleHtmlOrText(html: html, rule: rule)
@@ -882,7 +1005,8 @@ final class LegadoBookSourceManager {
             if rawCover.isEmpty { rawCover = extractAttr(block, attr: "data-original") }
             if rawCover.isEmpty { rawCover = extractAttr(block, attr: "data-src") }
             if rawCover.isEmpty { rawCover = extractAttr(block, attr: "src") }
-            let cover = resolveUrl(base: baseUrl, rel: rawCover)
+            let rawResolvedCover = resolveUrl(base: baseUrl, rel: rawCover)
+            let cover = rawResolvedCover.contains("nopic2.jpg") ? "" : rawResolvedCover
             let intro = evaluateRuleText(html: block, rule: source.ruleSearch.intro)
             let lastCh = evaluateRuleText(html: block, rule: source.ruleSearch.lastChapter)
             results.append(

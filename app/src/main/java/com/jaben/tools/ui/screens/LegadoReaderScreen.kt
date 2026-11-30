@@ -1502,6 +1502,23 @@ fun LegadoReaderScreen(
                         Text("继续阅读", fontSize = 14.5.sp, modifier = Modifier.padding(14.dp))
                     }
 
+                    val rawWebUrl = entry.currentChapterUrl.takeIf { it.startsWith("http") }
+                        ?: entry.tocUrl?.takeIf { it.startsWith("http") }
+                    if (rawWebUrl != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    shelfMenuBook = null
+                                    onOpenBrowser(rawWebUrl)
+                                }
+                        ) {
+                            Text("打开原网页", fontSize = 14.5.sp, modifier = Modifier.padding(14.dp))
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = Color(0xFFEF4444).copy(alpha = 0.10f),

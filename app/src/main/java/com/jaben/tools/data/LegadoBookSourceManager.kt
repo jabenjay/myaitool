@@ -166,6 +166,58 @@ object LegadoBookSourceManager {
                 "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yiove-novel.json",
                 "https://raw.githubusercontent.com/liufuyou/read/main/sources/yiove-novel.json"
             )
+        ),
+        LegadoPresetSubscription(
+            name = "爱下电子书",
+            urls = listOf("builtin://ixdzs8")
+        )
+    )
+
+    private fun buildIxdzs8BookSource(): LegadoBookSource = LegadoBookSource(
+        bookSourceName = "爱下电子书",
+        bookSourceUrl = "https://ixdzs8.com",
+        bookSourceGroup = "小说",
+        enabled = true,
+        searchUrl = "/bsearch?q={{key}}&page={{page}}",
+        exploreUrl = listOf(
+            "最近更新::/new/?page={{page}}",
+            "完结小说::/end/?page={{page}}",
+            "日榜::/hot/day/?page={{page}}",
+            "月榜::/hot/month/?page={{page}}",
+            "总榜::/hot/?page={{page}}",
+            "玄幻奇幻::/sort/1/index-0-0-0-{{page}}.html",
+            "修真仙侠::/sort/2/index-0-0-0-{{page}}.html",
+            "都市青春::/sort/3/index-0-0-0-{{page}}.html",
+            "军事历史::/sort/4/index-0-0-0-{{page}}.html",
+            "网游竞技::/sort/5/index-0-0-0-{{page}}.html",
+            "科幻灵异::/sort/6/index-0-0-0-{{page}}.html",
+            "言情穿越::/sort/7/index-0-0-0-{{page}}.html",
+            "耽美同人::/sort/8/index-0-0-0-{{page}}.html",
+            "武侠小说::/sort/10/index-0-0-0-{{page}}.html"
+        ).joinToString("\n"),
+        header = "{\"User-Agent\":\"Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Mobile Safari/537.36\"}",
+        ruleSearch = LegadoRuleSearch(
+            bookList = ".u-list li",
+            name = "a@title",
+            author = ".bauthor a@text",
+            bookUrl = "a@href",
+            coverUrl = "img@src",
+            intro = ".l-p2@text",
+            lastChapter = ".l-chapter@text"
+        ),
+        ruleBookInfo = LegadoRuleBookInfo(
+            name = ".n-text h1@text",
+            author = ".bauthor a@text",
+            intro = "#intro@text",
+            coverUrl = ".n-img img@src"
+        ),
+        ruleToc = LegadoRuleToc(
+            chapterList = "",
+            chapterName = "title",
+            chapterUrl = "url"
+        ),
+        ruleContent = LegadoRuleContent(
+            content = "section@html"
         )
     )
 
@@ -327,6 +379,13 @@ object LegadoBookSourceManager {
     ): Result<List<LegadoBookSource>> = withContext(Dispatchers.IO) {
         val target = customUrl?.trim()?.takeIf { it.isNotBlank() } ?: getSubscriptionUrl(context)
         setSubscriptionUrl(context, target)
+        if (target == "builtin://ixdzs8") {
+            val builtIn = listOf(buildIxdzs8BookSource())
+            saveSources(context, builtIn)
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putLong(KEY_LAST_SYNC, System.currentTimeMillis()).apply()
+            return@withContext Result.success(builtIn)
+        }
         val candidates = if (target == DEFAULT_SUBSCRIPTION_URL) {
             FALLBACK_SUBSCRIPTION_URLS
         } else {
@@ -706,7 +765,8 @@ object LegadoBookSourceManager {
                     .ifBlank { extractAttr(block, "data-src") }
                     .ifBlank { extractAttr(block, "src") }
             }
-            val cover = resolveUrl(baseUrl, rawCover)
+            val resolvedCover = resolveUrl(baseUrl, rawCover)
+            val cover = if (resolvedCover.contains("nopic2.jpg")) "" else resolvedCover
             val intro = evaluateRuleText(block, source.ruleSearch.intro)
             val lastCh = evaluateRuleText(block, source.ruleSearch.lastChapter)
             results.add(
@@ -770,6 +830,12 @@ object LegadoBookSourceManager {
                         tocBaseUrl = resolvedToc
                         tocPageHtml = httpGet(resolvedToc, source.header)
                     }
+                }
+            }
+            if (source.bookSourceUrl.contains("ixdzs8.com") || resolvedBookUrl.contains("ixdzs8.com")) {
+                val ixdzsChapters = fetchIxdzs8Toc(resolvedBookUrl, tocPageHtml, source.header)
+                if (ixdzsChapters.isNotEmpty()) {
+                    return@runCatching LegadoBookDetail(updatedBook, ixdzsChapters)
                 }
             }
             val listRule = source.ruleToc.chapterList.trim()
@@ -970,6 +1036,42 @@ object LegadoBookSourceManager {
         }.getOrElse { emptyList() }
     }
 
+    private fun fetchIxdzs8Toc(bookUrl: String, pageHtml: String, headersJson: String): List<LegadoTocChapter> {
+        val bid = Regex("""/read/(\d+)""").find(bookUrl)?.groupValues?.getOrNull(1) ?: return emptyList()
+        val chapters = ArrayList<LegadoTocChapter>()
+        runCatching {
+            val clistHeaders = "{\"X-Requested-With\":\"XMLHttpRequest\",\"Content-Type\":\"application/x-www-form-urlencoded\"}"
+            val body = httpPost("https://ixdzs8.com/novel/clist/", "bid=$bid", clistHeaders)
+            val data = JSONObject(body).optJSONArray("data")
+            if (data != null) {
+                for (i in 0 until data.length()) {
+                    val item = data.optJSONObject(i) ?: continue
+                    if (item.optString("ctype") == "1") continue
+                    val title = item.optString("title").trim()
+                    val order = item.optString("ordernum").trim()
+                    if (title.isNotBlank() && order.isNotBlank()) {
+                        chapters.add(LegadoTocChapter(title = title, url = "https://ixdzs8.com/read/$bid/p$order.html"))
+                    }
+                }
+            }
+        }
+        if (chapters.isNotEmpty()) return chapters
+
+        val seen = HashSet<Int>()
+        val found = ArrayList<Pair<Int, LegadoTocChapter>>()
+        val reg = Regex("""<a[^>]*href=["']/read/\d+/p(\d+)\.html["'][^>]*>([^<]*)</a>""", RegexOption.IGNORE_CASE)
+        for (m in reg.findAll(pageHtml)) {
+            val num = m.groupValues[1].toIntOrNull() ?: continue
+            if (!seen.add(num)) continue
+            val title = stripHtml(m.groupValues[2]).trim()
+            if (title.isNotBlank()) {
+                found.add(num to LegadoTocChapter(title = title, url = "https://ixdzs8.com/read/$bid/p$num.html"))
+            }
+        }
+        found.sortBy { it.first }
+        return found.map { it.second }
+    }
+
     suspend fun fetchChapter(
         source: LegadoBookSource?,
         chapterUrl: String,
@@ -979,7 +1081,30 @@ object LegadoBookSourceManager {
         tocUrl: String?
     ): NovelChapterData? = withContext(Dispatchers.IO) {
         runCatching {
-            val html = httpGet(chapterUrl, source?.header.orEmpty())
+            var html = httpGet(chapterUrl, source?.header.orEmpty())
+            if (chapterUrl.contains("ixdzs8.com") || source?.bookSourceUrl?.contains("ixdzs8.com") == true) {
+                val tokenMatch = Regex("""token\s*=\s*"([^"]+)"""").find(html)
+                if (tokenMatch != null) {
+                    val token = tokenMatch.groupValues[1]
+                    val sep = if (chapterUrl.contains("?")) "&" else "?"
+                    val challengeUrl = chapterUrl + sep + "challenge=" + URLEncoder.encode(token, "UTF-8")
+                    html = httpGet(challengeUrl, source?.header.orEmpty())
+                }
+                val sectionMatch = Regex("""<section[^>]*>([\s\S]*?)</section>""", RegexOption.IGNORE_CASE).find(html)
+                if (sectionMatch != null) {
+                    val paras = htmlToParagraphs(sectionMatch.groupValues[1])
+                    if (paras.isNotEmpty()) {
+                        return@runCatching NovelChapterData(
+                            url = chapterUrl,
+                            title = chapterTitleHint.ifBlank { "章节正文" },
+                            paragraphs = paras,
+                            prevUrl = prevUrl,
+                            nextUrl = nextUrl,
+                            tocUrl = tocUrl
+                        )
+                    }
+                }
+            }
             val contentRule = source?.ruleContent?.content?.trim().orEmpty()
             var paragraphs: List<String> = emptyList()
             if (contentRule.isNotBlank()) {

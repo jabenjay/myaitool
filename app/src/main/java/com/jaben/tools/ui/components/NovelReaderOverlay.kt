@@ -1032,6 +1032,7 @@ fun NovelReaderOverlay(
     }
 
     if (showCacheDialog) {
+        var cacheCountInput by remember(showCacheDialog) { mutableStateOf("50") }
         AlertDialog(
             onDismissRequest = { if (!isCaching) showCacheDialog = false },
             title = { Text("缓存小说章节") },
@@ -1044,46 +1045,46 @@ fun NovelReaderOverlay(
                     if (isCaching) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(10, 30, 50).forEach { count ->
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            isCaching = true
-                                            cacheProgressText = "准备缓存..."
-                                            scope.launch {
-                                                val saved = NovelReaderManager.cacheChapters(
-                                                    context = context,
-                                                    bookTitle = bookTitle,
-                                                    startChapter = chapter,
-                                                    maxCount = count,
-                                                    onProgress = { cur, total ->
-                                                        cacheProgressText = "正在缓存第 $cur / $total 章..."
-                                                    }
-                                                )
-                                                isCaching = false
-                                                showCacheDialog = false
-                                                Toast.makeText(context, "已新增缓存 $saved 章（可在书架查看）", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
-                                        Text("后 $count 章", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
-                            }
-                        }
+                        OutlinedTextField(
+                            value = cacheCountInput,
+                            onValueChange = { v -> cacheCountInput = v.filter { it.isDigit() }.take(4) },
+                            label = { Text("缓存章数") },
+                            suffix = { Text("章") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             },
             confirmButton = {
+                if (!isCaching) {
+                    TextButton(onClick = {
+                        val count = cacheCountInput.trim().toIntOrNull() ?: 0
+                        if (count <= 0) {
+                            Toast.makeText(context, "请输入大于 0 的章数", Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
+                        isCaching = true
+                        cacheProgressText = "准备缓存..."
+                        scope.launch {
+                            val saved = NovelReaderManager.cacheChapters(
+                                context = context,
+                                bookTitle = bookTitle,
+                                startChapter = chapter,
+                                maxCount = count,
+                                onProgress = { cur, total ->
+                                    cacheProgressText = "正在缓存第 $cur / $total 章..."
+                                }
+                            )
+                            isCaching = false
+                            showCacheDialog = false
+                            Toast.makeText(context, "已新增缓存 $saved 章（可在书架查看）", Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("开始缓存") }
+                }
+            },
+            dismissButton = {
                 if (!isCaching) {
                     TextButton(onClick = { showCacheDialog = false }) { Text("关闭") }
                 }

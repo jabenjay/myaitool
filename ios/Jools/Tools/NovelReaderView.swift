@@ -35,6 +35,7 @@ struct NovelReaderView: View {
     @State private var showCacheSheet = false
     @State private var isCaching = false
     @State private var cacheProgressText = ""
+    @State private var cacheCountInput = "50"
     @State private var toastText: String?
 
     init(
@@ -428,7 +429,7 @@ struct NovelReaderView: View {
                             .font(.system(size: 18))
                     }
                 }
-                Button { showCacheSheet = true } label: {
+                Button { cacheCountInput = "50"; showCacheSheet = true } label: {
                     Image(systemName: "arrow.down.circle")
                         .font(.system(size: 18))
                 }
@@ -643,34 +644,49 @@ struct NovelReaderView: View {
                 if isCaching {
                     ProgressView()
                 } else {
-                    HStack(spacing: 12) {
-                        ForEach([10, 30, 50], id: \.self) { count in
-                            Button {
-                                isCaching = true
-                                cacheProgressText = "准备缓存..."
-                                Task {
-                                    let saved = await NovelReaderManager.shared.cacheChapters(
-                                        bookTitle: bookTitle,
-                                        startChapter: chapter,
-                                        maxCount: count
-                                    ) { cur, total in
-                                        Task { @MainActor in
-                                            cacheProgressText = "正在缓存第 \(cur) / \(total) 章..."
-                                        }
-                                    }
-                                    isCaching = false
-                                    showCacheSheet = false
-                                    toastText = "已新增缓存 \(saved) 章（可在书架查看）"
+                    VStack(spacing: 12) {
+                        HStack(spacing: 8) {
+                            TextField("50", text: $cacheCountInput)
+                                .keyboardType(.numberPad)
+                                .textFieldStyle(.roundedBorder)
+                                .onChange(of: cacheCountInput) { _, nv in
+                                    let filtered = String(nv.filter { $0.isNumber }.prefix(4))
+                                    if filtered != nv { cacheCountInput = filtered }
                                 }
-                            } label: {
-                                Text("后 \(count) 章")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(Color.accentColor.opacity(0.15))
-                                    .foregroundColor(.accentColor)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                            Text("章")
+                                .font(.system(size: 14))
+                                .foregroundColor(.secondary)
+                        }
+                        Button {
+                            let count = Int(cacheCountInput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                            guard count > 0 else {
+                                toastText = "请输入大于 0 的章数"
+                                return
                             }
+                            isCaching = true
+                            cacheProgressText = "准备缓存..."
+                            Task {
+                                let saved = await NovelReaderManager.shared.cacheChapters(
+                                    bookTitle: bookTitle,
+                                    startChapter: chapter,
+                                    maxCount: count
+                                ) { cur, total in
+                                    Task { @MainActor in
+                                        cacheProgressText = "正在缓存第 \(cur) / \(total) 章..."
+                                    }
+                                }
+                                isCaching = false
+                                showCacheSheet = false
+                                toastText = "已新增缓存 \(saved) 章（可在书架查看）"
+                            }
+                        } label: {
+                            Text("开始缓存")
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Color.accentColor)
+                                .foregroundColor(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
                     }
                     .padding(.horizontal, 16)

@@ -493,6 +493,14 @@ struct LegadoReaderView: View {
                 Label("继续阅读", systemImage: "book")
             }
 
+            if let webUrl = (item.currentChapterUrl.hasPrefix("http") ? item.currentChapterUrl : (item.tocUrl?.hasPrefix("http") == true ? item.tocUrl : nil)) {
+                Button {
+                    onOpenBrowser?(webUrl)
+                } label: {
+                    Label("打开原网页", systemImage: "safari")
+                }
+            }
+
             Button(role: .destructive) {
                 NovelReaderManager.shared.deleteBook(bookId: item.id)
                 reloadBookshelf()
