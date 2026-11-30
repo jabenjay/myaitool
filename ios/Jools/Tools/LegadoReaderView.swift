@@ -70,7 +70,7 @@ struct LegadoReaderView: View {
             if sources.isEmpty {
                 Task {
                     isSyncingSources = true
-                    if let loaded = try? await LegadoBookSourceManager.shared.syncSubscription() {
+                    if let loaded = try? await LegadoBookSourceManager.shared.syncAllPresets() {
                         sources = loaded
                     }
                     isSyncingSources = false
@@ -79,6 +79,7 @@ struct LegadoReaderView: View {
         }
         .task(id: hotBoardKey) {
             isLoadingHotRank = true
+            hotBooks = []
             hotBooks = await LegadoBookSourceManager.shared.fetchHotRank(boardKey: hotBoardKey)
             isLoadingHotRank = false
         }
@@ -371,11 +372,24 @@ struct LegadoReaderView: View {
         let rankColor: Color = book.rank == 1 ? .orange : (book.rank == 2 ? .gray : (book.rank == 3 ? .brown : .accentColor))
         HStack(spacing: 10) {
             Text("\(book.rank)")
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: 11.5, weight: .bold))
                 .foregroundColor(rankColor)
-                .frame(width: 26, height: 26)
+                .frame(width: 24, height: 24)
                 .background(rankColor.opacity(0.15))
                 .clipShape(Circle())
+            if let url = URL(string: book.coverUrl), !book.coverUrl.isEmpty {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        bookSpine(title: book.title, width: 38, height: 52)
+                    }
+                }
+                .frame(width: 38, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            } else {
+                bookSpine(title: book.title, width: 38, height: 52)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(book.title)
                     .font(.system(size: 14.5, weight: .bold))
@@ -581,6 +595,29 @@ struct LegadoReaderView: View {
                     TextField("书源订阅 JSON URL", text: $subscriptionUrl)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(LegadoBookSourceManager.presetSubscriptions) { preset in
+                                Button(preset.name) {
+                                    if let u = preset.urls.first {
+                                        subscriptionUrl = u
+                                    }
+                                    Task {
+                                        isSyncingSources = true
+                                        if let loaded = try? await LegadoBookSourceManager.shared.syncSubscription(customUrl: preset.urls.first) {
+                                            sources = loaded
+                                            toastMsg = "已导入 \(preset.name)"
+                                        } else {
+                                            toastMsg = "同步失败，请重试"
+                                        }
+                                        isSyncingSources = false
+                                    }
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
                     HStack {
                         Button(isSyncingSources ? "同步中..." : "同步订阅") {
                             Task {

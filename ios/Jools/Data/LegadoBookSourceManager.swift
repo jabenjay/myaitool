@@ -77,18 +77,52 @@ struct LegadoHotRankBook: Identifiable, Hashable {
     let author: String
     let category: String
     let intro: String
+    let coverUrl: String
+}
+
+struct LegadoPresetSubscription: Identifiable {
+    var id: String { name }
+    let name: String
+    let urls: [String]
 }
 
 @MainActor
 final class LegadoBookSourceManager {
     static let shared = LegadoBookSourceManager()
 
-    static let defaultSubscriptionUrl = "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan"
+    static let defaultSubscriptionUrl = "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json"
     private let fallbackSubscriptionUrls = [
-        "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan",
-        "https://jsd.onmicrosoft.cn/gh/XIU2/Yuedu/shuyuan",
-        "https://ghfast.top/https://raw.githubusercontent.com/XIU2/Yuedu/master/shuyuan",
-        "https://raw.githubusercontent.com/XIU2/Yuedu/master/shuyuan"
+        "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
+        "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yck-novel.json",
+        "https://raw.githubusercontent.com/liufuyou/read/main/sources/yck-novel.json",
+        "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan"
+    ]
+
+    static let presetSubscriptions: [LegadoPresetSubscription] = [
+        LegadoPresetSubscription(
+            name: "YCK 精选小说源 (267条)",
+            urls: [
+                "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
+                "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yck-novel.json",
+                "https://raw.githubusercontent.com/liufuyou/read/main/sources/yck-novel.json"
+            ]
+        ),
+        LegadoPresetSubscription(
+            name: "XIU2 精简书源 (22条)",
+            urls: [
+                "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan",
+                "https://jsd.onmicrosoft.cn/gh/XIU2/Yuedu/shuyuan",
+                "https://ghfast.top/https://raw.githubusercontent.com/XIU2/Yuedu/master/shuyuan"
+            ]
+        ),
+        LegadoPresetSubscription(
+            name: "Yiove 星辰小说源 (714条)",
+            urls: [
+                "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yiove-novel.json",
+                "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yiove-novel.json",
+                "https://raw.githubusercontent.com/liufuyou/read/main/sources/yiove-novel.json"
+            ]
+        )
     ]
 
     private let keySubUrl = "jools_legado_subscription_url"
@@ -221,6 +255,37 @@ final class LegadoBookSourceManager {
         throw lastError ?? NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "未解析到有效书源"])
     }
 
+    func syncAllPresets() async throws -> [LegadoBookSource] {
+        var merged: [String: LegadoBookSource] = [:]
+        var orderedKeys: [String] = []
+        for s in loadSources() {
+            merged[s.bookSourceUrl] = s
+            orderedKeys.append(s.bookSourceUrl)
+        }
+        var anySuccess = false
+        for preset in Self.presetSubscriptions.prefix(2) {
+            for u in preset.urls {
+                if let raw = try? await httpFetch(urlStr: u, method: "GET", body: nil, headersJson: "") {
+                    let parsed = parseSourcesJson(raw)
+                    if !parsed.isEmpty {
+                        anySuccess = true
+                        for s in parsed where merged[s.bookSourceUrl] == nil {
+                            merged[s.bookSourceUrl] = s
+                            orderedKeys.append(s.bookSourceUrl)
+                        }
+                        break
+                    }
+                }
+            }
+        }
+        guard anySuccess else {
+            throw NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "所有预设书源拉取失败"])
+        }
+        let out = orderedKeys.compactMap { merged[$0] }
+        saveSources(out)
+        return out
+    }
+
     func importSourcesFromText(_ text: String) throws -> [LegadoBookSource] {
         let parsed = parseSourcesJson(text)
         guard !parsed.isEmpty else {
@@ -266,12 +331,12 @@ final class LegadoBookSourceManager {
             let parsed = parseQidianRankHtml(html)
             if !parsed.isEmpty { return parsed }
         }
-        return fallbackHotRankBooks()
+        return fallbackHotRankBooks(boardKey: boardKey)
     }
 
     private func parseQidianRankHtml(_ html: String) -> [LegadoHotRankBook] {
         guard let blockRegex = try? NSRegularExpression(
-            pattern: "<div class=\"book-mid-info\">([\\s\\S]*?)<p class=\"update\">",
+            pattern: "<div[^>]*class=\"[^\"]*book-mid-info[^\"]*\"[^>]*>([\\s\\S]*?)</li>",
             options: [.caseInsensitive]
         ) else { return [] }
         let matches = blockRegex.matches(in: html, range: NSRange(html.startIndex..., in: html))
@@ -280,12 +345,15 @@ final class LegadoBookSourceManager {
         for (idx, m) in matches.prefix(20).enumerated() {
             guard let r = Range(m.range(at: 1), in: html) else { continue }
             let block = String(html[r])
+            let href = firstMatch(in: block, pattern: "<h[24][^>]*>\\s*<a[^>]*href=\"([^\"]*)\"") ?? ""
             let title = stripHtml(firstMatch(in: block, pattern: "<h[24][^>]*>\\s*<a[^>]*>([\\s\\S]*?)</a>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { continue }
+            let bid = firstMatch(in: href, pattern: "/book/(\\d+)") ?? firstMatch(in: block, pattern: "data-bid=\"(\\d+)\"")
+            let coverUrl = bid.map { "https://bookcover.yuewen.com/qdbimg/349573/\($0)/150" } ?? ""
             let author = stripHtml(firstMatch(in: block, pattern: "<a[^>]*class=\"name\"[^>]*>([\\s\\S]*?)</a>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let category = stripHtml(firstMatch(in: block, pattern: "<a[^>]*data-eid=\"qd_C4[12]\"[^>]*>([\\s\\S]*?)</a>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let intro = stripHtml(firstMatch(in: block, pattern: "<p[^>]*class=\"intro\"[^>]*>([\\s\\S]*?)</p>") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            results.append(LegadoHotRankBook(rank: idx + 1, title: title, author: author, category: category, intro: intro))
+            results.append(LegadoHotRankBook(rank: idx + 1, title: title, author: author, category: category, intro: intro, coverUrl: coverUrl))
         }
         return results
     }
@@ -297,35 +365,63 @@ final class LegadoBookSourceManager {
         return String(text[r])
     }
 
-    private func fallbackHotRankBooks() -> [LegadoHotRankBook] {
-        [
-            LegadoHotRankBook(rank: 1, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。"),
-            LegadoHotRankBook(rank: 2, title: "玄鉴仙族", author: "季越人", category: "仙侠", intro: "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。"),
-            LegadoHotRankBook(rank: 3, title: "夜无疆", author: "辰东", category: "玄幻", intro: "那一天太阳落下再也没有升起。"),
-            LegadoHotRankBook(rank: 4, title: "诡秘之主", author: "爱潜水的乌贼", category: "玄幻", intro: "蒸汽与机械的浪潮中，谁能触及非凡？"),
-            LegadoHotRankBook(rank: 5, title: "请勿高考时渡劫", author: "最白的乌鸦", category: "都市", intro: "妖魔鬼怪与修士藏在现代社会，享受科技便利。"),
-            LegadoHotRankBook(rank: 6, title: "让仙门再次伟大", author: "鹤守月满池", category: "玄幻", intro: "王平成为修士后的修仙日常与吐槽之路。"),
-            LegadoHotRankBook(rank: 7, title: "没钱修什么仙？", author: "熊狼狗", category: "仙侠", intro: "少年逆境崛起，誓要踏上仙途巅峰。"),
-            LegadoHotRankBook(rank: 8, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。"),
-            LegadoHotRankBook(rank: 9, title: "异度旅社", author: "远瞳", category: "科幻", intro: "在日常之下，在理性尽头，探索熟悉世界之外的风景。"),
-            LegadoHotRankBook(rank: 10, title: "1984：从川菜馆开始", author: "轻语江湖", category: "都市", intro: "美食博主重生1984，接盘破产川菜馆的烟火日常。"),
-            LegadoHotRankBook(rank: 11, title: "廓晋", author: "榴弹怕水", category: "历史", intro: "既至东晋十六国，当中流击水，矢志北伐。"),
-            LegadoHotRankBook(rank: 12, title: "有仙则名", author: "金色茉莉花", category: "轻小说", intro: "看见灵气与会发光的树，开启都市修道奇遇。"),
-            LegadoHotRankBook(rank: 13, title: "武道！", author: "田隶", category: "玄幻", intro: "李修文穿越香海，在江湖余温中走出高武之路。"),
-            LegadoHotRankBook(rank: 14, title: "青山", author: "会说话的肘子", category: "玄幻", intro: "当今名利已斩天下九分侠气，这是最后一分侠气的故事。"),
-            LegadoHotRankBook(rank: 15, title: "原来我是仙道天骄", author: "醋六香", category: "仙侠", intro: "陈拙考入炼丹职业技术学院，开启意外修仙之旅。"),
-            LegadoHotRankBook(rank: 16, title: "以神通之名", author: "猪心虾仁", category: "都市", intro: "大灾变后人类坚守自留地，武侯陆昭的异能传奇。"),
-            LegadoHotRankBook(rank: 17, title: "我的魔法没有上限！", author: "瑟瑟发抖梨花猫", category: "奇幻", intro: "转生异世界魔法师，解锁神级天赋技能。"),
-            LegadoHotRankBook(rank: 18, title: "天父", author: "赶茶", category: "玄幻", intro: "一线青刃撕开夜幕，绚丽极光以神迹姿态降临。")
-        ]
+    private func fallbackHotRankBooks(boardKey: String) -> [LegadoHotRankBook] {
+        switch boardKey {
+        case "hotsales":
+            return [
+                LegadoHotRankBook(rank: 1, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1042108416/150"),
+                LegadoHotRankBook(rank: 2, title: "玄鉴仙族", author: "季越人", category: "仙侠", intro: "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1036370336/150"),
+                LegadoHotRankBook(rank: 3, title: "没钱修什么仙？", author: "熊狼狗", category: "仙侠", intro: "少年逆境崛起，誓要踏上仙途巅峰。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1038467367/150"),
+                LegadoHotRankBook(rank: 4, title: "夜无疆", author: "辰东", category: "玄幻", intro: "那一天太阳落下再也没有升起。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039604542/150"),
+                LegadoHotRankBook(rank: 5, title: "让仙门再次伟大", author: "鹤守月满池", category: "玄幻", intro: "王平成为修士后的修仙日常与吐槽之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041246537/150"),
+                LegadoHotRankBook(rank: 6, title: "原来我是仙道天骄", author: "醋六香", category: "仙侠", intro: "陈拙考入炼丹职业技术学院，开启意外修仙之旅。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041891234/150"),
+                LegadoHotRankBook(rank: 7, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1049836819/150"),
+                LegadoHotRankBook(rank: 8, title: "武道！", author: "田隶", category: "玄幻", intro: "李修文穿越香海，在江湖余温中走出高武之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1040265981/150"),
+                LegadoHotRankBook(rank: 9, title: "诡秘之主", author: "爱潜水的乌贼", category: "玄幻", intro: "蒸汽与机械的浪潮中，谁能触及非凡？", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1010868264/150"),
+                LegadoHotRankBook(rank: 10, title: "重生高考前99天", author: "柳岸花又明", category: "都市", intro: "陈着重生高三那年，开启全新人生。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039391096/150"),
+                LegadoHotRankBook(rank: 11, title: "神秘复苏", author: "佛前献花", category: "悬疑", intro: "一张诡异的羊皮卷，一只窥视黑暗的眼睛。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1012237441/150"),
+                LegadoHotRankBook(rank: 12, title: "元始法则", author: "飞天鱼", category: "玄幻", intro: "星空中的道城，修行最初的萌芽之地。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1036675602/150")
+            ]
+        case "recom":
+            return [
+                LegadoHotRankBook(rank: 1, title: "夜无疆", author: "辰东", category: "玄幻", intro: "那一天太阳落下再也没有升起。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039604542/150"),
+                LegadoHotRankBook(rank: 2, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1042108416/150"),
+                LegadoHotRankBook(rank: 3, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1049836819/150"),
+                LegadoHotRankBook(rank: 4, title: "玄鉴仙族", author: "季越人", category: "仙侠", intro: "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1036370336/150"),
+                LegadoHotRankBook(rank: 5, title: "异度旅社", author: "远瞳", category: "科幻", intro: "在日常之下，在理性尽头，探索熟悉世界之外的风景。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039491343/150"),
+                LegadoHotRankBook(rank: 6, title: "诡秘之主", author: "爱潜水的乌贼", category: "玄幻", intro: "蒸汽与机械的浪潮中，谁能触及非凡？", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1010868264/150"),
+                LegadoHotRankBook(rank: 7, title: "廓晋", author: "榴弹怕水", category: "历史", intro: "既至东晋十六国，当中流击水，矢志北伐。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041010123/150"),
+                LegadoHotRankBook(rank: 8, title: "无人死寂", author: "滚开", category: "仙侠", intro: "万物死寂即将到来，觉醒宿慧应对层层劫难。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1042874102/150"),
+                LegadoHotRankBook(rank: 9, title: "青山", author: "会说话的肘子", category: "玄幻", intro: "当今名利已斩天下九分侠气，这是最后一分侠气的故事。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039512894/150"),
+                LegadoHotRankBook(rank: 10, title: "临圣", author: "卖报小郎君", category: "仙侠", intro: "这天下谁在执棋，谁在局里？", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041553201/150"),
+                LegadoHotRankBook(rank: 11, title: "千秋契", author: "姬叉", category: "仙侠", intro: "拜入最强女修门下，与通讯玉符对面的妹妹相见。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1042001235/150"),
+                LegadoHotRankBook(rank: 12, title: "北望江山", author: "孤独麦客", category: "历史", intro: "现代人来到元朝末年，在乱世中艰难挣扎。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1040882314/150")
+            ]
+        default:
+            return [
+                LegadoHotRankBook(rank: 1, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1042108416/150"),
+                LegadoHotRankBook(rank: 2, title: "玄鉴仙族", author: "季越人", category: "仙侠", intro: "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1036370336/150"),
+                LegadoHotRankBook(rank: 3, title: "夜无疆", author: "辰东", category: "玄幻", intro: "那一天太阳落下再也没有升起。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039604542/150"),
+                LegadoHotRankBook(rank: 4, title: "诡秘之主", author: "爱潜水的乌贼", category: "玄幻", intro: "蒸汽与机械的浪潮中，谁能触及非凡？", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1010868264/150"),
+                LegadoHotRankBook(rank: 5, title: "请勿高考时渡劫", author: "最白的乌鸦", category: "都市", intro: "妖魔鬼怪与修士藏在现代社会，享受科技便利。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041332211/150"),
+                LegadoHotRankBook(rank: 6, title: "让仙门再次伟大", author: "鹤守月满池", category: "玄幻", intro: "王平成为修士后的修仙日常与吐槽之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041246537/150"),
+                LegadoHotRankBook(rank: 7, title: "没钱修什么仙？", author: "熊狼狗", category: "仙侠", intro: "少年逆境崛起，誓要踏上仙途巅峰。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1038467367/150"),
+                LegadoHotRankBook(rank: 8, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1049836819/150"),
+                LegadoHotRankBook(rank: 9, title: "异度旅社", author: "远瞳", category: "科幻", intro: "在日常之下，在理性尽头，探索熟悉世界之外的风景。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039491343/150"),
+                LegadoHotRankBook(rank: 10, title: "1984：从川菜馆开始", author: "轻语江湖", category: "都市", intro: "美食博主重生1984，接盘破产川菜馆的烟火日常。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1040998812/150"),
+                LegadoHotRankBook(rank: 11, title: "廓晋", author: "榴弹怕水", category: "历史", intro: "既至东晋十六国，当中流击水，矢志北伐。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041010123/150"),
+                LegadoHotRankBook(rank: 12, title: "有仙则名", author: "金色茉莉花", category: "轻小说", intro: "看见灵气与会发光的树，开启都市修道奇遇。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041774512/150")
+            ]
+        }
     }
 
-    func searchAllEnabled(sources: [LegadoBookSource], keyword: String, maxSources: Int = 35) async -> [LegadoSearchBook] {
+    func searchAllEnabled(sources: [LegadoBookSource], keyword: String, maxSources: Int = 45) async -> [LegadoSearchBook] {
         let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
         let usable = sources.filter {
             $0.enabled &&
                 !$0.searchUrl.isEmpty &&
+                $0.bookSourceUrl.lowercased().hasPrefix("https://") &&
                 !$0.searchUrl.localizedCaseInsensitiveContains("@js:") &&
                 !$0.searchUrl.localizedCaseInsensitiveContains("<js>") &&
                 !$0.ruleSearch.bookList.localizedCaseInsensitiveContains("@js:") &&

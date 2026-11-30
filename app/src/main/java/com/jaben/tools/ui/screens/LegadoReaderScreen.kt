@@ -1,6 +1,10 @@
 package com.jaben.tools.ui.screens
 
+import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
@@ -140,6 +144,7 @@ fun LegadoReaderScreen(
 
     LaunchedEffect(hotBoardKey) {
         isLoadingHotRank = true
+        hotBooks = emptyList()
         hotBooks = LegadoBookSourceManager.fetchHotRank(hotBoardKey)
         isLoadingHotRank = false
     }
@@ -147,7 +152,7 @@ fun LegadoReaderScreen(
     LaunchedEffect(Unit) {
         if (sources.isEmpty()) {
             isSyncingSources = true
-            LegadoBookSourceManager.syncSubscription(context)
+            LegadoBookSourceManager.syncAllPresets(context)
                 .onSuccess { loaded ->
                     sources = loaded
                     subscriptionUrl = LegadoBookSourceManager.getSubscriptionUrl(context)
@@ -594,18 +599,23 @@ fun LegadoReaderScreen(
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(26.dp)
+                                                    .size(24.dp)
                                                     .clip(CircleShape)
                                                     .background(badgeColor.copy(alpha = 0.16f)),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     text = "${item.rank}",
-                                                    fontSize = 12.sp,
+                                                    fontSize = 11.5.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = badgeColor
                                                 )
                                             }
+                                            HotBookCoverThumb(
+                                                title = item.title,
+                                                coverUrl = item.coverUrl,
+                                                modifier = Modifier.size(width = 38.dp, height = 52.dp)
+                                            )
                                             Column(
                                                 modifier = Modifier.weight(1f),
                                                 verticalArrangement = Arrangement.spacedBy(2.dp)
