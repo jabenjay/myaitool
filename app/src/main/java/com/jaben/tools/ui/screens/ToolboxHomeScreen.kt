@@ -855,9 +855,7 @@ fun ToolboxHomeScreen(
         if (stashedTools.isNotEmpty() || isEditMode) {
             Surface(
                 onClick = {
-                    if (!isEditMode) {
-                        showStashedSheet = true
-                    }
+                    showStashedSheet = true
                 },
                 shape = RoundedCornerShape(50),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),

@@ -458,25 +458,41 @@ struct PushGitView: View {
                     Image(systemName: "chevron.down").font(.system(size: 11))
                 }
                 .padding(12)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
                 .background(Color.primary.opacity(0.06))
                 .cornerRadius(12)
             }
 
             HStack(spacing: 8) {
                 Menu {
-                    ForEach(repos, id: \.self) { r in
-                        Button(r) {
-                            targetRepo = r
-                            engine.saveConfig(pat: pat, repo: r, branch: branch, message: commitMessage)
-                            diffSummary = nil
-                            Task {
-                                if let bList = try? await engine.listBranches(pat, repo: r), !bList.isEmpty {
-                                    branches = bList
-                                    if !bList.contains(branch) {
-                                        branch = bList.contains("main") ? "main" : bList[0]
+                    if repos.isEmpty {
+                        if pat.isEmpty {
+                            Button("请先配置 GitHub Token") { showTokenManager = true }
+                        } else {
+                            Button("刷新仓库列表") {
+                                Task { await refreshMeta(token: pat) }
+                            }
+                        }
+                    } else {
+                        ForEach(repos, id: \.self) { r in
+                            Button(r) {
+                                targetRepo = r
+                                engine.saveConfig(pat: pat, repo: r, branch: branch, message: commitMessage)
+                                diffSummary = nil
+                                Task {
+                                    if let bList = try? await engine.listBranches(pat, repo: r), !bList.isEmpty {
+                                        branches = bList
+                                        if !bList.contains(branch) {
+                                            branch = bList.contains("main") ? "main" : bList[0]
+                                        }
                                     }
                                 }
                             }
+                        }
+                        Divider()
+                        Button("刷新仓库列表") {
+                            Task { await refreshMeta(token: pat) }
                         }
                     }
                 } label: {
@@ -486,11 +502,13 @@ struct PushGitView: View {
                             .foregroundColor(.accentColor)
                             .lineLimit(1)
                         Spacer()
-                        Text(repos.isEmpty ? "待拉取" : "▾ (\(repos.count))")
+                        Text(repos.isEmpty ? "待拉取 ▾" : "▾ (\(repos.count))")
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
                     }
                     .padding(12)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
                     .background(Color.primary.opacity(0.06))
                     .cornerRadius(12)
                 }
@@ -515,8 +533,22 @@ struct PushGitView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("分支与提交信息").font(.system(size: 14, weight: .bold))
             Menu {
-                ForEach(branches, id: \.self) { b in
-                    Button(b) { branch = b; diffSummary = nil }
+                if branches.isEmpty {
+                    Button("刷新分支列表") {
+                        Task {
+                            if !pat.isEmpty && !targetRepo.isEmpty,
+                               let bList = try? await engine.listBranches(pat, repo: targetRepo), !bList.isEmpty {
+                                branches = bList
+                                if !bList.contains(branch) {
+                                    branch = bList.contains("main") ? "main" : bList[0]
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    ForEach(branches, id: \.self) { b in
+                        Button(b) { branch = b; diffSummary = nil }
+                    }
                 }
             } label: {
                 HStack {
@@ -525,6 +557,8 @@ struct PushGitView: View {
                     Text("▾ (\(branches.count))").font(.system(size: 12)).foregroundColor(.secondary)
                 }
                 .padding(12)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
                 .background(Color.primary.opacity(0.06))
                 .cornerRadius(12)
             }

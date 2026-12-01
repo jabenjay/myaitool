@@ -323,6 +323,7 @@ fun BrowserScreen(
     val currentActiveTabId by rememberUpdatedState(activeTabId)
     var urlInput by remember { mutableStateOf(startUrl) }
     var showBookmarks by remember { mutableStateOf(false) }
+    var hasTypedInAddress by remember { mutableStateOf(false) }
     val addressTextState = rememberTextFieldState(initialText = startUrl)
     val addressScrollState = rememberScrollState()
     LaunchedEffect(urlInput) {
@@ -362,7 +363,6 @@ fun BrowserScreen(
     var showHistoryDialog by remember { mutableStateOf(false) }
     var isHistoryMultiSelect by remember { mutableStateOf(false) }
     var selectedHistoryIds by remember { mutableStateOf(setOf<String>()) }
-    var hasTypedInAddress by remember { mutableStateOf(false) }
     var isAddressFocused by remember { mutableStateOf(false) }
     val historyManager = remember(context) { BrowserHistoryManager(context) }
     var historyItems by remember { mutableStateOf(historyManager.getHistory()) }

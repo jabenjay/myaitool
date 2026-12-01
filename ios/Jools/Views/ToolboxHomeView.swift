@@ -194,9 +194,7 @@ struct ToolboxHomeView: View {
             // 主页最下方正中央：已收纳工具药丸图标
             if !prefs.stashedTools.isEmpty || isEditMode {
                 Button {
-                    if !isEditMode {
-                        showStashedSheet = true
-                    }
+                    showStashedSheet = true
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "archivebox.fill")
