@@ -1148,6 +1148,10 @@ struct PushGitView: View {
                                         finalInputs[k] = ""
                                     }
                                 }
+                                if let dv = finalInputs.first(where: { $0.key.lowercased().contains("version") })?.value.trimmingCharacters(in: .whitespacesAndNewlines), !dv.isEmpty {
+                                    UserDefaults.standard.set(dv, forKey: "pushgit_last_dispatched_version")
+                                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "pushgit_last_dispatched_at")
+                                }
                                 try await engine.dispatchWorkflow(pat, repo: targetRepo, workflowId: wf.id, branch: branch, inputs: finalInputs)
                                 showRunWorkflowSheet = false
                                 hasPendingBuildAfterPush = false
@@ -1342,7 +1346,28 @@ struct BuildHistorySheet: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text("#\(run.runNumber) · \(run.name)").font(.system(size: 13.5, weight: .semibold))
+                                        let displayTitle: String = {
+                                            let hasVer = run.name.range(of: #"v?\d+\.\d+\.\d+"#, options: .regularExpression) != nil
+                                            if hasVer { return "#\(run.runNumber) · \(run.name)" }
+                                            let mapKey = "pushgit_run_ver_\(run.id)"
+                                            var localVer = UserDefaults.standard.string(forKey: mapKey) ?? ""
+                                            if localVer.isEmpty, let startDt = parseIsoDate(startIso) {
+                                                let lastVer = UserDefaults.standard.string(forKey: "pushgit_last_dispatched_version") ?? ""
+                                                let lastAt = UserDefaults.standard.double(forKey: "pushgit_last_dispatched_at")
+                                                if !lastVer.isEmpty, abs(startDt.timeIntervalSince1970 - lastAt) <= 120 {
+                                                    localVer = lastVer
+                                                    UserDefaults.standard.set(lastVer, forKey: mapKey)
+                                                }
+                                            }
+                                            if !localVer.isEmpty {
+                                                let cleanV = localVer.lowercased().hasPrefix("v") ? localVer : "v\(localVer)"
+                                                return "#\(run.runNumber) · \(cleanV) · \(run.name)"
+                                            }
+                                            return "#\(run.runNumber) · \(run.name)"
+                                        }()
+                                        Text(displayTitle)
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .lineLimit(1)
                                         Text(timeLine)
                                             .font(.system(size: 10.5))
                                             .foregroundColor(.secondary)

@@ -24,6 +24,7 @@ class TvBoxDanmakuManager(context: Context) {
     companion object {
         const val BUILTIN_SOURCE_ID = "builtin_default_danmaku"
         private const val KEY_CUSTOM_SOURCES = "custom_danmaku_sources"
+        private const val KEY_SOURCE_ORDER = "danmaku_source_order"
         private const val KEY_ACTIVE_SOURCE_ID = "active_danmaku_source_id"
         private const val KEY_SETTINGS = "danmaku_settings"
 

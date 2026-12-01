@@ -1568,7 +1568,26 @@ fun PushGitScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "#${run.runNumber} · ${run.name}",
+                                                text = run {
+                                                    val hasVerInName = Regex("v?\\d+\\.\\d+\\.\\d+").containsMatchIn(run.name)
+                                                    val verPref = context.getSharedPreferences("pushgit_prefs", android.content.Context.MODE_PRIVATE)
+                                                    val savedMapKey = "run_ver_${run.id}"
+                                                    var localVer = verPref.getString(savedMapKey, null).orEmpty()
+                                                    if (localVer.isBlank() && !hasVerInName && startMs != null) {
+                                                        val lastVer = verPref.getString("last_dispatched_version", null).orEmpty()
+                                                        val lastAt = verPref.getLong("last_dispatched_at", 0L)
+                                                        if (lastVer.isNotBlank() && kotlin.math.abs(startMs - lastAt) <= 120_000L) {
+                                                            localVer = lastVer
+                                                            verPref.edit().putString(savedMapKey, lastVer).apply()
+                                                        }
+                                                    }
+                                                    if (!hasVerInName && localVer.isNotBlank()) {
+                                                        val cleanV = if (localVer.startsWith("v", ignoreCase = true)) localVer else "v$localVer"
+                                                        "#${run.runNumber} · $cleanV · ${run.name}"
+                                                    } else {
+                                                        "#${run.runNumber} · ${run.name}"
+                                                    }
+                                                },
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
@@ -2274,7 +2293,15 @@ fun PushGitScreen(
                                         .forEach { put(it, "") }
                                 }
                             }
-                            engine.dispatchWorkflow(pat, targetRepo, targetWf.id, branch, inputsMap)
+                            val dispatchedVer = inputsMap.entries.firstOrNull { it.key.lowercase().contains("version") }?.value?.trim().orEmpty()
+                                    if (dispatchedVer.isNotBlank()) {
+                                        context.getSharedPreferences("pushgit_prefs", android.content.Context.MODE_PRIVATE)
+                                            .edit()
+                                            .putString("last_dispatched_version", dispatchedVer)
+                                            .putLong("last_dispatched_at", System.currentTimeMillis())
+                                            .apply()
+                                    }
+                                    engine.dispatchWorkflow(pat, targetRepo, targetWf.id, branch, inputsMap)
                                 .onSuccess {
                                     showRunWorkflowDialog = false
                                     hasPendingBuildAfterPush = false

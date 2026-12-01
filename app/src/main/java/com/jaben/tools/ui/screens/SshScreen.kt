@@ -1973,8 +1973,9 @@ fun SshScreen(
                             LazyColumn(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                                .isolatedVerticalBounce()
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .isolatedVerticalBounce()
+                                    .weight(1f)
                             ) {
                                 items(remoteFiles, key = { it.fullPath }) { item ->
                                     Card(

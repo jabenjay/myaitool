@@ -1,4 +1,5 @@
 name: Build Android APK & iOS IPA
+run-name: "v${{ inputs.release_version }} · Build Android APK & iOS IPA"
 
 on:
   workflow_dispatch:
@@ -267,6 +268,10 @@ jobs:
 
       - name: Build iOS App (Unsigned IPA)
         run: |
+          xcodebuild -project ios/Jools.xcodeproj -scheme Jools -resolvePackageDependencies -derivedDataPath ios_build
+          if [ -f ios_build/SourcePackages/checkouts/Citadel/Package.swift ]; then
+            sed -i '' 's/\.iOS(\.v17)/.iOS(.v16)/g' ios_build/SourcePackages/checkouts/Citadel/Package.swift
+          fi
           xcodebuild -project ios/Jools.xcodeproj \
             -scheme Jools \
             -configuration "${{ needs.prepare.outputs.cfg }}" \

@@ -1632,8 +1632,9 @@ fun TvBoxScreen(
                     Text("暂无观看记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     LazyColumn(
-                        .isolatedVerticalBounce()
-                        modifier = Modifier.height(320.dp),
+                        modifier = Modifier
+                            .isolatedVerticalBounce()
+                            .height(320.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(watchHistory) { h ->
@@ -3085,8 +3086,7 @@ fun TvBoxDanmakuSearchDialog(
                         Text("← 返回剧集列表 (${selectedAnime!!.title})", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     LazyColumn(
-                        .isolatedVerticalBounce()
-                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 240.dp),
+                        modifier = Modifier.fillMaxWidth().isolatedVerticalBounce().weight(1f, fill = false).heightIn(max = 240.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(episodes) { ep ->
@@ -3113,8 +3113,7 @@ fun TvBoxDanmakuSearchDialog(
                     }
                 } else {
                     LazyColumn(
-                        .isolatedVerticalBounce()
-                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 260.dp),
+                        modifier = Modifier.fillMaxWidth().isolatedVerticalBounce().weight(1f, fill = false).heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(animes) { a ->
