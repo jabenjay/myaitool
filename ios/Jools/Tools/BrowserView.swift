@@ -732,7 +732,12 @@ struct BrowserView: View {
             if let vUrl = activeVideoUrl {
                 BuiltInVideoPlayerView(
                     videoUrl: vUrl,
-                    pageTitle: activeVideoTitle,
+                    pageTitle: {
+                        let cand = activeVideoTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let lower = cand.lowercased()
+                        let isGeneric = cand.isEmpty || lower == "video" || lower == "play" || lower == "player" || cand.hasPrefix("视频") || lower.hasSuffix(".m3u8") || lower.hasSuffix(".mp4")
+                        return isGeneric ? (activeTab?.title ?? cand) : cand
+                    }(),
                     videoAnchor: detectedVideoAnchor,
                     webViewFrame: webViewFrame,
                     onClose: { activeVideoUrl = nil },

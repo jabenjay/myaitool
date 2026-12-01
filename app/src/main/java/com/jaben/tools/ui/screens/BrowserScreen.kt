@@ -3535,7 +3535,17 @@ fun BrowserScreen(
         BuiltInVideoPlayerOverlay(
             videoUrl = vUrl,
             pageUrl = activeBuiltInVideoPageUrl.ifBlank { urlInput },
-            pageTitle = detectedVideoTitle.ifBlank { pageTitle },
+            pageTitle = run {
+                val cand = detectedVideoTitle.trim()
+                val isGeneric = cand.isBlank() ||
+                    cand.equals("video", ignoreCase = true) ||
+                    cand.equals("play", ignoreCase = true) ||
+                    cand.equals("player", ignoreCase = true) ||
+                    cand.startsWith("视频") ||
+                    cand.endsWith(".m3u8", ignoreCase = true) ||
+                    cand.endsWith(".mp4", ignoreCase = true)
+                if (isGeneric) pageTitle else cand
+            },
             posterUrl = detectedVideoPosterUrl,
             userAgent = webViewUserAgent,
             initialPositionMs = detectedVideoPosMs,

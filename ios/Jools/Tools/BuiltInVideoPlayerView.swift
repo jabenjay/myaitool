@@ -361,10 +361,7 @@ struct BuiltInVideoPlayerView: View {
                                     .font(.system(size: isFullscreen ? 14 : 10, weight: .bold))
                                     .foregroundColor(.white)
                                     .frame(width: isFullscreen ? 40 : 24, height: isFullscreen ? 40 : 24)
-                                    .background(danmakuEnabled ? Color.cyan : Color.black.opacity(0.45))
-                                    .overlay(
-                                        Circle().stroke(danmakuEnabled ? Color.white.opacity(0.85) : Color.clear, lineWidth: 1.2)
-                                    )
+                                    .background(danmakuEnabled ? Color.accentColor : Color.black.opacity(0.45))
                                     .clipShape(Circle())
                                     .contentShape(Circle())
                                     .onTapGesture {
@@ -554,24 +551,36 @@ struct BuiltInVideoPlayerView: View {
     }
 
     static func extractCleanTitleAndEp(_ raw: String) -> (title: String, epHint: String, epNum: Int) {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for sep in [" - ", "_", "|", "｜", "—"] {
-            if let r = s.range(of: sep) {
-                let left = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if left.count >= 2 { s = left; break }
-            }
-        }
+        var s = raw
+            .replacingOccurrences(of: #"^(?:正在播放|正在观看|在线播放|立即播放)[：:\s]*"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         var epNum = 1
         var epHint = ""
-        if let m = s.range(of: #"(?:第\s*(\d+)\s*[集话]|EP\s*(\d+)|E(\d+))"#, options: [.regularExpression, .caseInsensitive]) {
-            epHint = String(s[m])
+        if let m = s.range(of: #"(?:第\s*(\d+)\s*[集话期回章]|S\d{1,2}\s*E(\d{1,3})|(?:EP|E)\s*(\d{1,3})\b|(\d{1,3})\s*[集话])"#, options: [.regularExpression, .caseInsensitive]) {
+            epHint = String(s[m]).trimmingCharacters(in: .whitespacesAndNewlines)
             if let numRange = epHint.range(of: #"\d+"#, options: .regularExpression), let n = Int(epHint[numRange]) {
                 epNum = n
             }
             s.removeSubrange(m)
+            s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let splitSentinel = s.replacingOccurrences(of: #"\s*(?: - |\||｜|—|_|/|-)\s*"#, with: "\n", options: .regularExpression)
+        let parts = splitSentinel.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let sitePattern = #"影视|影院|电影|视频|动漫|电视|首页|官网|在线|播放|网$|站$|TV$"#
+        if parts.count >= 2,
+           parts[0].range(of: sitePattern, options: [.regularExpression, .caseInsensitive]) != nil,
+           parts[1].range(of: sitePattern, options: [.regularExpression, .caseInsensitive]) == nil {
+            s = parts[1]
+        } else if let first = parts.first {
+            s = first
         }
         let cleaned = s
-            .replacingOccurrences(of: "在线观看|高清完整版|免费观看|全集|BD|HD|1080P|720P", with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "《", with: "")
+            .replacingOccurrences(of: "》", with: "")
+            .replacingOccurrences(of: #"[\[【(（][^\]】)）]*(?:HD|4K|1080P|720P|BD|高清|超清|蓝光|国语|粤语|中字|双语|完整版|未删减|线路\d*|\d{4})[^\]】)）]*[\]】)）]"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "在线观看|在线播放|免费观看|免费播放|高清完整版|完整版|高清版|超清|高清|蓝光|全集|未删减|国语|中字|BD|HD|4K|1080P|720P", with: "", options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return (cleaned, epHint, epNum)
     }

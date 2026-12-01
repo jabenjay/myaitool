@@ -174,7 +174,7 @@ struct DownloaderView: View {
 
             if selectedMode == .directLink {
                 HStack(spacing: 8) {
-                    TextField("自定义文件名（可选）", text: $customFileName)
+                    TextField("自定义文件名", text: $customFileName)
                         .textFieldStyle(.roundedBorder)
                         .autocapitalization(.none)
                     Button {
@@ -344,30 +344,12 @@ struct DownloaderView: View {
         let activeCount = engine.tasks.filter { $0.status == .downloading || $0.status == .paused }.count
         let doneCount = engine.tasks.filter { $0.status == .completed }.count
         return VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Picker("", selection: $filterTab) {
-                    Text("全部 (\(engine.tasks.count))").tag(0)
-                    Text("进行中 (\(activeCount))").tag(1)
-                    Text("已完成 (\(doneCount))").tag(2)
-                }
-                .pickerStyle(.segmented)
-
-                Button {
-                    isSelectionMode.toggle()
-                    if !isSelectionMode {
-                        selectedTaskIds.removeAll()
-                    }
-                } label: {
-                    Text(isSelectionMode ? "完成" : "勾选")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(isSelectionMode ? Color.accentColor : Color.secondary.opacity(0.16))
-                        .foregroundColor(isSelectionMode ? .white : .primary)
-                        .cornerRadius(8)
-                }
+            Picker("", selection: $filterTab) {
+                Text("全部 (\(engine.tasks.count))").tag(0)
+                Text("进行中 (\(activeCount))").tag(1)
+                Text("已完成 (\(doneCount))").tag(2)
             }
+            .pickerStyle(.segmented)
             .padding(.horizontal, 14)
 
             if isSelectionMode {
@@ -388,6 +370,14 @@ struct DownloaderView: View {
                     .lineLimit(1)
 
                     Spacer()
+
+                    Button("完成") {
+                        isSelectionMode = false
+                        selectedTaskIds.removeAll()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .lineLimit(1)
 
                     Button(role: .destructive) {
                         pendingDeleteIds = selectedTaskIds
@@ -431,10 +421,13 @@ struct DownloaderView: View {
         let progress = task.totalBytes > 0 ? min(1.0, Double(task.downloadedBytes) / Double(task.totalBytes)) : 0.0
         let dlStr = ByteCountFormatter.string(fromByteCount: task.downloadedBytes, countStyle: .file)
         let totalStr = task.totalBytes > 0 ? ByteCountFormatter.string(fromByteCount: task.totalBytes, countStyle: .file) : ""
-        let speedStr = task.speedBytesPerSec > 0 ? "\(ByteCountFormatter.string(fromByteCount: task.speedBytesPerSec, countStyle: .file))/s" : ""
+        let speedStr = (task.status == .downloading && task.speedBytesPerSec > 0) ? "\(ByteCountFormatter.string(fromByteCount: task.speedBytesPerSec, countStyle: .file))/s" : ""
+        let realSizeBytes = task.totalBytes > 0 ? task.totalBytes : task.downloadedBytes
         let sizeLabel = isP2p
             ? (task.totalBytes > 0 ? totalStr : "P2P 链接")
-            : (totalStr.isEmpty ? dlStr : "\(dlStr) / \(totalStr)")
+            : (task.status == .completed
+                ? ByteCountFormatter.string(fromByteCount: realSizeBytes, countStyle: .file)
+                : (totalStr.isEmpty ? dlStr : "\(dlStr) / \(totalStr)"))
 
         let isSelected = selectedTaskIds.contains(task.id)
         return VStack(alignment: .leading, spacing: 6) {

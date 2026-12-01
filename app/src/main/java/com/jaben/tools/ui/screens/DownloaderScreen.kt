@@ -378,7 +378,7 @@ fun DownloaderScreen(
                             OutlinedTextField(
                                 value = customFileName,
                                 onValueChange = { customFileName = it },
-                                placeholder = { Text("自定义文件名（可选）", fontSize = 12.sp) },
+                                placeholder = { Text("自定义文件名", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
@@ -572,44 +572,25 @@ fun DownloaderScreen(
             // 1DM-style Status Tabs + 勾选管理按钮
             val activeCount = tasks.count { it.status == MultiDownloadStatus.DOWNLOADING || it.status == MultiDownloadStatus.PAUSED }
             val doneCount = tasks.count { it.status == MultiDownloadStatus.COMPLETED }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+            TabRow(
+                selectedTabIndex = filterTab,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                TabRow(
-                    selectedTabIndex = filterTab,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Tab(
-                        selected = filterTab == 0,
-                        onClick = { filterTab = 0 },
-                        text = { Text("全部 (${tasks.size})", fontSize = 12.sp, maxLines = 1) }
-                    )
-                    Tab(
-                        selected = filterTab == 1,
-                        onClick = { filterTab = 1 },
-                        text = { Text("进行中 ($activeCount)", fontSize = 12.sp, maxLines = 1) }
-                    )
-                    Tab(
-                        selected = filterTab == 2,
-                        onClick = { filterTab = 2 },
-                        text = { Text("已完成 ($doneCount)", fontSize = 12.sp, maxLines = 1) }
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        isSelectionMode = !isSelectionMode
-                        if (!isSelectionMode) selectedTaskIds = emptySet()
-                    },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = if (isSelectionMode) "完成" else "勾选",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
+                Tab(
+                    selected = filterTab == 0,
+                    onClick = { filterTab = 0 },
+                    text = { Text("全部 (${tasks.size})", fontSize = 12.sp, maxLines = 1) }
+                )
+                Tab(
+                    selected = filterTab == 1,
+                    onClick = { filterTab = 1 },
+                    text = { Text("进行中 ($activeCount)", fontSize = 12.sp, maxLines = 1) }
+                )
+                Tab(
+                    selected = filterTab == 2,
+                    onClick = { filterTab = 2 },
+                    text = { Text("已完成 ($doneCount)", fontSize = 12.sp, maxLines = 1) }
+                )
             }
 
             if (isSelectionMode) {
@@ -636,6 +617,15 @@ fun DownloaderScreen(
                         Text("反选", fontSize = 12.sp, maxLines = 1)
                     }
                     Spacer(modifier = Modifier.weight(1f))
+                    TextButton(
+                        onClick = {
+                            isSelectionMode = false
+                            selectedTaskIds = emptySet()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("完成", fontSize = 12.sp, maxLines = 1)
+                    }
                     Button(
                         onClick = {
                             pendingDeleteIds = selectedTaskIds
@@ -846,13 +836,16 @@ private fun DownloaderTaskCard(
     val progress = if (task.totalBytes > 0L) {
         (task.downloadedBytes.toFloat() / task.totalBytes.toFloat()).coerceIn(0f, 1f)
     } else 0f
-    val speedStr = if (task.speedBytesPerSec > 0L) {
+    val speedStr = if (task.status == MultiDownloadStatus.DOWNLOADING && task.speedBytesPerSec > 0L) {
         "${Formatter.formatShortFileSize(context, task.speedBytesPerSec)}/s"
     } else ""
     val sizeStr = buildString {
         if (isP2p) {
             if (task.totalBytes > 0L) append(Formatter.formatShortFileSize(context, task.totalBytes))
             else append("P2P 链接")
+        } else if (task.status == MultiDownloadStatus.COMPLETED) {
+            val realSize = if (task.totalBytes > 0L) task.totalBytes else task.downloadedBytes
+            append(Formatter.formatShortFileSize(context, realSize))
         } else {
             append(Formatter.formatShortFileSize(context, task.downloadedBytes))
             if (task.totalBytes > 0L) {

@@ -134,25 +134,32 @@ private enum class BrowserVideoAspectMode(val label: String) {
 
 private fun extractBrowserTitleAndEp(raw: String): Triple<String, String, Int> {
     var s = raw.trim()
-    for (sep in listOf(" - ", "_", "|", "｜", "—")) {
-        val idx = s.indexOf(sep)
-        if (idx >= 2) {
-            s = s.substring(0, idx).trim()
-            break
-        }
-    }
+        .replace(Regex("^(?:正在播放|正在观看|在线播放|立即播放)[：:\\s]*"), "")
+        .trim()
     var epNum = 1
     var epHint = ""
-    val regex = Regex("(?:第\\s*(\\d+)\\s*[集话]|EP\\s*(\\d+)|E(\\d+))", RegexOption.IGNORE_CASE)
-    val match = regex.find(s)
+    val epRegex = Regex("(?:第\\s*(\\d+)\\s*[集话期回章]|S\\d{1,2}\\s*E(\\d{1,3})|(?:EP|E)\\s*(\\d{1,3})\\b|(\\d{1,3})\\s*[集话])", RegexOption.IGNORE_CASE)
+    val match = epRegex.find(s)
     if (match != null) {
-        epHint = match.value
+        epHint = match.value.trim()
         val numStr = match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
         if (numStr != null) epNum = numStr.toIntOrNull() ?: 1
-        s = s.removeRange(match.range)
+        s = s.removeRange(match.range).trim()
+    }
+    val parts = s.split(Regex("\\s*(?: - |\\||｜|—|_|/|-)\\s*"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    val sitePattern = Regex("影视|影院|电影|视频|动漫|电视|首页|官网|在线|播放|网$|站$|TV$", RegexOption.IGNORE_CASE)
+    s = when {
+        parts.size >= 2 && sitePattern.containsMatchIn(parts[0]) && !sitePattern.containsMatchIn(parts[1]) -> parts[1]
+        parts.isNotEmpty() -> parts[0]
+        else -> s
     }
     val cleaned = s
-        .replace(Regex("在线观看|高清完整版|免费观看|全集|BD|HD|1080P|720P", RegexOption.IGNORE_CASE), "")
+        .replace("《", "")
+        .replace("》", "")
+        .replace(Regex("[\\[【(（][^\\]】)）]*(?:HD|4K|1080P|720P|BD|高清|超清|蓝光|国语|粤语|中字|双语|完整版|未删减|线路\\d*|\\d{4})[^\\]】)）]*[\\]】)）]", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("在线观看|在线播放|免费观看|免费播放|高清完整版|完整版|高清版|超清|高清|蓝光|全集|未删减|国语|中字|BD|HD|4K|1080P|720P", RegexOption.IGNORE_CASE), "")
         .trim()
     return Triple(cleaned, epHint, epNum)
 }
@@ -826,6 +833,17 @@ fun BuiltInVideoPlayerOverlay(
                     modifier = Modifier.fillMaxSize()
                 )
 
+                if (danmakuEnabled && danmakuComments.isNotEmpty()) {
+                    TvBoxDanmakuOverlay(
+                        comments = danmakuComments,
+                        currentPositionMs = currentPositionMs,
+                        settings = danmakuMgr.getSettings(),
+                        isPlaying = isPlaying,
+                        playbackSpeed = if (longPressSeekMode > 0) 3.0f else playbackSpeed,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
                 if (seekOverlaySide != 0) {
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -1044,10 +1062,9 @@ fun BuiltInVideoPlayerOverlay(
                                     modifier = Modifier
                                         .size(if (isFullscreen) 40.dp else 24.dp)
                                         .clip(CircleShape)
-                                        .background(if (danmakuEnabled) Color(0xFF00BCD4) else Color.Black.copy(alpha = 0.45f))
-                                        .then(
-                                            if (danmakuEnabled) Modifier.border(1.2.dp, Color.White.copy(alpha = 0.85f), CircleShape)
-                                            else Modifier
+                                        .background(
+                                            if (danmakuEnabled) MaterialTheme.colorScheme.primary
+                                            else Color.Black.copy(alpha = 0.45f)
                                         )
                                         .combinedClickable(
                                             onClick = { danmakuEnabled = !danmakuEnabled },
@@ -1056,7 +1073,7 @@ fun BuiltInVideoPlayerOverlay(
                                 ) {
                                     Text(
                                         text = "弹",
-                                        color = Color.White,
+                                        color = if (danmakuEnabled) MaterialTheme.colorScheme.onPrimary else Color.White,
                                         fontSize = if (isFullscreen) 14.sp else 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1
