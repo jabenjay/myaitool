@@ -1733,7 +1733,7 @@ fun BrowserScreen(
                 if (isAddressFocused && hasTypedInAddress && urlInput.isNotBlank()) {
                     val q = urlInput.trim().lowercase()
                     bookmarks.filter {
-                        it.title.lowercase().contains(q) || it.url.lowercase().contains(q)
+                        it.name.lowercase().contains(q) || it.url.lowercase().contains(q)
                     }.take(4)
                 } else {
                     emptyList()
@@ -1788,7 +1788,7 @@ fun BrowserScreen(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = bItem.title,
+                                        text = bItem.name,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
