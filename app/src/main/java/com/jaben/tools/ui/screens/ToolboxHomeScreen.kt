@@ -542,13 +542,14 @@ fun ToolboxHomeScreen(
                                                             draggedCenter.y <= info.offset.y + info.size.height
                                                     }
 
+                                                    val now = SystemClock.elapsedRealtime()
                                                     if (targetInfo != null) {
                                                         val tKey = targetInfo.key as? String
                                                         val cx = targetInfo.offset.x + targetInfo.size.width / 2f
                                                         val cy = targetInfo.offset.y + targetInfo.size.height / 2f
                                                         val inCenterMergeZone =
-                                                            kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.24f &&
-                                                            kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.24f
+                                                            kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.32f &&
+                                                            kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.32f
 
                                                         if (inCenterMergeZone) {
                                                             if (mergeTargetId != tKey) {
@@ -558,12 +559,11 @@ fun ToolboxHomeScreen(
                                                             edgeHoverTargetId = null
                                                         } else {
                                                             mergeTargetId = null
-                                                            val now = SystemClock.elapsedRealtime()
                                                             if (edgeHoverTargetId != tKey) {
                                                                 edgeHoverTargetId = tKey
                                                                 edgeHoverStartMs = now
                                                             } else if (targetInfo.index != draggedInfo.index &&
-                                                                now - edgeHoverStartMs >= 45L &&
+                                                                now - edgeHoverStartMs >= 115L &&
                                                                 now - lastSwapTimeMs > 140L
                                                             ) {
                                                                 lastSwapTimeMs = now
@@ -577,8 +577,35 @@ fun ToolboxHomeScreen(
                                                             }
                                                         }
                                                     } else {
+                                                        // 在图标之间的缝隙处：立刻与最近的目标图标换位排序
                                                         mergeTargetId = null
                                                         edgeHoverTargetId = null
+                                                        if (now - lastSwapTimeMs > 140L) {
+                                                            val nearest = visibleItems
+                                                                .filter { it.key != item.id }
+                                                                .minByOrNull { info ->
+                                                                    val cx = info.offset.x + info.size.width / 2f
+                                                                    val cy = info.offset.y + info.size.height / 2f
+                                                                    kotlin.math.hypot((draggedCenter.x - cx).toDouble(), (draggedCenter.y - cy).toDouble())
+                                                                }
+                                                            if (nearest != null && nearest.index != draggedInfo.index) {
+                                                                val ncx = nearest.offset.x + nearest.size.width / 2f
+                                                                val ncy = nearest.offset.y + nearest.size.height / 2f
+                                                                val dcx = draggedInfo.offset.x + draggedInfo.size.width / 2f
+                                                                val dcy = draggedInfo.offset.y + draggedInfo.size.height / 2f
+                                                                val distToNearest = kotlin.math.hypot((draggedCenter.x - ncx).toDouble(), (draggedCenter.y - ncy).toDouble())
+                                                                val distToSelf = kotlin.math.hypot((draggedCenter.x - dcx).toDouble(), (draggedCenter.y - dcy).toDouble())
+                                                                if (distToNearest < distToSelf) {
+                                                                    lastSwapTimeMs = now
+                                                                    latestOnMove(draggedInfo.index, nearest.index)
+                                                                    dragOffset += Offset(
+                                                                        x = (draggedInfo.offset.x - nearest.offset.x).toFloat(),
+                                                                        y = (draggedInfo.offset.y - nearest.offset.y).toFloat()
+                                                                    )
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             )
