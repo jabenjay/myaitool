@@ -995,20 +995,20 @@ object LegadoBookSourceManager {
 
     fun getSearchThreads(context: Context): Int {
         val prefs = context.getSharedPreferences("jools_legado_prefs", Context.MODE_PRIVATE)
-        return prefs.getInt("legado_search_threads", 16).coerceIn(1, 32)
+        return prefs.getInt("legado_search_threads", 16).coerceIn(1, 256)
     }
 
     fun setSearchThreads(context: Context, threads: Int) {
         val prefs = context.getSharedPreferences("jools_legado_prefs", Context.MODE_PRIVATE)
-        prefs.edit().putInt("legado_search_threads", threads.coerceIn(1, 32)).apply()
+        prefs.edit().putInt("legado_search_threads", threads.coerceIn(1, 256)).apply()
     }
 
     suspend fun searchAllEnabled(
         sources: List<LegadoBookSource>,
         keyword: String,
-        maxSources: Int = 80,
+        maxSources: Int = 256,
         threads: Int = 16
-    ): List<LegadoSearchBook> = withContext(Dispatchers.IO) {
+    ): List<LegadoSearchBook> = withContext(Dispatchers.IO.limitedParallelism(threads.coerceIn(1, 256))) {
         val q = keyword.trim()
         if (q.isBlank()) return@withContext emptyList()
         val usable = sources.filter {
@@ -1022,7 +1022,7 @@ object LegadoBookSourceManager {
         }
         val candidates = (if (usable.isNotEmpty()) usable else sources.filter { it.enabled && it.searchUrl.isNotBlank() })
             .take(maxSources)
-        val sem = Semaphore(threads.coerceIn(1, 32))
+        val sem = Semaphore(threads.coerceIn(1, 256))
         val raw = coroutineScope {
             candidates.map { src ->
                 async {
@@ -1086,7 +1086,7 @@ object LegadoBookSourceManager {
     suspend fun fetchExploreBooks(
         source: LegadoBookSource,
         categoryUrl: String
-    ): List<LegadoSearchBook> = withContext(Dispatchers.IO) {
+    ): List<LegadoSearchBook> = withContext(Dispatchers.IO.limitedParallelism(threads.coerceIn(1, 256))) {
         runCatching {
             val (rawUrlPart, optJson) = splitUrlAndOptions(categoryUrl)
             val charsetName = optJson?.optString("charset", "utf-8")?.ifBlank { "utf-8" } ?: "utf-8"

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
@@ -927,16 +928,18 @@ private fun DownloaderTaskCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
-                        ) {
-                            Text(
-                                text = if (isP2p) task.linkType else "${task.threads}线程",
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
+                        if (isP2p) {
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    text = task.linkType,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
                         }
                         Text(
                             text = if (speedStr.isNotEmpty()) "$sizeStr · $speedStr" else sizeStr,
@@ -952,9 +955,13 @@ private fun DownloaderTaskCard(
                         IconButton(onClick = onPause, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Rounded.Pause, contentDescription = "暂停", modifier = Modifier.size(18.dp))
                         }
-                    } else if (task.status == MultiDownloadStatus.PAUSED || task.status == MultiDownloadStatus.FAILED) {
+                    } else if (task.status == MultiDownloadStatus.PAUSED) {
                         IconButton(onClick = onResume, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = "继续", modifier = Modifier.size(18.dp))
+                        }
+                    } else if (task.status == MultiDownloadStatus.FAILED) {
+                        IconButton(onClick = onResume, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "重新下载", modifier = Modifier.size(18.dp))
                         }
                     }
                 }

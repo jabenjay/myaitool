@@ -1303,12 +1303,11 @@ struct TvBoxView: View {
         }
     }
 
-    private func applyConfig(_ cfg: TvBoxParsedConfig) {
+    private func applyConfig(_ cfg: TvBoxParsedConfig, preferFirstSite: Bool = true) {
         parsedConfig = cfg
         for s in cfg.sites { knownSitesByKey[s.key] = s }
-        let saved = repo.savedActiveSiteKey()
-        let preferred = cfg.sites.first(where: { $0.key == saved })
-            ?? cfg.sites.first(where: { $0.isHttpDirectSupported })
+        let saved = preferFirstSite ? "" : repo.savedActiveSiteKey()
+        let preferred = (!saved.isEmpty ? cfg.sites.first(where: { $0.key == saved }) : nil)
             ?? cfg.sites.first
         var httpCandidates: [TvBoxSite] = []
         if let p = preferred, p.isHttpDirectSupported {
@@ -1327,16 +1326,35 @@ struct TvBoxView: View {
             isLoadingVod = true
             vodMessage = nil
             var matched = false
-            for candidate in httpCandidates {
-                activeSite = candidate
-                if let (cats, items) = try? await repo.fetchHomeAndCategories(site: candidate), !items.isEmpty {
-                    repo.saveActiveSiteKey(candidate.key)
-                    categories = cats
-                    vodItems = items
+            // 按列表顺序每批并发探测 6 个站点，优先采用靠前且成功返回片源的站点
+            var start = 0
+            while start < httpCandidates.count && !matched {
+                let end = min(start + 6, httpCandidates.count)
+                let batch = Array(httpCandidates[start..<end])
+                let batchResults = await withTaskGroup(of: (Int, TvBoxSite, [VodCategory], [VodItem])?.self) { group in
+                    for (offset, candidate) in batch.enumerated() {
+                        group.addTask {
+                            guard let (cats, items) = try? await repo.fetchHomeAndCategories(site: candidate, timeout: 4.0),
+                                  !items.isEmpty else { return nil }
+                            return (offset, candidate, cats, items)
+                        }
+                    }
+                    var hits: [(Int, TvBoxSite, [VodCategory], [VodItem])] = []
+                    for await res in group {
+                        if let res { hits.append(res) }
+                    }
+                    return hits.sorted { $0.0 < $1.0 }
+                }
+                if let winner = batchResults.first {
+                    activeSite = winner.1
+                    repo.saveActiveSiteKey(winner.1.key)
+                    categories = winner.2
+                    vodItems = winner.3
                     vodMessage = nil
                     matched = true
                     break
                 }
+                start = end
             }
             if !matched {
                 if let fallback = preferred ?? cfg.sites.first, !fallback.isHttpDirectSupported {
@@ -1976,7 +1994,7 @@ private struct TvBoxSettingsSheet: View {
                                         get: { Double(repo.searchThreads) },
                                         set: { repo.setSearchThreads(Int($0.rounded())) }
                                     ),
-                                    in: 1...32,
+                                    in: 1...64,
                                     step: 1
                                 )
                                 Stepper(
@@ -1985,14 +2003,14 @@ private struct TvBoxSettingsSheet: View {
                                         get: { repo.searchThreads },
                                         set: { repo.setSearchThreads($0) }
                                     ),
-                                    in: 1...32
+                                    in: 1...64
                                 )
                                 .font(.system(size: 13))
                             }
                         } header: {
                             Text("搜索性能")
                         } footer: {
-                            Text("同时并发搜索多个影视站点，线程越高搜索越快（范围 1 ~ 32，默认 16）。")
+                            Text("同时并发搜索多个影视站点，线程越高搜索越快（范围 1 ~ 64，默认 16）。")
                         }
                     }
                 } else {

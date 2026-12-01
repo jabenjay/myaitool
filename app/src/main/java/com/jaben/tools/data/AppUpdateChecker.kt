@@ -228,11 +228,41 @@ object AppUpdateChecker {
                     val uri = Uri.parse(uriStr)
                     val silent = RootHelper.isSilentInstallEnabled(appCtx)
                     val autoDel = RootHelper.isAutoDeleteApkEnabled(appCtx)
-                    val apkFile = uri.path?.takeIf { uri.scheme == "file" }?.let { File(it) }
-                    if (silent && apkFile != null && apkFile.exists()) {
-                        val (ok, msg) = RootHelper.silentInstallApk(apkFile, deleteAfterInstall = autoDel)
-                        AppLogManager.log("Update", "Silent install: ok=$ok msg=$msg")
-                        if (ok) return@launch
+                    if (silent) {
+                        var isTempCopy = false
+                        val apkFile: File? = when (uri.scheme) {
+                            "file" -> uri.path?.let { File(it) }?.takeIf { it.exists() }
+                            "content" -> {
+                                isTempCopy = true
+                                val tmp = File(appCtx.cacheDir, "silent_update_${System.currentTimeMillis()}.apk")
+                                val copied = runCatching {
+                                    appCtx.contentResolver.openInputStream(uri)?.use { input ->
+                                        tmp.outputStream().use { output -> input.copyTo(output) }
+                                    }
+                                    tmp.exists() && tmp.length() > 0L
+                                }.getOrDefault(false)
+                                if (copied) tmp else {
+                                    runCatching { tmp.delete() }
+                                    null
+                                }
+                            }
+                            else -> null
+                        }
+                        if (apkFile != null && apkFile.exists()) {
+                            val (ok, msg) = RootHelper.silentInstallApk(
+                                apkFile,
+                                deleteAfterInstall = autoDel || isTempCopy
+                            )
+                            AppLogManager.log("Update", "Silent install: ok=$ok msg=$msg")
+                            if (ok) {
+                                if (autoDel && uri.scheme == "content") {
+                                    runCatching { appCtx.contentResolver.delete(uri, null, null) }
+                                }
+                                return@launch
+                            } else if (isTempCopy) {
+                                runCatching { apkFile.delete() }
+                            }
+                        }
                     }
                     val installIntent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")

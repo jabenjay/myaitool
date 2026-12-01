@@ -446,12 +446,14 @@ struct DownloaderView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .lineLimit(1)
                     HStack(spacing: 6) {
-                        Text(isP2p ? task.linkType : "\(task.threads)线程")
-                            .font(.system(size: 10, weight: .semibold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.secondary.opacity(0.16))
-                            .cornerRadius(4)
+                        if isP2p {
+                            Text(task.linkType)
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.secondary.opacity(0.16))
+                                .cornerRadius(4)
+                        }
                         Text(speedStr.isEmpty ? sizeLabel : "\(sizeLabel) · \(speedStr)")
                             .font(.system(size: 11.5))
                             .foregroundColor(.secondary)
@@ -465,9 +467,14 @@ struct DownloaderView: View {
                             Image(systemName: "pause.circle")
                         }
                         .buttonStyle(.borderless)
-                    } else if task.status == .paused || task.status == .failed {
+                    } else if task.status == .paused {
                         Button { engine.resumeTask(id: task.id) } label: {
                             Image(systemName: "play.circle")
+                        }
+                        .buttonStyle(.borderless)
+                    } else if task.status == .failed {
+                        Button { engine.resumeTask(id: task.id) } label: {
+                            Image(systemName: "arrow.clockwise.circle")
                         }
                         .buttonStyle(.borderless)
                     }

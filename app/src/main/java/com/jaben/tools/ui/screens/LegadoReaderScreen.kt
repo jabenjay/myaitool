@@ -1259,19 +1259,18 @@ fun LegadoReaderScreen(
                                 )
                             }
                             Text(
-                                text = "同时并发搜索多个书源站点，线程越高搜索越快（范围 1 ~ 32，默认 16）。",
+                                text = "同时并发搜索多个书源站点，线程越高搜索越快（范围 1 ~ 256，默认 16）。",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Slider(
                                 value = searchThreads.toFloat(),
                                 onValueChange = { v ->
-                                    val t = v.roundToInt().coerceIn(1, 32)
+                                    val t = v.roundToInt().coerceIn(1, 256)
                                     searchThreads = t
                                     LegadoBookSourceManager.setSearchThreads(context, t)
                                 },
-                                valueRange = 1f..32f,
-                                steps = 30
+                                valueRange = 1f..256f
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1280,7 +1279,7 @@ fun LegadoReaderScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        val t = (searchThreads - 1).coerceIn(1, 32)
+                                        val t = (searchThreads - 1).coerceIn(1, 256)
                                         searchThreads = t
                                         LegadoBookSourceManager.setSearchThreads(context, t)
                                     },
@@ -1294,11 +1293,11 @@ fun LegadoReaderScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        val t = (searchThreads + 1).coerceIn(1, 32)
+                                        val t = (searchThreads + 1).coerceIn(1, 256)
                                         searchThreads = t
                                         LegadoBookSourceManager.setSearchThreads(context, t)
                                     },
-                                    enabled = searchThreads < 32
+                                    enabled = searchThreads < 256
                                 ) { Text("+1") }
                             }
                         }

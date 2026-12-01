@@ -374,11 +374,10 @@ fun TvBoxScreen(
         }
     }
 
-    fun applyLoadedConfig(cfg: TvBoxParsedConfig) {
+    fun applyLoadedConfig(cfg: TvBoxParsedConfig, preferFirstSite: Boolean = true) {
         parsedConfig = cfg
-        val savedKey = repo.getSavedActiveSiteKey()
-        val preferred = cfg.sites.firstOrNull { it.key == savedKey }
-            ?: cfg.sites.firstOrNull { it.isHttpDirectSupported }
+        val savedKey = if (preferFirstSite) "" else repo.getSavedActiveSiteKey()
+        val preferred = (if (savedKey.isNotEmpty()) cfg.sites.firstOrNull { it.key == savedKey } else null)
             ?: cfg.sites.firstOrNull()
         val httpCandidates = buildList {
             if (preferred != null && preferred.isHttpDirectSupported) add(preferred)
@@ -395,19 +394,26 @@ fun TvBoxScreen(
             isLoadingVod = true
             vodMessage = null
             var matched = false
-            for (candidate in httpCandidates) {
-                activeSite = candidate
-                val res = runCatching { repo.fetchHomeAndCategories(candidate) }
-                if (res.isSuccess) {
-                    val (cats, items) = res.getOrThrow()
-                    if (items.isNotEmpty()) {
-                        repo.saveActiveSiteKey(candidate.key)
-                        categories = cats
-                        vodItems = items
-                        vodMessage = null
-                        matched = true
-                        break
-                    }
+            // 按列表顺序每批并发探测 6 个站点，优先采用靠前且成功返回片源的站点
+            for (batch in httpCandidates.chunked(6)) {
+                val results = coroutineScope {
+                    batch.map { candidate ->
+                        async {
+                            candidate to runCatching { repo.fetchHomeAndCategories(candidate, fastTimeout = true) }.getOrNull()
+                        }
+                    }.awaitAll()
+                }
+                val hit = results.firstOrNull { (_, pair) -> pair != null && pair.second.isNotEmpty() }
+                if (hit != null) {
+                    val (winner, pair) = hit
+                    val (cats, items) = pair!!
+                    activeSite = winner
+                    repo.saveActiveSiteKey(winner.key)
+                    categories = cats
+                    vodItems = items
+                    vodMessage = null
+                    matched = true
+                    break
                 }
             }
             if (!matched) {
@@ -2586,15 +2592,14 @@ private fun TvBoxSettingsDialog(
                                     )
                                 }
                                 Text(
-                                    text = "同时并发搜索多个影视站点，线程越高搜索越快（范围 1 ~ 32，默认 16）。",
+                                    text = "同时并发搜索多个影视站点，线程越高搜索越快（范围 1 ~ 64，默认 16）。",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Slider(
                                     value = searchThreads.toFloat(),
-                                    onValueChange = { onSearchThreadsChange(it.roundToInt().coerceIn(1, 32)) },
-                                    valueRange = 1f..32f,
-                                    steps = 30
+                                    onValueChange = { onSearchThreadsChange(it.roundToInt().coerceIn(1, 64)) },
+                                    valueRange = 1f..64f
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -2602,15 +2607,15 @@ private fun TvBoxSettingsDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     OutlinedButton(
-                                        onClick = { onSearchThreadsChange((searchThreads - 1).coerceIn(1, 32)) },
+                                        onClick = { onSearchThreadsChange((searchThreads - 1).coerceIn(1, 64)) },
                                         enabled = searchThreads > 1
                                     ) { Text("-1") }
                                     TextButton(onClick = { onSearchThreadsChange(16) }) {
                                         Text("恢复默认 (16)")
                                     }
                                     OutlinedButton(
-                                        onClick = { onSearchThreadsChange((searchThreads + 1).coerceIn(1, 32)) },
-                                        enabled = searchThreads < 32
+                                        onClick = { onSearchThreadsChange((searchThreads + 1).coerceIn(1, 64)) },
+                                        enabled = searchThreads < 64
                                     ) { Text("+1") }
                                 }
                             }

@@ -286,7 +286,7 @@ final class TvBoxRepository: ObservableObject {
     }
 
     func setSearchThreads(_ value: Int) {
-        let clamped = max(1, min(32, value))
+        let clamped = max(1, min(64, value))
         searchThreads = clamped
         defaults.set(clamped, forKey: "tvbox_search_threads")
     }
@@ -299,9 +299,9 @@ final class TvBoxRepository: ObservableObject {
     ) async -> [VodItem] {
         let targets = Array(sites.filter { $0.isHttpDirectSupported && $0.searchable }.prefix(80))
         guard !targets.isEmpty else { return [] }
-        let limit = max(1, min(32, threads ?? searchThreads))
+        let limit = max(1, min(64, threads ?? searchThreads))
         let normKw = normalizeSearchText(keyword)
-        let deadline = Date().addingTimeInterval(11.0)
+        let deadline = Date().addingTimeInterval(14.0)
 
         return await withTaskGroup(of: [VodItem].self) { group in
             var idx = 0
@@ -377,13 +377,17 @@ final class TvBoxRepository: ObservableObject {
             let titleChars = Set(normTitle)
             let matchCount = kwChars.filter { titleChars.contains($0) }.count
             let ratio = Double(matchCount) / Double(max(1, kwChars.count))
-            if normKw.count >= 2 && ratio >= 0.60 {
-                return Int(ratio * 350.0)
+            if normKw.count >= 2 && ratio >= 0.50 {
+                return Int(ratio * 320.0)
             }
         }
         let normExtra = normalizeSearchText("\(item.vodActor) \(item.vodRemarks)")
         if normExtra.contains(normKw) {
             return 320
+        }
+        let normContent = normalizeSearchText(item.vodContent)
+        if normContent.contains(normKw) {
+            return 200
         }
         return 0
     }
@@ -668,7 +672,7 @@ final class TvBoxRepository: ObservableObject {
 
     // MARK: - Site VOD Fetching
 
-    func fetchHomeAndCategories(site: TvBoxSite) async throws -> ([VodCategory], [VodItem]) {
+    func fetchHomeAndCategories(site: TvBoxSite, timeout: TimeInterval = 8) async throws -> ([VodCategory], [VodItem]) {
         guard site.isHttpDirectSupported else {
             throw NSError(domain: "TvBox", code: -3, userInfo: [NSLocalizedDescriptionKey: "站点「\(site.name)」为插件扩展源"])
         }
@@ -712,17 +716,17 @@ final class TvBoxRepository: ObservableObject {
         let wd = keyword.trimmingCharacters(in: .whitespacesAndNewlines).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
         if site.isAppYsV2 {
             let base = site.effectiveApi.hasSuffix("/") ? site.effectiveApi : site.effectiveApi + "/"
-            let raw = (try? await httpGetText(urlStr: base + "search?text=\(wd)&pg=\(page)", timeout: 4.5)) ?? ""
+            let raw = (try? await httpGetText(urlStr: base + "search?text=\(wd)&pg=\(page)", timeout: 3.5)) ?? ""
             return parseVodList(raw: raw, site: site)
         }
-        // 请求失败/超时直接放弃，避免对死站串行等待多次超时
-        guard let raw = try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&wd=\(wd)&pg=\(page)"), timeout: 4.5) else {
+        // 先请求轻量的 ac=list（体积小、速度快且兼容性最高），存活但无结果时再回退 ac=videolist
+        guard let raw = try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list&wd=\(wd)&pg=\(page)"), timeout: 3.5) else {
             return []
         }
         let items = parseVodList(raw: raw, site: site)
         if !items.isEmpty { return items }
-        let fb = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list&wd=\(wd)&pg=\(page)"), timeout: 4.5)) ?? ""
-        return parseVodList(raw: fb, site: site)
+        let vl = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=videolist&wd=\(wd)&pg=\(page)"), timeout: 3.5)) ?? ""
+        return parseVodList(raw: vl, site: site)
     }
 
     func fetchVodDetail(site: TvBoxSite, vodId: String) async throws -> VodDetail {

@@ -490,21 +490,25 @@ class TvBoxRepository(context: Context) {
 
     // ==================== 站点点播数据拉取 ====================
 
-    suspend fun fetchHomeAndCategories(site: TvBoxSite): Pair<List<VodCategory>, List<VodItem>> {
+    suspend fun fetchHomeAndCategories(
+        site: TvBoxSite,
+        fastTimeout: Boolean = false
+    ): Pair<List<VodCategory>, List<VodItem>> {
         if (!site.isHttpDirectSupported) {
             throw IllegalStateException("站点「${site.name}」为插件扩展源 (type=${site.type})，请切换到 HTTP/CMS 站点或添加 JSON 源")
         }
+        val cMs = if (fastTimeout) 3_000 else 8_000
+        val rMs = if (fastTimeout) 4_000 else 12_000
         val base = site.effectiveApi.trim()
         val listUrl = appendQuery(base, "ac=list")
         val detailUrl = appendQuery(base, "ac=detail&pg=1")
 
-        val listRaw = runCatching { httpGetText(listUrl) }.getOrNull().orEmpty()
+        val listRaw = runCatching { httpGetText(listUrl, cMs, rMs) }.getOrNull().orEmpty()
         val categories = parseCategories(listRaw)
+        val listItems = parseVodList(listRaw, site)
 
-        val detailRaw = runCatching { httpGetText(detailUrl) }.getOrNull().orEmpty()
-        val items = parseVodList(detailRaw, site).ifEmpty {
-            parseVodList(listRaw, site)
-        }
+        val detailRaw = runCatching { httpGetText(detailUrl, cMs, rMs) }.getOrNull().orEmpty()
+        val items = parseVodList(detailRaw, site).ifEmpty { listItems }
         return categories to items
     }
 
@@ -521,10 +525,10 @@ class TvBoxRepository(context: Context) {
 
 
     fun getSearchThreads(): Int =
-        prefs.getInt("tvbox_search_threads", 16).coerceIn(1, 32)
+        prefs.getInt("tvbox_search_threads", 16).coerceIn(1, 64)
 
     fun setSearchThreads(threads: Int) {
-        prefs.edit().putInt("tvbox_search_threads", threads.coerceIn(1, 32)).apply()
+        prefs.edit().putInt("tvbox_search_threads", threads.coerceIn(1, 64)).apply()
     }
 
     private fun normalizeSearchText(text: String): String {
@@ -543,13 +547,14 @@ class TvBoxRepository(context: Context) {
             val kwChars = normKw.toSet()
             val matchCount = kwChars.count { it in normTitle }
             val ratio = matchCount.toFloat() / kwChars.size.toFloat()
-            if (normKw.length >= 2 && ratio >= 0.60f) {
-                return (ratio * 350f).toInt()
+            if (normKw.length >= 2 && ratio >= 0.50f) {
+                return (ratio * 320f).toInt()
             }
         }
-        // 支持按演员、导演或备注别名检索，避免搜索人名时被误杀
         val normExtra = normalizeSearchText("${item.vodActor} ${item.vodDirector} ${item.vodRemarks}")
         if (normExtra.contains(normKw)) return 320
+        val normContent = normalizeSearchText(item.vodContent)
+        if (normContent.contains(normKw)) return 200
         return 0
     }
 
@@ -567,16 +572,16 @@ class TvBoxRepository(context: Context) {
         keyword: String,
         threads: Int = getSearchThreads(),
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
-    ): List<VodItem> = withContext(Dispatchers.IO) {
+    ): List<VodItem> = withContext(Dispatchers.IO.limitedParallelism(threads.coerceIn(1, 64))) {
         val targets = sites.filter { it.isHttpDirectSupported && it.searchable }.take(80)
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
-        val sem = Semaphore(threads.coerceIn(1, 32))
+        val sem = Semaphore(threads.coerceIn(1, 64))
         val mutex = Mutex()
         val collected = mutableListOf<VodItem>()
         var lastEmitAt = 0L
 
-        withTimeoutOrNull(11_000L) {
+        withTimeoutOrNull(14_000L) {
             coroutineScope {
                 targets.map { site ->
                     async {
@@ -612,21 +617,20 @@ class TvBoxRepository(context: Context) {
         val wd = URLEncoder.encode(keyword.trim(), "UTF-8")
         if (site.isAppYsV2) {
             val base = if (site.effectiveApi.endsWith("/")) site.effectiveApi else "${site.effectiveApi}/"
-            val raw = runCatching { httpGetText("${base}search?text=$wd&pg=$page", 3_500, 4_500) }.getOrNull().orEmpty()
+            val raw = runCatching { httpGetText("${base}search?text=$wd&pg=$page", 2_500, 3_500) }.getOrNull().orEmpty()
             return parseVodList(raw, site)
         }
+        // 先请求轻量的 ac=list（体积小、速度快且兼容性最高），存活但无结果时再回退 ac=videolist
         val firstRes = runCatching {
-            httpGetText(appendQuery(site.effectiveApi, "ac=detail&wd=$wd&pg=$page"), 3_500, 4_500)
+            httpGetText(appendQuery(site.effectiveApi, "ac=list&wd=$wd&pg=$page"), 2_500, 3_500)
         }
-        // 站点超时或连接失败时直接放弃，不再串行等待多余回退请求
         val raw = firstRes.getOrNull() ?: return emptyList()
         val items = parseVodList(raw, site)
         if (items.isNotEmpty()) return items
-        // 仅当接口存活但 ac=detail 返回空时，快速回退到轻量 ac=list
-        val fallbackRaw = runCatching {
-            httpGetText(appendQuery(site.effectiveApi, "ac=list&wd=$wd&pg=$page"), 3_500, 4_500)
+        val vlRaw = runCatching {
+            httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 2_500, 3_500)
         }.getOrNull().orEmpty()
-        return parseVodList(fallbackRaw, site)
+        return parseVodList(vlRaw, site)
     }
 
     suspend fun fetchVodDetail(site: TvBoxSite, vodId: String): VodDetail {

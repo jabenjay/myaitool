@@ -767,12 +767,12 @@ struct LegadoReaderView: View {
                                     value: Binding(
                                         get: { Double(searchThreads) },
                                         set: { v in
-                                            let t = max(1, min(32, Int(v.rounded())))
+                                            let t = max(1, min(256, Int(v.rounded())))
                                             searchThreads = t
                                             LegadoBookSourceManager.shared.setSearchThreads(t)
                                         }
                                     ),
-                                    in: 1...32,
+                                    in: 1...256,
                                     step: 1
                                 )
                                 Stepper(
@@ -780,19 +780,19 @@ struct LegadoReaderView: View {
                                     value: Binding(
                                         get: { searchThreads },
                                         set: { v in
-                                            let t = max(1, min(32, v))
+                                            let t = max(1, min(256, v))
                                             searchThreads = t
                                             LegadoBookSourceManager.shared.setSearchThreads(t)
                                         }
                                     ),
-                                    in: 1...32
+                                    in: 1...256
                                 )
                                 .font(.system(size: 13))
                             }
                         } header: {
                             Text("搜索性能")
                         } footer: {
-                            Text("同时并发搜索多个书源站点，线程越高搜索越快（范围 1 ~ 32，默认 16）。")
+                            Text("同时并发搜索多个书源站点，线程越高搜索越快（范围 1 ~ 256，默认 16）。")
                         }
                     }
                 } else {
