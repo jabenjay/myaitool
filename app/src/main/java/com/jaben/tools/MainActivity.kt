@@ -523,6 +523,7 @@ fun PocketToolboxApp(
                     val decodedUrl = if (argUrl.isNotEmpty()) Uri.decode(argUrl) else ""
                     BrowserScreen(
                         onOpenNovelBookshelf = { navController.navigate("tool/novel_reader_shelf") },
+                        onOpenDownloader = { safeNavigate("tool/downloader") },
                         initialUrl = decodedUrl,
                         homeUrl = browserHomeUrl,
                         bookmarks = bookmarks,

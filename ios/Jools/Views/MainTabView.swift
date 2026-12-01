@@ -59,7 +59,7 @@ struct MainTabView: View {
                         case .fileCompressor: FileCompressorView(prefs: prefs)
                         case .qrGenerator: QrToolView(prefs: prefs)
                         case .qrScanner: QrScannerView { url in path.append(.browserWithUrl(url)) }
-                        case .browser: BrowserView(prefs: prefs, initialUrl: "", onOpenNovelBookshelf: { path.append(.novelBookshelf) })
+                        case .browser: BrowserView(prefs: prefs, initialUrl: "", onOpenNovelBookshelf: { path.append(.novelBookshelf) }, onOpenDownloader: { path.append(.tool(.downloader)) })
                         case .tvbox: TvBoxView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) }, onOpenDownloader: { path.append(.tool(.downloader)) })
                         case .novelReader: LegadoReaderView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) })
                         case .downloader: DownloaderView(prefs: prefs) { url in path.append(.browserWithUrl(url)) }
@@ -67,7 +67,7 @@ struct MainTabView: View {
                         case .ssh: SshView(prefs: prefs)
                         }
                     case .browserWithUrl(let u):
-                        BrowserView(prefs: prefs, initialUrl: u, onOpenNovelBookshelf: { path.append(.novelBookshelf) })
+                        BrowserView(prefs: prefs, initialUrl: u, onOpenNovelBookshelf: { path.append(.novelBookshelf) }, onOpenDownloader: { path.append(.tool(.downloader)) })
                     case .novelBookshelf:
                         LegadoReaderView(prefs: prefs, initialTab: 1, onOpenBrowser: { url in path.append(.browserWithUrl(url)) })
                     case .proxy:

@@ -606,6 +606,7 @@ struct BrowserView: View {
     @ObservedObject private var downloadManager = BrowserDownloadManager.shared
     let initialUrl: String
     var onOpenNovelBookshelf: (() -> Void)? = nil
+    var onOpenDownloader: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var tabs: [BrowserTabModel] = []
@@ -1093,7 +1094,11 @@ struct BrowserView: View {
                     }
 
                     Button {
-                        showDownloadsSheet = true
+                        if let onOpenDownloader {
+                            onOpenDownloader()
+                        } else {
+                            showDownloadsSheet = true
+                        }
                     } label: {
                         let activeCount = downloadManager.items.filter { $0.status == .downloading }.count
                         Image(systemName: activeCount > 0 ? "arrow.down.circle.fill" : "arrow.down.circle")
@@ -1806,7 +1811,11 @@ struct BrowserView: View {
                             badge: downloadManager.items.isEmpty ? nil : "\(downloadManager.items.count)"
                         ) {
                             showMenuSheet = false
-                            showDownloadsSheet = true
+                            if let onOpenDownloader {
+                                onOpenDownloader()
+                            } else {
+                                showDownloadsSheet = true
+                            }
                         }
 
                         VStack(spacing: 6) {

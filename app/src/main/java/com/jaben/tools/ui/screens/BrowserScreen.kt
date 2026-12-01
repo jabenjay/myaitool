@@ -259,6 +259,7 @@ private fun formatVideoDuration(sec: Double): String {
 fun BrowserScreen(
     initialUrl: String = DEFAULT_HOME_URL,
     onOpenNovelBookshelf: () -> Unit = {},
+    onOpenDownloader: () -> Unit = {},
     homeUrl: String = DEFAULT_HOME_URL,
     bookmarks: List<BookmarkItem>,
     proxyState: ProxyState,
@@ -2492,7 +2493,7 @@ fun BrowserScreen(
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
                                 showMenuSheet = false
-                                showDownloadsDialog = true
+                                onOpenDownloader()
                             }
                             .padding(vertical = 10.dp)
                     ) {
