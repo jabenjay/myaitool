@@ -367,8 +367,11 @@ struct ToolboxHomeView: View {
             }
         )
         .offset(isDragging ? dragTranslation : .zero)
-        .opacity(isBlinkingDim ? 0.22 : 1.0)
+        .opacity(isBlinkingDim ? 0.25 : 1.0)
         .scaleEffect(isDragging ? 1.06 : (isMergeTarget ? 1.08 : 1.0))
+        .animation(.easeInOut(duration: 0.085), value: isBlinkingDim)
+        .animation(.spring(response: 0.26, dampingFraction: 0.76), value: isMergeTarget)
+        .animation(.spring(response: 0.25, dampingFraction: 0.78), value: isDragging)
         .rotationEffect(.degrees(jiggleDeg))
         .zIndex(isDragging ? 10 : 0)
         .gesture(
@@ -386,8 +389,8 @@ struct ToolboxHomeView: View {
                         y: myFrame.midY + value.translation.height
                     )
                     if let (tId, tFrame) = tileFrames.first(where: { $0.key != item.id && $0.value.contains(center) }) {
-                        let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.36 &&
-                                            abs(center.y - tFrame.midY) <= tFrame.height * 0.36
+                        let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.24 &&
+                                            abs(center.y - tFrame.midY) <= tFrame.height * 0.24
                         if inMergeCenter {
                             if mergeTargetId != tId {
                                 mergeTargetId = tId
@@ -400,8 +403,8 @@ struct ToolboxHomeView: View {
                             if edgeHoverTargetId != tId {
                                 edgeHoverTargetId = tId
                                 edgeHoverStartTime = now
-                            } else if now.timeIntervalSince(edgeHoverStartTime) >= 0.15,
-                                      now.timeIntervalSince(lastSwapTime) > 0.22,
+                            } else if now.timeIntervalSince(edgeHoverStartTime) >= 0.045,
+                                      now.timeIntervalSince(lastSwapTime) > 0.14,
                                       let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == item.id }),
                                       let toIdx = prefs.homeItems.firstIndex(where: { $0.id == tId }) {
                                 lastSwapTime = now

@@ -6,6 +6,7 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -312,7 +313,7 @@ fun ToolboxHomeScreen(
         initialValue = -1.7f,
         targetValue = 1.7f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 135),
+            animation = tween(durationMillis = 155, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "jiggleAngle"
@@ -440,8 +441,13 @@ fun ToolboxHomeScreen(
                             isMergeTarget -> 1.08f
                             else -> 1f
                         },
-                        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
                         label = "toolFloatScale"
+                    )
+                    val blinkAlpha by animateFloatAsState(
+                        targetValue = if (isBlinkingDim) 0.25f else 1f,
+                        animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
+                        label = "toolBlinkAlpha"
                     )
 
                     val phaseSign = if (idx % 2 == 0) 1f else -1f
@@ -541,8 +547,8 @@ fun ToolboxHomeScreen(
                                                         val cx = targetInfo.offset.x + targetInfo.size.width / 2f
                                                         val cy = targetInfo.offset.y + targetInfo.size.height / 2f
                                                         val inCenterMergeZone =
-                                                            kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.36f &&
-                                                            kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.36f
+                                                            kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.24f &&
+                                                            kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.24f
 
                                                         if (inCenterMergeZone) {
                                                             if (mergeTargetId != tKey) {
@@ -557,8 +563,8 @@ fun ToolboxHomeScreen(
                                                                 edgeHoverTargetId = tKey
                                                                 edgeHoverStartMs = now
                                                             } else if (targetInfo.index != draggedInfo.index &&
-                                                                now - edgeHoverStartMs >= 150L &&
-                                                                now - lastSwapTimeMs > 220L
+                                                                now - edgeHoverStartMs >= 45L &&
+                                                                now - lastSwapTimeMs > 140L
                                                             ) {
                                                                 lastSwapTimeMs = now
                                                                 edgeHoverTargetId = null
@@ -608,7 +614,7 @@ fun ToolboxHomeScreen(
                                     if (isEditMode && !isDragging) {
                                         rotationZ = jiggleAngle * phaseSign
                                     }
-                                    alpha = if (isBlinkingDim) 0.22f else 1f
+                                    alpha = blinkAlpha
                                     scaleX = floatScale
                                     scaleY = floatScale
                                 }
