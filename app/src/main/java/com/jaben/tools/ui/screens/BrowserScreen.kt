@@ -322,6 +322,7 @@ fun BrowserScreen(
     var activeTabId by remember { mutableStateOf(tabs.first().id) }
     val currentActiveTabId by rememberUpdatedState(activeTabId)
     var urlInput by remember { mutableStateOf(startUrl) }
+    var showBookmarks by remember { mutableStateOf(false) }
     val addressTextState = rememberTextFieldState(initialText = startUrl)
     val addressScrollState = rememberScrollState()
     LaunchedEffect(urlInput) {
@@ -339,7 +340,6 @@ fun BrowserScreen(
                 }
             }
     }
-    var showBookmarks by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     var pageTitle by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(startUrl != BLANK_TAB_URL) }

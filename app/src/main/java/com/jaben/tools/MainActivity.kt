@@ -132,6 +132,7 @@ import com.jaben.tools.ui.screens.SettingsScreen
 import com.jaben.tools.ui.screens.SshScreen
 import com.jaben.tools.ui.screens.ThemeSettingsScreen
 import com.jaben.tools.ui.screens.ToolboxHomeScreen
+import com.jaben.tools.ui.screens.TvBoxScreen
 import com.jaben.tools.ui.theme.LocalAppThemeVisuals
 import com.jaben.tools.ui.theme.PocketToolboxTheme
 import com.jaben.tools.ui.theme.liquidGlassSurface

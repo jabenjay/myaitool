@@ -221,8 +221,7 @@ object AppUpdateChecker {
                     .mapNotNull { list -> list.firstOrNull { it.id == task.id } }
                     .first {
                         it.status == MultiDownloadStatus.COMPLETED ||
-                            it.status == MultiDownloadStatus.FAILED ||
-                            it.status == MultiDownloadStatus.CANCELED
+                            it.status == MultiDownloadStatus.FAILED
                     }
                 if (finished.status == MultiDownloadStatus.COMPLETED) {
                     val uriStr = finished.savedUri ?: return@launch
