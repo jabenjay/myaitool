@@ -17,6 +17,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -1543,11 +1544,31 @@ fun PushGitScreen(
                                 val endLocalStr = remember(run.updatedAt, run.createdAt) {
                                     formatIsoToLocal(run.updatedAt.ifBlank { run.createdAt }, withDate = false)
                                 }
+                                val verMatch = Regex("^(v?\\d+\\.\\d+\\.\\d+)\\s*·\\s*(.+)$").find(run.name.trim())
+                                val cleanRunName = verMatch?.groupValues?.getOrNull(2)?.trim()?.ifBlank { run.name } ?: run.name
+                                val verPref = context.getSharedPreferences("pushgit_prefs", android.content.Context.MODE_PRIVATE)
+                                val savedMapKey = "run_ver_${run.id}"
+                                var rawVer = verMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                                if (rawVer.isBlank()) {
+                                    rawVer = verPref.getString(savedMapKey, null).orEmpty()
+                                    if (rawVer.isBlank() && startMs != null) {
+                                        val lastVer = verPref.getString("last_dispatched_version", null).orEmpty()
+                                        val lastAt = verPref.getLong("last_dispatched_at", 0L)
+                                        if (lastVer.isNotBlank() && kotlin.math.abs(startMs - lastAt) <= 120_000L) {
+                                            rawVer = lastVer
+                                            verPref.edit().putString(savedMapKey, lastVer).apply()
+                                        }
+                                    }
+                                }
+                                val verPart = if (rawVer.isNotBlank()) {
+                                    val cleanV = if (rawVer.startsWith("v", ignoreCase = true)) rawVer else "v$rawVer"
+                                    " · $cleanV"
+                                } else ""
                                 val timeSubtitle = if (isActiveRun) {
                                     val elapsedSec = if (startMs != null) ((nowMs - startMs) / 1000L).coerceAtLeast(0L) else 0L
-                                    "${run.branch} · 开始: $startLocalStr · 已运行 ${elapsedSec}秒"
+                                    "${run.branch}$verPart · 开始: $startLocalStr · 已运行 ${elapsedSec}秒"
                                 } else {
-                                    "${run.branch} · 开始: $startLocalStr · 结束: $endLocalStr"
+                                    "${run.branch}$verPart · 开始: $startLocalStr · 结束: $endLocalStr"
                                 }
 
                                 val highlightAlpha = if (flashingRunId == run.id) flashAlpha.value else 0f
@@ -1568,37 +1589,26 @@ fun PushGitScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = run {
-                                                    val hasVerInName = Regex("v?\\d+\\.\\d+\\.\\d+").containsMatchIn(run.name)
-                                                    val verPref = context.getSharedPreferences("pushgit_prefs", android.content.Context.MODE_PRIVATE)
-                                                    val savedMapKey = "run_ver_${run.id}"
-                                                    var localVer = verPref.getString(savedMapKey, null).orEmpty()
-                                                    if (localVer.isBlank() && !hasVerInName && startMs != null) {
-                                                        val lastVer = verPref.getString("last_dispatched_version", null).orEmpty()
-                                                        val lastAt = verPref.getLong("last_dispatched_at", 0L)
-                                                        if (lastVer.isNotBlank() && kotlin.math.abs(startMs - lastAt) <= 120_000L) {
-                                                            localVer = lastVer
-                                                            verPref.edit().putString(savedMapKey, lastVer).apply()
-                                                        }
-                                                    }
-                                                    if (!hasVerInName && localVer.isNotBlank()) {
-                                                        val cleanV = if (localVer.startsWith("v", ignoreCase = true)) localVer else "v$localVer"
-                                                        "#${run.runNumber} · $cleanV · ${run.name}"
-                                                    } else {
-                                                        "#${run.runNumber} · ${run.name}"
-                                                    }
-                                                },
+                                                text = "#${run.runNumber} · $cleanRunName",
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                modifier = Modifier.basicMarquee(
+                                                    iterations = Int.MAX_VALUE,
+                                                    initialDelayMillis = 1500,
+                                                    repeatDelayMillis = 1500
+                                                )
                                             )
                                             Text(
                                                 text = timeSubtitle,
                                                 fontSize = 10.sp,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.basicMarquee(
+                                                    iterations = Int.MAX_VALUE,
+                                                    initialDelayMillis = 1500,
+                                                    repeatDelayMillis = 1500
+                                                )
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(6.dp))

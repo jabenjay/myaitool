@@ -1339,40 +1339,51 @@ struct BuildHistorySheet: View {
                             let startStr = formatLocalTime(startIso)
                             let endStr = formatLocalTime(run.updatedAt.isEmpty ? run.createdAt : run.updatedAt, includeDate: false)
                             let elapsedSec = max(0, Int(nowDate.timeIntervalSince(parseIsoDate(startIso) ?? nowDate)))
+                            let (cleanRunName, verPart): (String, String) = {
+                                var extractedVer = ""
+                                var cleaned = run.name
+                                if let range = run.name.range(of: #"^(v?\d+\.\d+\.\d+)\s*·\s*"#, options: .regularExpression) {
+                                    let prefixStr = String(run.name[range])
+                                    extractedVer = prefixStr.replacingOccurrences(of: #"\s*·\s*$"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let rest = String(run.name[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !rest.isEmpty { cleaned = rest }
+                                }
+                                if extractedVer.isEmpty {
+                                    let mapKey = "pushgit_run_ver_\(run.id)"
+                                    var localVer = UserDefaults.standard.string(forKey: mapKey) ?? ""
+                                    if localVer.isEmpty, let startDt = parseIsoDate(startIso) {
+                                        let lastVer = UserDefaults.standard.string(forKey: "pushgit_last_dispatched_version") ?? ""
+                                        let lastAt = UserDefaults.standard.double(forKey: "pushgit_last_dispatched_at")
+                                        if !lastVer.isEmpty, abs(startDt.timeIntervalSince1970 - lastAt) <= 120 {
+                                            localVer = lastVer
+                                            UserDefaults.standard.set(lastVer, forKey: mapKey)
+                                        }
+                                    }
+                                    extractedVer = localVer
+                                }
+                                if extractedVer.isEmpty { return (cleaned, "") }
+                                let cleanV = extractedVer.lowercased().hasPrefix("v") ? extractedVer : "v\(extractedVer)"
+                                return (cleaned, " · \(cleanV)")
+                            }()
                             let timeLine = isActiveRun
-                                ? "\(run.branch) · 开始: \(startStr) · 已运行 \(elapsedSec)秒"
-                                : "\(run.branch) · 开始: \(startStr) · 结束: \(endStr)"
+                                ? "\(run.branch)\(verPart) · 开始: \(startStr) · 已运行 \(elapsedSec)秒"
+                                : "\(run.branch)\(verPart) · 开始: \(startStr) · 结束: \(endStr)"
 
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        let displayTitle: String = {
-                                            let hasVer = run.name.range(of: #"v?\d+\.\d+\.\d+"#, options: .regularExpression) != nil
-                                            if hasVer { return "#\(run.runNumber) · \(run.name)" }
-                                            let mapKey = "pushgit_run_ver_\(run.id)"
-                                            var localVer = UserDefaults.standard.string(forKey: mapKey) ?? ""
-                                            if localVer.isEmpty, let startDt = parseIsoDate(startIso) {
-                                                let lastVer = UserDefaults.standard.string(forKey: "pushgit_last_dispatched_version") ?? ""
-                                                let lastAt = UserDefaults.standard.double(forKey: "pushgit_last_dispatched_at")
-                                                if !lastVer.isEmpty, abs(startDt.timeIntervalSince1970 - lastAt) <= 120 {
-                                                    localVer = lastVer
-                                                    UserDefaults.standard.set(lastVer, forKey: mapKey)
-                                                }
-                                            }
-                                            if !localVer.isEmpty {
-                                                let cleanV = localVer.lowercased().hasPrefix("v") ? localVer : "v\(localVer)"
-                                                return "#\(run.runNumber) · \(cleanV) · \(run.name)"
-                                            }
-                                            return "#\(run.runNumber) · \(run.name)"
-                                        }()
-                                        Text(displayTitle)
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .lineLimit(1)
-                                        Text(timeLine)
-                                            .font(.system(size: 10.5))
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.85)
+                                        PushGitMarqueeText(
+                                            text: "#\(run.runNumber) · \(cleanRunName)",
+                                            font: .system(size: 13.5, weight: .semibold),
+                                            color: .primary,
+                                            height: 17
+                                        )
+                                        PushGitMarqueeText(
+                                            text: timeLine,
+                                            font: .system(size: 10.5),
+                                            color: .secondary,
+                                            height: 14
+                                        )
                                     }
                                     Spacer(minLength: 6)
                                     Text(statusText)
@@ -1879,6 +1890,67 @@ private struct PushGitDocumentPicker: UIViewControllerRepresentable {
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
             onPick([])
+        }
+    }
+}
+
+private struct PushGitMarqueeText: View {
+    let text: String
+    let font: Font
+    let color: Color
+    let height: CGFloat
+
+    @State private var containerWidth: CGFloat = 0
+    @State private var textWidth: CGFloat = 0
+    @State private var offsetX: CGFloat = 0
+
+    var body: some View {
+        let shouldScroll = textWidth > containerWidth && containerWidth > 0
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Text(text)
+                    .font(font)
+                    .foregroundColor(color)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .background(
+                        GeometryReader { textGeo in
+                            Color.clear
+                                .onAppear {
+                                    textWidth = textGeo.size.width
+                                    restartAnimation()
+                                }
+                                .onChange(of: text) { _ in
+                                    textWidth = textGeo.size.width
+                                    restartAnimation()
+                                }
+                        }
+                    )
+                    .offset(x: shouldScroll ? offsetX : 0)
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+            .clipped()
+            .onAppear {
+                containerWidth = geo.size.width
+                restartAnimation()
+            }
+            .onChange(of: geo.size.width) { w in
+                containerWidth = w
+                restartAnimation()
+            }
+        }
+        .frame(height: height)
+    }
+
+    private func restartAnimation() {
+        offsetX = 0
+        let overflow = textWidth - containerWidth
+        guard overflow > 4 else { return }
+        let duration = max(3.0, Double(overflow) / 26.0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            withAnimation(.linear(duration: duration).repeatForever(autoreverses: true)) {
+                offsetX = -overflow - 8
+            }
         }
     }
 }
