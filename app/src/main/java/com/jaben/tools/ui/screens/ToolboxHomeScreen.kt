@@ -285,6 +285,8 @@ fun ToolboxHomeScreen(
     var lastSwapTimeMs by remember { mutableLongStateOf(0L) }
     var edgeHoverTargetId by remember { mutableStateOf<String?>(null) }
     var edgeHoverStartMs by remember { mutableLongStateOf(0L) }
+    var gapHoverTargetId by remember { mutableStateOf<String?>(null) }
+    var gapHoverStartMs by remember { mutableLongStateOf(0L) }
 
     var openedFolderId by remember { mutableStateOf<String?>(null) }
     var showStashedSheet by remember { mutableStateOf(false) }
@@ -575,6 +577,7 @@ fun ToolboxHomeScreen(
                                     mergeTargetId = null
                                     mergeReadyTargetId = null
                                     edgeHoverTargetId = null
+                                    gapHoverTargetId = null
                                     lastSwapTimeMs = 0L
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
 
@@ -618,12 +621,13 @@ fun ToolboxHomeScreen(
 
                                                 val now = SystemClock.elapsedRealtime()
                                                 if (targetInfo != null) {
+                                                    gapHoverTargetId = null
                                                     val tKey = targetInfo.key as? String
                                                     val cx = targetInfo.offset.x + targetInfo.size.width / 2f
                                                     val cy = targetInfo.offset.y + targetInfo.size.height / 2f
                                                     val inCenterMergeZone =
-                                                        kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.32f &&
-                                                        kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.32f
+                                                        kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.38f &&
+                                                        kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.38f
 
                                                     if (inCenterMergeZone) {
                                                         if (mergeTargetId != tKey) {
@@ -637,8 +641,8 @@ fun ToolboxHomeScreen(
                                                             edgeHoverTargetId = tKey
                                                             edgeHoverStartMs = now
                                                         } else if (targetInfo.index != draggedInfo.index &&
-                                                            now - edgeHoverStartMs >= 115L &&
-                                                            now - lastSwapTimeMs > 140L
+                                                            now - edgeHoverStartMs >= 220L &&
+                                                            now - lastSwapTimeMs > 200L
                                                         ) {
                                                             lastSwapTimeMs = now
                                                             edgeHoverTargetId = null
@@ -653,7 +657,7 @@ fun ToolboxHomeScreen(
                                                 } else {
                                                     mergeTargetId = null
                                                     edgeHoverTargetId = null
-                                                    if (now - lastSwapTimeMs > 140L) {
+                                                    if (now - lastSwapTimeMs > 200L) {
                                                         val nearest = visibleItems
                                                             .filter { it.key != item.id }
                                                             .minByOrNull { info ->
@@ -662,6 +666,7 @@ fun ToolboxHomeScreen(
                                                                 kotlin.math.hypot((draggedCenter.x - cx).toDouble(), (draggedCenter.y - cy).toDouble())
                                                             }
                                                         if (nearest != null && nearest.index != draggedInfo.index) {
+                                                            val nKey = nearest.key as? String
                                                             val ncx = nearest.offset.x + nearest.size.width / 2f
                                                             val ncy = nearest.offset.y + nearest.size.height / 2f
                                                             val dcx = draggedInfo.offset.x + draggedInfo.size.width / 2f
@@ -669,14 +674,24 @@ fun ToolboxHomeScreen(
                                                             val distToNearest = kotlin.math.hypot((draggedCenter.x - ncx).toDouble(), (draggedCenter.y - ncy).toDouble())
                                                             val distToSelf = kotlin.math.hypot((draggedCenter.x - dcx).toDouble(), (draggedCenter.y - dcy).toDouble())
                                                             if (distToNearest < distToSelf) {
-                                                                lastSwapTimeMs = now
-                                                                latestOnMove(draggedInfo.index, nearest.index)
-                                                                dragOffset += Offset(
-                                                                    x = (draggedInfo.offset.x - nearest.offset.x).toFloat(),
-                                                                    y = (draggedInfo.offset.y - nearest.offset.y).toFloat()
-                                                                )
-                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                if (gapHoverTargetId != nKey) {
+                                                                    gapHoverTargetId = nKey
+                                                                    gapHoverStartMs = now
+                                                                } else if (now - gapHoverStartMs >= 180L) {
+                                                                    lastSwapTimeMs = now
+                                                                    gapHoverTargetId = null
+                                                                    latestOnMove(draggedInfo.index, nearest.index)
+                                                                    dragOffset += Offset(
+                                                                        x = (draggedInfo.offset.x - nearest.offset.x).toFloat(),
+                                                                        y = (draggedInfo.offset.y - nearest.offset.y).toFloat()
+                                                                    )
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                }
+                                                            } else {
+                                                                gapHoverTargetId = null
                                                             }
+                                                        } else {
+                                                            gapHoverTargetId = null
                                                         }
                                                     }
                                                 }
@@ -687,6 +702,7 @@ fun ToolboxHomeScreen(
                                         mergeTargetId = null
                                         mergeReadyTargetId = null
                                         edgeHoverTargetId = null
+                                        gapHoverTargetId = null
                                         onDragActiveChange(false)
                                         dragOffset = Offset.Zero
                                     }

@@ -74,6 +74,8 @@ struct ToolboxHomeView: View {
     @State private var lastSwapTime: Date = .distantPast
     @State private var edgeHoverTargetId: String? = nil
     @State private var edgeHoverStartTime: Date = .distantPast
+    @State private var gapHoverTargetId: String? = nil
+    @State private var gapHoverStartTime: Date = .distantPast
 
     @State private var openedFolderId: String? = nil
     @State private var folderDraggedToolId: String? = nil
@@ -425,8 +427,9 @@ struct ToolboxHomeView: View {
         )
         let now = Date()
         if let (tId, tFrame) = tileFrames.first(where: { $0.key != itemId && $0.value.contains(center) }) {
-            let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.32 &&
-                                abs(center.y - tFrame.midY) <= tFrame.height * 0.32
+            gapHoverTargetId = nil
+            let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.38 &&
+                                abs(center.y - tFrame.midY) <= tFrame.height * 0.38
             if inMergeCenter {
                 if mergeTargetId != tId {
                     mergeTargetId = tId
@@ -438,8 +441,8 @@ struct ToolboxHomeView: View {
                 if edgeHoverTargetId != tId {
                     edgeHoverTargetId = tId
                     edgeHoverStartTime = now
-                } else if now.timeIntervalSince(edgeHoverStartTime) >= 0.115,
-                          now.timeIntervalSince(lastSwapTime) > 0.14,
+                } else if now.timeIntervalSince(edgeHoverStartTime) >= 0.22,
+                          now.timeIntervalSince(lastSwapTime) > 0.20,
                           let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == itemId }),
                           let toIdx = prefs.homeItems.firstIndex(where: { $0.id == tId }) {
                     lastSwapTime = now
@@ -453,22 +456,32 @@ struct ToolboxHomeView: View {
         } else {
             mergeTargetId = nil
             edgeHoverTargetId = nil
-            if now.timeIntervalSince(lastSwapTime) > 0.14,
+            if now.timeIntervalSince(lastSwapTime) > 0.20,
                let nearest = tileFrames.filter({ $0.key != itemId }).min(by: {
                    hypot(center.x - $0.value.midX, center.y - $0.value.midY) <
                    hypot(center.x - $1.value.midX, center.y - $1.value.midY)
                }) {
                 let distNearest = hypot(center.x - nearest.value.midX, center.y - nearest.value.midY)
                 let distSelf = hypot(center.x - myFrame.midX, center.y - myFrame.midY)
-                if distNearest < distSelf,
-                   let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == itemId }),
-                   let toIdx = prefs.homeItems.firstIndex(where: { $0.id == nearest.key }) {
-                    lastSwapTime = now
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                        prefs.moveHomeItem(from: fromIdx, to: toIdx)
+                if distNearest < distSelf {
+                    if gapHoverTargetId != nearest.key {
+                        gapHoverTargetId = nearest.key
+                        gapHoverStartTime = now
+                    } else if now.timeIntervalSince(gapHoverStartTime) >= 0.18,
+                              let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == itemId }),
+                              let toIdx = prefs.homeItems.firstIndex(where: { $0.id == nearest.key }) {
+                        lastSwapTime = now
+                        gapHoverTargetId = nil
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                            prefs.moveHomeItem(from: fromIdx, to: toIdx)
+                        }
+                        UISelectionFeedbackGenerator().selectionChanged()
                     }
-                    UISelectionFeedbackGenerator().selectionChanged()
+                } else {
+                    gapHoverTargetId = nil
                 }
+            } else {
+                gapHoverTargetId = nil
             }
         }
     }
@@ -486,6 +499,7 @@ struct ToolboxHomeView: View {
         mergeTargetId = nil
         mergeReadyTargetId = nil
         edgeHoverTargetId = nil
+        gapHoverTargetId = nil
         dragTranslation = .zero
     }
 
