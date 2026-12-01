@@ -19,6 +19,7 @@ import java.net.IDN
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
