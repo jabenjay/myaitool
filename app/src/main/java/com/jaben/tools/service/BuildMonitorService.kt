@@ -208,7 +208,6 @@ class BuildMonitorService : Service() {
             )
             val useFluidCloud = NotificationPreferences.isFluidCloudEnabled(context)
             val progress = forcedProgress ?: progressFor(subtitle)
-            val elapsedSec = ((System.currentTimeMillis() - sessionStartTimeMs) / 1000L).coerceAtLeast(0L)
             val chipText = shortChipTextFor(subtitle)
             val dynamicTitle = "PushGit $chipText"
             val parts = subtitle.split("\n", limit = 2)
@@ -219,8 +218,9 @@ class BuildMonitorService : Service() {
                 .replace("Build iOS IPA", "IPA")
                 .replace(Regex("\\s{2,}"), " ")
                 .trim()
+            val descLine = parts.getOrNull(1)?.trim().orEmpty()
             val startTime = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(sessionStartTimeMs))
-            val statusLine = "$startTime · 已构建 ${elapsedSec}秒"
+            val statusLine = if (descLine.isNotEmpty()) "$startTime · $descLine" else "$startTime · $chipText"
             val formattedBody = "$buildName\n$statusLine"
             val systemAccent = resolveSystemAccentColor(context)
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
@@ -242,6 +242,7 @@ class BuildMonitorService : Service() {
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
                     .setWhen(sessionStartTimeMs)
+                    .setUsesChronometer(true)
                     .setCategory(Notification.CATEGORY_PROGRESS)
                     .setShortCriticalText(chipText)
 
@@ -271,6 +272,7 @@ class BuildMonitorService : Service() {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setWhen(sessionStartTimeMs)
+                .setUsesChronometer(true)
                 .setProgress(100, progress, false)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
@@ -319,6 +321,7 @@ class BuildMonitorService : Service() {
 
         fun updateSubtitle(context: Context, subtitle: String) {
             if (!isRunning) return
+            if (subtitle == lastSubtitle) return
             runCatching {
                 val nm = ensureChannel(context)
                 nm.notify(NOTIF_ID, buildNotification(context, subtitle))

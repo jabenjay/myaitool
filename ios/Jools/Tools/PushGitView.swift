@@ -12,6 +12,7 @@ final class IosBuildMonitorManager {
     private var pollTask: Task<Void, Never>?
     private var currentActivity: Activity<JoolsBuildActivityAttributes>?
     private var sessionStartDate: Date = Date()
+    private var lastSyncedSignature: String = ""
 
     private init() {}
 
@@ -66,9 +67,14 @@ final class IosBuildMonitorManager {
                 updatedAt: Date()
             )
         }
+        let signature = "\(state.runNumber)|\(state.workflowName)|\(state.statusText)|\(state.shortBadge)|\(state.isCompleted)|\(state.isSuccess)"
         let activeTarget = currentActivity ?? Activity<JoolsBuildActivityAttributes>.activities.first
         if let act = activeTarget {
             currentActivity = act
+            if !state.isCompleted && signature == lastSyncedSignature {
+                return
+            }
+            lastSyncedSignature = signature
             Task {
                 if state.isCompleted {
                     if #available(iOS 16.2, *) {
@@ -76,7 +82,10 @@ final class IosBuildMonitorManager {
                     } else {
                         await act.end(using: state, dismissalPolicy: .after(Date().addingTimeInterval(20)))
                     }
-                    await MainActor.run { self.currentActivity = nil }
+                    await MainActor.run {
+                        self.currentActivity = nil
+                        self.lastSyncedSignature = ""
+                    }
                 } else {
                     if #available(iOS 16.2, *) {
                         await act.update(ActivityContent(state: state, staleDate: nil))
@@ -95,6 +104,7 @@ final class IosBuildMonitorManager {
                     created = try Activity.request(attributes: attrs, contentState: state, pushType: nil)
                 }
                 currentActivity = created
+                lastSyncedSignature = signature
             } catch {
                 AppLogManager.shared.log("LiveActivity", "启动实时活动失败: \(error.localizedDescription)")
             }
