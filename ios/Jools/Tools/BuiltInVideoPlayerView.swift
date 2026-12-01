@@ -150,7 +150,7 @@ struct BuiltInVideoPlayerView: View {
     @State private var danmakuLabel: String = ""
     @State private var showDanmakuSearchSheet: Bool = false
 
-    private let speeds: [Float] = [1.0, 1.25, 1.5, 2.0]
+    private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
     private var isPortraitVideo: Bool {
         videoSize.width > 0 && videoSize.height > 0 && videoSize.height > videoSize.width
@@ -205,7 +205,9 @@ struct BuiltInVideoPlayerView: View {
                     TvBoxDanmakuCanvasView(
                         comments: danmakuComments,
                         currentTimeSec: currentSec,
-                        settings: danmakuMgr.settings
+                        settings: danmakuMgr.settings,
+                        isPlaying: isPlaying,
+                        playbackRate: longPressSeekMode > 0 ? 3.0 : playbackSpeed
                     )
                     .frame(width: w, height: h)
                     .allowsHitTesting(false)
@@ -561,9 +563,9 @@ struct BuiltInVideoPlayerView: View {
         }
         var epNum = 1
         var epHint = ""
-        if let m = s.range(of: "(?:第\s*(\d+)\s*[集话]|EP\s*(\d+)|E(\d+))", options: [.regularExpression, .caseInsensitive]) {
+        if let m = s.range(of: #"(?:第\s*(\d+)\s*[集话]|EP\s*(\d+)|E(\d+))"#, options: [.regularExpression, .caseInsensitive]) {
             epHint = String(s[m])
-            if let numRange = epHint.range(of: "\d+", options: .regularExpression), let n = Int(epHint[numRange]) {
+            if let numRange = epHint.range(of: #"\d+"#, options: .regularExpression), let n = Int(epHint[numRange]) {
                 epNum = n
             }
             s.removeSubrange(m)

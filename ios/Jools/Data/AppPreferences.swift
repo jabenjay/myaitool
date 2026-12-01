@@ -137,8 +137,28 @@ final class AppPreferences: ObservableObject {
     @Published var toolOrder: [JoolsToolId] {
         didSet {
             defaults.set(toolOrder.map { $0.rawValue }, forKey: "tool_order")
-            QuickActionManager.shared.syncShortcutItems(toolOrder: toolOrder)
+            QuickActionManager.shared.syncShortcutItems(toolOrder: effectiveShortcutToolOrder)
         }
+    }
+
+    var effectiveShortcutToolOrder: [JoolsToolId] {
+        var result: [JoolsToolId] = []
+        let stashedSet = Set(stashedTools)
+        for item in homeItems {
+            let ids = item.isFolder ? item.toolIds : [item.toolId]
+            for raw in ids {
+                if let tid = JoolsToolId(rawValue: raw), tid != .qrScanner, !stashedSet.contains(tid), !result.contains(tid) {
+                    result.append(tid)
+                }
+            }
+        }
+        for tid in toolOrder where tid != .qrScanner && !stashedSet.contains(tid) && !result.contains(tid) {
+            result.append(tid)
+        }
+        for tid in toolOrder where tid != .qrScanner && !result.contains(tid) {
+            result.append(tid)
+        }
+        return result
     }
     @Published var backgroundImagePath: String? {
         didSet {
@@ -273,6 +293,7 @@ final class AppPreferences: ObservableObject {
             defaults.set(data, forKey: "home_items_v1")
         }
         defaults.set(stashedTools.map { $0.rawValue }, forKey: "stashed_tools_v1")
+        QuickActionManager.shared.syncShortcutItems(toolOrder: effectiveShortcutToolOrder)
     }
 
     func moveHomeItem(from source: Int, to destination: Int) {

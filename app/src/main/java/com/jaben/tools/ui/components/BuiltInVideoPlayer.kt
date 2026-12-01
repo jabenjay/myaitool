@@ -556,6 +556,8 @@ fun BuiltInVideoPlayerOverlay(
                         comments = danmakuComments,
                         currentPositionMs = currentPositionMs,
                         settings = danmakuMgr.getSettings(),
+                        isPlaying = isPlaying,
+                        playbackSpeed = if (longPressSeekMode > 0) 3.0f else playbackSpeed,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

@@ -302,8 +302,18 @@ fun PocketToolboxApp(
         }
     }
 
-    LaunchedEffect(settings.toolOrder) {
-        AppShortcutHelper.updateDynamicShortcuts(context, settings.toolOrder)
+    LaunchedEffect(settings.toolOrder, settings.homeItems, settings.stashedTools) {
+        val stashedSet = settings.stashedTools.toSet()
+        val fromHome = buildList {
+            for (item in settings.homeItems) {
+                val ids = if (item.isFolder) item.toolIds else listOf(item.toolId)
+                for (id in ids) {
+                    if (id.isNotBlank() && id !in stashedSet && id !in this) add(id)
+                }
+            }
+        }
+        val effectiveOrder = (fromHome + settings.toolOrder.filter { it !in stashedSet } + settings.toolOrder).distinct()
+        AppShortcutHelper.updateDynamicShortcuts(context, effectiveOrder)
     }
 
     LaunchedEffect(pendingShortcutRoute) {
@@ -590,7 +600,7 @@ fun PocketToolboxApp(
                     )
                 }
                 composable("tool/tvbox") {
-                    TvBoxScreen(onOpenBrowser = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") }, onBack = { navController.popBackStack() })
+                    TvBoxScreen(downloadManager = downloadManager, onOpenBrowser = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") }, onOpenDownloader = { navController.navigate("tool/downloader") }, onBack = { navController.popBackStack() })
                 }
                 composable("tool/novel_reader") {
                     LegadoReaderScreen(onOpenBrowser = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") }, onBack = { navController.popBackStack() })

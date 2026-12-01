@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 struct DanmakuSource: Identifiable, Codable, Equatable {
     let id: String
@@ -311,6 +312,60 @@ final class TvBoxDanmakuManager: ObservableObject {
         }
         out.sort { $0.timeSec < $1.timeSec }
         return out
+    }
+
+
+    private func localDanmakuURL(for key: String) -> URL {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
+        let dir = base.appendingPathComponent("tvbox_danmaku_cache", isDirectory: true)
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined().prefix(32)
+        return dir.appendingPathComponent("\(hex).json")
+    }
+
+    func hasLocalDanmaku(for key: String) -> Bool {
+        let u = localDanmakuURL(for: key)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: u.path),
+              let size = attrs[.size] as? NSNumber else { return false }
+        return size.intValue > 2
+    }
+
+    func saveLocalDanmaku(for key: String, comments: [DanmakuComment]) {
+        guard !comments.isEmpty else { return }
+        let arr: [[String: Any]] = comments.map { c in
+            ["t": c.timeSec, "m": c.mode, "c": c.colorInt, "s": c.text]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: arr) {
+            try? data.write(to: localDanmakuURL(for: key), options: .atomic)
+        }
+    }
+
+    func loadLocalDanmaku(for key: String) -> [DanmakuComment] {
+        let u = localDanmakuURL(for: key)
+        guard let data = try? Data(contentsOf: u),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        var out: [DanmakuComment] = []
+        out.reserveCapacity(arr.count)
+        for o in arr {
+            guard let text = o["s"] as? String, !text.isEmpty else { continue }
+            let t = (o["t"] as? Double) ?? Double(o["t"] as? Int ?? 0)
+            let m = (o["m"] as? Int) ?? 1
+            let c = (o["c"] as? Int) ?? 16777215
+            out.append(DanmakuComment(timeSec: t, mode: m, colorInt: c, text: text))
+        }
+        out.sort { $0.timeSec < $1.timeSec }
+        return out
+    }
+
+    func deleteLocalDanmaku(for key: String) {
+        try? FileManager.default.removeItem(at: localDanmakuURL(for: key))
     }
 
     private func extractEpisodeNumber(_ text: String) -> Int? {

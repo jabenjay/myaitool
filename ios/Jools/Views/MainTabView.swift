@@ -60,7 +60,7 @@ struct MainTabView: View {
                         case .qrGenerator: QrToolView(prefs: prefs)
                         case .qrScanner: QrScannerView { url in path.append(.browserWithUrl(url)) }
                         case .browser: BrowserView(prefs: prefs, initialUrl: "", onOpenNovelBookshelf: { path.append(.novelBookshelf) })
-                        case .tvbox: TvBoxView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) })
+                        case .tvbox: TvBoxView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) }, onOpenDownloader: { path.append(.tool(.downloader)) })
                         case .novelReader: LegadoReaderView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) })
                         case .downloader: DownloaderView(prefs: prefs) { url in path.append(.browserWithUrl(url)) }
                         case .pushGit: PushGitView(prefs: prefs)
@@ -106,7 +106,7 @@ struct MainTabView: View {
                 IncomingFileRouter.shared.handleIncomingURL(url)
             }
             .onAppear {
-                QuickActionManager.shared.syncShortcutItems(toolOrder: prefs.toolOrder)
+                QuickActionManager.shared.syncShortcutItems(toolOrder: prefs.effectiveShortcutToolOrder)
                 if let tool = QuickActionManager.shared.consumePendingTool() {
                     selectedTab = 0
                     path = [.tool(tool)]

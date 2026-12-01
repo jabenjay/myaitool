@@ -5,9 +5,12 @@ import WebKit
 struct TvBoxView: View {
     @ObservedObject var prefs: AppPreferences
     var onOpenBrowser: ((String) -> Void)? = nil
+    var onOpenDownloader: (() -> Void)? = nil
     @StateObject private var repo = TvBoxRepository.shared
     @StateObject private var danmakuMgr = TvBoxDanmakuManager.shared
+    @StateObject private var downloadMgr = BrowserDownloadManager.shared
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var parsedConfig: TvBoxParsedConfig? = nil
     @State private var activeRepoEntry: TvBoxRepoEntry? = nil
@@ -47,10 +50,28 @@ struct TvBoxView: View {
     @State private var showHistorySheet = false
     @State private var showDanmakuSearchSheet = false
     @State private var showDanmakuStyleSheet = false
+    @State private var showEpisodeDownloadSheet = false
     @State private var alertMessage: String? = nil
     @State private var browserFallbackItem: VodItem? = nil
+    @State private var homeTab: Int = 0 // 0 = 影视库, 1 = 已下载
 
-    private let progressTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+    // Player gesture & seekbar states
+    @State private var longPressSeekMode: Int = 0
+    @State private var wasPlayingBeforeLongPress: Bool = true
+    @State private var rewindTimer: Timer? = nil
+    @State private var seekOverlaySide: Int = 0
+    @State private var seekOverlayAccumSec: Int = 0
+    @State private var seekOverlayDismissWork: DispatchWorkItem? = nil
+    @State private var centerToastText: String? = nil
+    @State private var centerToastWork: DispatchWorkItem? = nil
+    @State private var isHorizontalDragging: Bool = false
+    @State private var dragSeekStartSec: Double = 0
+    @State private var dragSeekTargetSec: Double = 0
+    @State private var isBarSeeking: Bool = false
+    @State private var barSliderRatio: Double = 0
+
+    private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    private let progressTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
     var body: some View {
         GeometryReader { geo in
@@ -60,7 +81,66 @@ struct TvBoxView: View {
                 if let detail = selectedDetail {
                     detailAndPlayerView(detail: detail, isIPadWide: isIPadWide)
                 } else {
-                    browseView(isIPadWide: isIPadWide)
+                    VStack(spacing: 0) {
+                        Picker("", selection: $homeTab) {
+                            Text("影视库").tag(0)
+                            let dlCount = videoDownloads.count
+                            Text(dlCount > 0 ? "已下载 (\(dlCount))" : "已下载").tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+
+                        if homeTab == 1 {
+                            TvBoxDownloadedTabView(
+                                items: videoDownloads,
+                                danmakuMgr: danmakuMgr,
+                                downloadMgr: downloadMgr,
+                                onPlayDownloaded: { dlItem in
+                                    if let localURL = downloadMgr.localFileURL(for: dlItem) {
+                                        let titleClean = (dlItem.fileName as NSString).deletingPathExtension
+                                        let fakeVod = VodItem(
+                                            siteKey: "__local__",
+                                            siteName: "本地下载",
+                                            vodId: "local_\(dlItem.id)",
+                                            vodName: titleClean,
+                                            vodPic: "",
+                                            vodRemarks: "本地已下载",
+                                            typeName: "本地",
+                                            vodYear: "",
+                                            vodArea: "",
+                                            vodActor: "",
+                                            vodContent: ""
+                                        )
+                                        let fakeEp = VodEpisode(name: "本地播放", rawUrl: localURL.absoluteString)
+                                        selectedDetail = VodDetail(
+                                            item: fakeVod,
+                                            playLines: [VodPlayLine(lineName: "本地文件", episodes: [fakeEp])]
+                                        )
+                                        currentLineIndex = 0
+                                        currentEpisodeIndex = 0
+                                        initialSeekSec = 0
+                                        sniffingURL = nil
+                                        loadStreamInPlayer(urlStr: localURL.absoluteString, seekSec: 0)
+                                        let localDm = danmakuMgr.loadLocalDanmaku(for: dlItem.fileName)
+                                        danmakuComments = localDm
+                                        danmakuLabel = localDm.isEmpty ? "" : "本地弹幕 (\(localDm.count)条)"
+                                    }
+                                },
+                                onDeleteDownloaded: { dlItem, deleteLocal in
+                                    if deleteLocal {
+                                        danmakuMgr.deleteLocalDanmaku(for: dlItem.fileName)
+                                        downloadMgr.deleteItem(dlItem)
+                                    } else {
+                                        downloadMgr.deleteItem(dlItem)
+                                    }
+                                },
+                                onOpenDownloader: { onOpenDownloader?() }
+                            )
+                        } else {
+                            browseView(isIPadWide: isIPadWide)
+                        }
+                    }
                 }
 
                 if let sniff = sniffingURL {
@@ -123,14 +203,42 @@ struct TvBoxView: View {
             }
         }
         .onDisappear {
+            stopLongPressSeek()
             player.pause()
+            OrientationManager.shared.apply(mask: .allButUpsideDown, preferred: .portrait)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                stopLongPressSeek()
+                player.pause()
+                isPlaying = false
+            }
+        }
+        .onChange(of: isFullscreen) { _, fs in
+            let wasPlaying = isPlaying || player.timeControlStatus == .playing
+            if fs {
+                OrientationManager.shared.apply(mask: .landscape, preferred: .landscapeRight)
+            } else {
+                stopLongPressSeek()
+                OrientationManager.shared.apply(mask: .allButUpsideDown, preferred: .portrait)
+            }
+            if wasPlaying {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    if self.player.timeControlStatus != .playing {
+                        self.player.playImmediately(atRate: self.playbackRate)
+                    }
+                }
+            }
         }
         .onReceive(progressTimer) { _ in
             guard selectedDetail != nil else { return }
-            let t = player.currentTime().seconds
-            if t.isFinite && t >= 0 { currentTimeSec = t }
-            if let dur = player.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
-                durationSec = dur
+            if !isBarSeeking && !isHorizontalDragging {
+                let t = player.currentTime().seconds
+                if t.isFinite && t >= 0 { currentTimeSec = t }
+                if let dur = player.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
+                    durationSec = dur
+                    barSliderRatio = min(max(currentTimeSec / dur, 0), 1)
+                }
             }
             isPlaying = player.timeControlStatus == .playing
         }
@@ -139,6 +247,23 @@ struct TvBoxView: View {
                 ZStack {
                     Color.black.ignoresSafeArea()
                     playerBox(detail: detail, fullscreenMode: true)
+                }
+                .statusBarHidden(true)
+                .sheet(isPresented: $showDanmakuSearchSheet) {
+                    TvBoxDanmakuSearchSheet(
+                        initialKeyword: selectedDetail?.item.vodName ?? "",
+                        danmakuMgr: danmakuMgr
+                    ) { label, comments in
+                        danmakuLabel = label
+                        danmakuComments = comments
+                        showDanmakuSearchSheet = false
+                    }
+                }
+                .sheet(isPresented: $showDanmakuStyleSheet) {
+                    danmakuStyleSheet
+                }
+                .sheet(isPresented: $showEpisodeDownloadSheet) {
+                    episodeDownloadSheet(detail: detail)
                 }
             }
         }
@@ -156,7 +281,10 @@ struct TvBoxView: View {
         .sheet(isPresented: $showHistorySheet) {
             historySheet
         }
-        .sheet(isPresented: $showDanmakuSearchSheet) {
+        .sheet(isPresented: Binding(
+            get: { !isFullscreen && showDanmakuSearchSheet },
+            set: { showDanmakuSearchSheet = $0 }
+        )) {
             TvBoxDanmakuSearchSheet(
                 initialKeyword: selectedDetail?.item.vodName ?? "",
                 danmakuMgr: danmakuMgr
@@ -166,8 +294,19 @@ struct TvBoxView: View {
                 showDanmakuSearchSheet = false
             }
         }
-        .sheet(isPresented: $showDanmakuStyleSheet) {
+        .sheet(isPresented: Binding(
+            get: { !isFullscreen && showDanmakuStyleSheet },
+            set: { showDanmakuStyleSheet = $0 }
+        )) {
             danmakuStyleSheet
+        }
+        .sheet(isPresented: Binding(
+            get: { !isFullscreen && showEpisodeDownloadSheet },
+            set: { showEpisodeDownloadSheet = $0 }
+        )) {
+            if let detail = selectedDetail {
+                episodeDownloadSheet(detail: detail)
+            }
         }
         .alert("提示", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
             Button("确定", role: .cancel) {}
@@ -521,6 +660,18 @@ struct TvBoxView: View {
         }
     }
 
+    private var videoDownloads: [BrowserDownloadItem] {
+        downloadMgr.items.filter { item in
+            let lower = item.fileName.lowercased()
+            return item.mimeType.lowercased().hasPrefix("video/")
+                || lower.hasSuffix(".mp4")
+                || lower.hasSuffix(".mkv")
+                || lower.hasSuffix(".ts")
+                || lower.hasSuffix(".mov")
+                || lower.hasSuffix(".m3u8")
+        }
+    }
+
     @ViewBuilder
     private func playerBox(detail: VodDetail, fullscreenMode: Bool) -> some View {
         let epName = detail.playLines[safe: currentLineIndex]?.episodes[safe: currentEpisodeIndex]?.name ?? ""
@@ -532,21 +683,155 @@ struct TvBoxView: View {
                 TvBoxDanmakuCanvasView(
                     comments: danmakuComments,
                     currentTimeSec: currentTimeSec,
-                    settings: danmakuMgr.settings
+                    settings: danmakuMgr.settings,
+                    isPlaying: isPlaying,
+                    playbackRate: longPressSeekMode > 0 ? 3.0 : playbackRate
                 )
                 .allowsHitTesting(false)
             }
+
+            TvBoxPlayerGestureOverlay(
+                onSingleTap: {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showPlayerControls.toggle()
+                    }
+                },
+                onDoubleTapZone: { zone in
+                    if zone == 0 {
+                        if player.timeControlStatus == .playing {
+                            player.pause()
+                            isPlaying = false
+                            showCenterToast("已暂停")
+                        } else {
+                            player.playImmediately(atRate: playbackRate)
+                            isPlaying = true
+                            showCenterToast("继续播放")
+                        }
+                    } else {
+                        let cur = player.currentTime().seconds.isFinite ? player.currentTime().seconds : currentTimeSec
+                        let maxDur = durationSec > 0 ? durationSec : (cur + 10.0)
+                        let target = min(max(0.0, cur + Double(zone * 10)), maxDur)
+                        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                        currentTimeSec = target
+                        if durationSec > 0 { barSliderRatio = target / durationSec }
+                        seekOverlayAccumSec = (seekOverlaySide == zone) ? (seekOverlayAccumSec + 10) : 10
+                        seekOverlaySide = zone
+                        seekOverlayDismissWork?.cancel()
+                        let work = DispatchWorkItem {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                seekOverlaySide = 0
+                                seekOverlayAccumSec = 0
+                            }
+                        }
+                        seekOverlayDismissWork = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
+                    }
+                },
+                onLongPressBegin: { isRight in
+                    startLongPressSeek(side: isRight ? 1 : -1)
+                },
+                onLongPressEnd: {
+                    stopLongPressSeek()
+                },
+                onHorizontalDragChanged: { ratioDelta in
+                    if !isHorizontalDragging {
+                        isHorizontalDragging = true
+                        let cur = player.currentTime().seconds.isFinite ? player.currentTime().seconds : currentTimeSec
+                        dragSeekStartSec = cur
+                    }
+                    let span = durationSec > 0 ? durationSec : 120.0
+                    let maxDur = durationSec > 0 ? durationSec : (dragSeekStartSec + 120.0)
+                    let target = min(max(0.0, dragSeekStartSec + Double(ratioDelta) * span * 0.65), maxDur)
+                    dragSeekTargetSec = target
+                    currentTimeSec = target
+                    if durationSec > 0 { barSliderRatio = target / durationSec }
+                },
+                onHorizontalDragEnded: {
+                    if isHorizontalDragging {
+                        let target = CMTime(seconds: dragSeekTargetSec, preferredTimescale: 600)
+                        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                        currentTimeSec = dragSeekTargetSec
+                        isHorizontalDragging = false
+                    }
+                }
+            )
 
             if sniffingURL != nil || resolvedStreamURL.isEmpty {
                 VStack(spacing: 8) {
                     ProgressView().tint(.white)
                     Text("正在解析播放地址...").font(.system(size: 12)).foregroundColor(.white)
                 }
+                .allowsHitTesting(false)
+            }
+
+            if longPressSeekMode != 0 {
+                VStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: longPressSeekMode < 0 ? "backward.fill" : "forward.fill")
+                            .font(.system(size: 13, weight: .bold))
+                        Text(longPressSeekMode < 0 ? "3x 快退中" : "3x 快进中")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.72))
+                    .clipShape(Capsule())
+                    .padding(.top, fullscreenMode ? 44 : 14)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+            }
+
+            if isHorizontalDragging {
+                Text("\(formatSec(dragSeekTargetSec)) / \(formatSec(durationSec))")
+                    .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.74))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .allowsHitTesting(false)
+            } else if let toast = centerToastText {
+                Text(toast)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Color.black.opacity(0.7))
+                    .clipShape(Capsule())
+                    .allowsHitTesting(false)
+            }
+
+            if seekOverlaySide != 0 {
+                HStack {
+                    if seekOverlaySide > 0 { Spacer() }
+                    Text(seekOverlaySide < 0 ? "<< \(seekOverlayAccumSec)秒" : "\(seekOverlayAccumSec)秒 >>")
+                        .font(.system(size: fullscreenMode ? 15 : 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.68))
+                        .clipShape(Capsule())
+                        .padding(.horizontal, fullscreenMode ? 44 : 16)
+                    if seekOverlaySide < 0 { Spacer() }
+                }
+                .allowsHitTesting(false)
             }
 
             if showPlayerControls {
                 VStack {
-                    HStack {
+                    HStack(spacing: 6) {
+                        if fullscreenMode {
+                            Button {
+                                isFullscreen = false
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(width: 28, height: 28)
+                            }
+                        }
                         Text("\(detail.item.vodName) · \(epName)")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundColor(.white)
@@ -575,32 +860,37 @@ struct TvBoxView: View {
                             Image(systemName: "gearshape.fill").foregroundColor(.white)
                         }
                     }
-                    .padding(10)
+                    .padding(.horizontal, fullscreenMode ? 24 : 10)
+                    .padding(.top, fullscreenMode ? 12 : 8)
+                    .padding(.bottom, 6)
                     .background(LinearGradient(colors: [Color.black.opacity(0.65), .clear], startPoint: .top, endPoint: .bottom))
 
                     Spacer()
 
-                    VStack(spacing: 4) {
+                    VStack(spacing: 3) {
                         if durationSec > 0 {
-                            Slider(
-                                value: Binding(
-                                    get: { min(max(currentTimeSec / durationSec, 0), 1) },
-                                    set: { frac in
-                                        let target = CMTime(seconds: frac * durationSec, preferredTimescale: 600)
-                                        player.seek(to: target)
-                                    }
-                                )
+                            TvBoxSlimSeekBar(
+                                value: barSliderRatio,
+                                onChanged: { frac in
+                                    isBarSeeking = true
+                                    barSliderRatio = frac
+                                    currentTimeSec = frac * durationSec
+                                },
+                                onEnded: {
+                                    let target = CMTime(seconds: barSliderRatio * durationSec, preferredTimescale: 600)
+                                    player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                                    isBarSeeking = false
+                                }
                             )
-                            .tint(.cyan)
                         }
-                        HStack(spacing: 14) {
+                        HStack(spacing: 12) {
                             Button {
                                 if player.timeControlStatus == .playing { player.pause() }
                                 else { player.playImmediately(atRate: playbackRate) }
                             } label: {
                                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                                     .foregroundColor(.white)
-                                    .font(.system(size: 17))
+                                    .font(.system(size: 16))
                             }
                             Button {
                                 let eps = detail.playLines[safe: currentLineIndex]?.episodes ?? []
@@ -608,17 +898,39 @@ struct TvBoxView: View {
                                     playEpisode(detail: detail, lineIdx: currentLineIndex, epIdx: currentEpisodeIndex + 1, seekSec: 0)
                                 }
                             } label: {
-                                Image(systemName: "forward.end.fill").foregroundColor(.white)
+                                Image(systemName: "forward.end.fill").foregroundColor(.white).font(.system(size: 14))
                             }
                             Text("\(formatSec(currentTimeSec)) / \(formatSec(durationSec))")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(.white)
                             Spacer()
+
+                            // 倍速左侧添加下载按钮：点击选集下载，长按跳转下载管理
+                            Image(systemName: "arrow.down.to.line")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    showEpisodeDownloadSheet = true
+                                }
+                                .onLongPressGesture(minimumDuration: 0.4) {
+                                    if isFullscreen {
+                                        isFullscreen = false
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                            onOpenDownloader?()
+                                        }
+                                    } else {
+                                        onOpenDownloader?()
+                                    }
+                                }
+
                             Button {
-                                playbackRate = playbackRate == 1.0 ? 1.25 : (playbackRate == 1.25 ? 1.5 : (playbackRate == 1.5 ? 2.0 : 1.0))
+                                let idx = ((speeds.firstIndex(of: playbackRate) ?? 2) + 1) % speeds.count
+                                playbackRate = speeds[idx]
                                 if isPlaying { player.rate = playbackRate }
                             } label: {
-                                Text("\(String(format: "%.2g", playbackRate))x")
+                                Text(playbackRate == 1.0 ? "1x" : "\(String(format: "%.2g", playbackRate))x")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundColor(.white)
                             }
@@ -627,18 +939,77 @@ struct TvBoxView: View {
                             } label: {
                                 Image(systemName: fullscreenMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                                     .foregroundColor(.white)
+                                    .font(.system(size: 14))
                             }
                         }
                     }
-                    .padding(10)
+                    .padding(.horizontal, fullscreenMode ? 24 : 10)
+                    .padding(.bottom, fullscreenMode ? 12 : 6)
+                    .padding(.top, 4)
                     .background(LinearGradient(colors: [.clear, Color.black.opacity(0.72)], startPoint: .top, endPoint: .bottom))
                 }
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            showPlayerControls.toggle()
+    }
+
+    private func showCenterToast(_ msg: String) {
+        centerToastText = msg
+        centerToastWork?.cancel()
+        let work = DispatchWorkItem {
+            centerToastText = nil
         }
+        centerToastWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: work)
+    }
+
+    private func startLongPressSeek(side: Int) {
+        guard longPressSeekMode == 0 else { return }
+        wasPlayingBeforeLongPress = player.timeControlStatus == .playing
+        longPressSeekMode = side
+        if side > 0 {
+            player.playImmediately(atRate: 3.0)
+            isPlaying = true
+        } else {
+            player.pause()
+            rewindTimer?.invalidate()
+            rewindTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+                Task { @MainActor in
+                    let cur = self.player.currentTime().seconds.isFinite ? self.player.currentTime().seconds : self.currentTimeSec
+                    let target = max(0.0, cur - 0.3)
+                    self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                    self.currentTimeSec = target
+                    if self.durationSec > 0 { self.barSliderRatio = target / self.durationSec }
+                }
+            }
+        }
+    }
+
+    private func stopLongPressSeek() {
+        guard longPressSeekMode != 0 else { return }
+        rewindTimer?.invalidate()
+        rewindTimer = nil
+        longPressSeekMode = 0
+        if wasPlayingBeforeLongPress {
+            player.playImmediately(atRate: playbackRate)
+            isPlaying = true
+        } else {
+            player.pause()
+            isPlaying = false
+        }
+    }
+
+    private func episodeDownloadSheet(detail: VodDetail) -> some View {
+        let eps = detail.playLines[safe: currentLineIndex]?.episodes ?? []
+        let site = parsedConfig?.sites.first(where: { $0.key == detail.item.siteKey }) ?? activeSite
+        return TvBoxEpisodeDownloadSheet(
+            vodName: detail.item.vodName,
+            site: site,
+            episodes: eps,
+            currentEpisodeIndex: currentEpisodeIndex,
+            repo: repo,
+            danmakuMgr: danmakuMgr,
+            downloadMgr: downloadMgr
+        )
     }
 
     private func vodMetaCard(detail: VodDetail) -> some View {
@@ -756,48 +1127,53 @@ struct TvBoxView: View {
 
     private var danmakuStyleSheet: some View {
         NavigationStack {
-            Form {
-                Toggle("开启弹幕", isOn: Binding(
-                    get: { danmakuMgr.settings.enabled },
-                    set: { var s = danmakuMgr.settings; s.enabled = $0; danmakuMgr.saveSettings(s) }
-                ))
-                VStack(alignment: .leading) {
-                    Text("透明度：\(Int(danmakuMgr.settings.opacity * 100))%")
-                    Slider(value: Binding(
-                        get: { danmakuMgr.settings.opacity },
-                        set: { var s = danmakuMgr.settings; s.opacity = $0; danmakuMgr.saveSettings(s) }
-                    ), in: 0.2...1.0)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Toggle("开启弹幕", isOn: Binding(
+                        get: { danmakuMgr.settings.enabled },
+                        set: { var s = danmakuMgr.settings; s.enabled = $0; danmakuMgr.saveSettings(s) }
+                    ))
+                    Divider()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("透明度：\(Int(danmakuMgr.settings.opacity * 100))%").font(.system(size: 13.5, weight: .medium))
+                        Slider(value: Binding(
+                            get: { danmakuMgr.settings.opacity },
+                            set: { var s = danmakuMgr.settings; s.opacity = $0; danmakuMgr.saveSettings(s) }
+                        ), in: 0.2...1.0)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("字号：\(Int(danmakuMgr.settings.fontSize))pt").font(.system(size: 13.5, weight: .medium))
+                        Slider(value: Binding(
+                            get: { danmakuMgr.settings.fontSize },
+                            set: { var s = danmakuMgr.settings; s.fontSize = $0; danmakuMgr.saveSettings(s) }
+                        ), in: 12...24)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("显示区域：\(Int(danmakuMgr.settings.areaFraction * 100))%").font(.system(size: 13.5, weight: .medium))
+                        Slider(value: Binding(
+                            get: { danmakuMgr.settings.areaFraction },
+                            set: { var s = danmakuMgr.settings; s.areaFraction = $0; danmakuMgr.saveSettings(s) }
+                        ), in: 0.25...1.0)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("弹幕速度：\(String(format: "%.1fx", danmakuMgr.settings.speedFactor))").font(.system(size: 13.5, weight: .medium))
+                        Slider(value: Binding(
+                            get: { danmakuMgr.settings.speedFactor },
+                            set: { var s = danmakuMgr.settings; s.speedFactor = $0; danmakuMgr.saveSettings(s) }
+                        ), in: 0.6...1.8)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("时间偏移：\(String(format: "%+.1fs", danmakuMgr.settings.offsetSec))").font(.system(size: 13.5, weight: .medium))
+                        Slider(value: Binding(
+                            get: { danmakuMgr.settings.offsetSec },
+                            set: { var s = danmakuMgr.settings; s.offsetSec = $0; danmakuMgr.saveSettings(s) }
+                        ), in: -15...15)
+                    }
                 }
-                VStack(alignment: .leading) {
-                    Text("字号：\(Int(danmakuMgr.settings.fontSize))pt")
-                    Slider(value: Binding(
-                        get: { danmakuMgr.settings.fontSize },
-                        set: { var s = danmakuMgr.settings; s.fontSize = $0; danmakuMgr.saveSettings(s) }
-                    ), in: 12...24)
-                }
-                VStack(alignment: .leading) {
-                    Text("显示区域：\(Int(danmakuMgr.settings.areaFraction * 100))%")
-                    Slider(value: Binding(
-                        get: { danmakuMgr.settings.areaFraction },
-                        set: { var s = danmakuMgr.settings; s.areaFraction = $0; danmakuMgr.saveSettings(s) }
-                    ), in: 0.25...1.0)
-                }
-                VStack(alignment: .leading) {
-                    Text("弹幕速度：\(String(format: "%.1fx", danmakuMgr.settings.speedFactor))")
-                    Slider(value: Binding(
-                        get: { danmakuMgr.settings.speedFactor },
-                        set: { var s = danmakuMgr.settings; s.speedFactor = $0; danmakuMgr.saveSettings(s) }
-                    ), in: 0.6...1.8)
-                }
-                VStack(alignment: .leading) {
-                    Text("时间偏移：\(String(format: "%+.1fs", danmakuMgr.settings.offsetSec))")
-                    Slider(value: Binding(
-                        get: { danmakuMgr.settings.offsetSec },
-                        set: { var s = danmakuMgr.settings; s.offsetSec = $0; danmakuMgr.saveSettings(s) }
-                    ), in: -15...15)
-                }
+                .padding()
             }
             .navigationTitle("弹幕显示设置")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { showDanmakuStyleSheet = false }
@@ -1067,19 +1443,26 @@ struct TvBoxDanmakuCanvasView: View {
     let comments: [DanmakuComment]
     let currentTimeSec: Double
     let settings: DanmakuSettings
+    var isPlaying: Bool = true
+    var playbackRate: Float = 1.0
+
+    @State private var anchorSec: Double = 0
+    @State private var anchorDate: Date = Date()
 
     var body: some View {
-        GeometryReader { geo in
-            let curSec = currentTimeSec + settings.offsetSec
-            let scrollDuration = 7.0 / settings.speedFactor
-            let fixedDuration = 4.0
-            let lineHeight = settings.fontSize + 8
-            let usableHeight = geo.size.height * settings.areaFraction
-            let maxTracks = max(2, Int(usableHeight / lineHeight))
-            let visible = activeWindow(curSec: curSec, scrollDuration: scrollDuration, fixedDuration: fixedDuration)
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isPlaying)) { timeline in
+            Canvas { context, size in
+                guard size.width > 0, size.height > 0, !comments.isEmpty else { return }
+                let elapsed = isPlaying ? timeline.date.timeIntervalSince(anchorDate) * Double(playbackRate) : 0
+                let curSec = anchorSec + elapsed + settings.offsetSec
+                let scrollDuration = 7.0 / settings.speedFactor
+                let fixedDuration = 4.0
+                let lineHeight = settings.fontSize + 8
+                let usableHeight = size.height * settings.areaFraction
+                let maxTracks = max(2, Int(usableHeight / lineHeight))
+                let visible = activeWindow(curSec: curSec, scrollDuration: scrollDuration, fixedDuration: fixedDuration)
 
-            ZStack(alignment: .topLeading) {
-                ForEach(visible, id: \.0) { idx, c in
+                for (idx, c) in visible {
                     let age = curSec - c.timeSec
                     let color = Color(
                         red: Double((c.colorInt >> 16) & 0xFF) / 255.0,
@@ -1087,39 +1470,54 @@ struct TvBoxDanmakuCanvasView: View {
                         blue: Double(c.colorInt & 0xFF) / 255.0
                     ).opacity(settings.opacity)
 
+                    let txt = Text(c.text)
+                        .font(.system(size: settings.fontSize, weight: .semibold))
+                        .foregroundColor(color)
+                    let shadowTxt = Text(c.text)
+                        .font(.system(size: settings.fontSize, weight: .semibold))
+                        .foregroundColor(.black.opacity(0.75 * settings.opacity))
+
                     if c.mode == 5 {
                         let track = idx % max(1, maxTracks / 2)
-                        Text(c.text)
-                            .font(.system(size: settings.fontSize, weight: .semibold))
-                            .foregroundColor(color)
-                            .shadow(color: .black.opacity(0.85), radius: 2, x: 1, y: 1)
-                            .frame(width: geo.size.width, alignment: .center)
-                            .offset(y: CGFloat(track) * lineHeight + 8)
+                        let pt = CGPoint(x: size.width / 2, y: CGFloat(track) * lineHeight + 8)
+                        context.draw(shadowTxt, at: CGPoint(x: pt.x + 1, y: pt.y + 1), anchor: .top)
+                        context.draw(txt, at: pt, anchor: .top)
                     } else if c.mode == 4 {
                         let track = idx % max(1, maxTracks / 2)
-                        Text(c.text)
-                            .font(.system(size: settings.fontSize, weight: .semibold))
-                            .foregroundColor(color)
-                            .shadow(color: .black.opacity(0.85), radius: 2, x: 1, y: 1)
-                            .frame(width: geo.size.width, alignment: .center)
-                            .offset(y: geo.size.height - CGFloat(track + 1) * lineHeight - 12)
+                        let pt = CGPoint(x: size.width / 2, y: size.height - CGFloat(track) * lineHeight - 12)
+                        context.draw(shadowTxt, at: CGPoint(x: pt.x + 1, y: pt.y + 1), anchor: .bottom)
+                        context.draw(txt, at: pt, anchor: .bottom)
                     } else {
                         let track = idx % maxTracks
                         let progress = min(max(age / scrollDuration, 0), 1)
                         let estWidth = CGFloat(c.text.count) * settings.fontSize + 40
-                        let x = geo.size.width - CGFloat(progress) * (geo.size.width + estWidth)
+                        let x = size.width - CGFloat(progress) * (size.width + estWidth)
                         let y = CGFloat(track) * lineHeight + 8
-                        Text(c.text)
-                            .font(.system(size: settings.fontSize, weight: .semibold))
-                            .foregroundColor(color)
-                            .shadow(color: .black.opacity(0.85), radius: 2, x: 1, y: 1)
-                            .fixedSize()
-                            .offset(x: x, y: y)
+                        context.draw(shadowTxt, at: CGPoint(x: x + 1, y: y + 1), anchor: .topLeading)
+                        context.draw(txt, at: CGPoint(x: x, y: y), anchor: .topLeading)
                     }
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-            .clipped()
+        }
+        .clipped()
+        .onAppear {
+            anchorSec = currentTimeSec
+            anchorDate = Date()
+        }
+        .onChange(of: currentTimeSec) { _, newVal in
+            let projected = anchorSec + (isPlaying ? Date().timeIntervalSince(anchorDate) * Double(playbackRate) : 0)
+            if abs(newVal - projected) > 0.38 || !isPlaying {
+                anchorSec = newVal
+                anchorDate = Date()
+            }
+        }
+        .onChange(of: isPlaying) { _, _ in
+            anchorSec = currentTimeSec
+            anchorDate = Date()
+        }
+        .onChange(of: playbackRate) { _, _ in
+            anchorSec = currentTimeSec
+            anchorDate = Date()
         }
     }
 
@@ -1133,7 +1531,7 @@ struct TvBoxDanmakuCanvasView: View {
         }
         var out: [(Int, DanmakuComment)] = []
         var i = l
-        while i < comments.count && out.count < 45 {
+        while i < comments.count && out.count < 55 {
             let c = comments[i]
             if c.timeSec > curSec + 0.1 { break }
             let maxAge = (c.mode == 4 || c.mode == 5) ? fixedDuration : scrollDuration
@@ -1412,7 +1810,7 @@ private struct TvBoxSettingsSheet: View {
                                     if let eid {
                                         danmakuMgr.updateCustomSource(eid, name: draftName, url: draftURL)
                                     } else {
-                                        _ = danmakuMgr.addCustomSource(name: draftName, url: draftURL)
+                                        danmakuMgr.addCustomSource(name: draftName, url: draftURL)
                                     }
                                 }
                                 showEditor = false
@@ -1570,6 +1968,361 @@ private struct TvBoxPosterImageView: View {
                 TvBoxPosterCache.shared.setObject(uiImg, forKey: trimmed as NSString)
                 image = uiImg
             }
+        }
+    }
+}
+
+
+private struct TvBoxSlimSeekBar: View {
+    let value: Double
+    let onChanged: (Double) -> Void
+    let onEnded: () -> Void
+
+    @State private var isDragging = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let clamped = min(max(value, 0), 1)
+            let trackH: CGFloat = isDragging ? 3.5 : 2.2
+            let thumbSize: CGFloat = isDragging ? 10 : 6.5
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(height: trackH)
+                Capsule()
+                    .fill(Color.cyan)
+                    .frame(width: w * clamped, height: trackH)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .offset(x: max(0, (w - thumbSize) * clamped))
+            }
+            .frame(height: 14)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        isDragging = true
+                        onChanged(min(max(Double(v.location.x / w), 0), 1))
+                    }
+                    .onEnded { _ in
+                        isDragging = false
+                        onEnded()
+                    }
+            )
+        }
+        .frame(height: 14)
+    }
+}
+
+private struct TvBoxPlayerGestureOverlay: UIViewRepresentable {
+    let onSingleTap: () -> Void
+    let onDoubleTapZone: (Int) -> Void // -1 left, 0 center, 1 right
+    let onLongPressBegin: (Bool) -> Void // true = right
+    let onLongPressEnd: () -> Void
+    let onHorizontalDragChanged: (CGFloat) -> Void
+    let onHorizontalDragEnded: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.backgroundColor = .clear
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.35
+
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.delegate = context.coordinator
+
+        v.addGestureRecognizer(doubleTap)
+        v.addGestureRecognizer(singleTap)
+        v.addGestureRecognizer(longPress)
+        v.addGestureRecognizer(pan)
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: TvBoxPlayerGestureOverlay
+        init(_ parent: TvBoxPlayerGestureOverlay) {
+            self.parent = parent
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view {
+                let vel = pan.velocity(in: view)
+                return abs(vel.x) > abs(vel.y)
+            }
+            return true
+        }
+
+        @objc func handleSingleTap(_ gr: UITapGestureRecognizer) {
+            if gr.state == .ended {
+                parent.onSingleTap()
+            }
+        }
+
+        @objc func handleDoubleTap(_ gr: UITapGestureRecognizer) {
+            guard gr.state == .ended, let view = gr.view else { return }
+            let w = max(1, view.bounds.width)
+            let x = gr.location(in: view).x
+            let zone: Int = x < w / 3.0 ? -1 : (x > w * 2.0 / 3.0 ? 1 : 0)
+            parent.onDoubleTapZone(zone)
+        }
+
+        @objc func handleLongPress(_ gr: UILongPressGestureRecognizer) {
+            guard let view = gr.view else { return }
+            switch gr.state {
+            case .began:
+                let x = gr.location(in: view).x
+                parent.onLongPressBegin(x >= view.bounds.width / 2.0)
+            case .ended, .cancelled, .failed:
+                parent.onLongPressEnd()
+            default:
+                break
+            }
+        }
+
+        @objc func handlePan(_ gr: UIPanGestureRecognizer) {
+            guard let view = gr.view else { return }
+            let w = max(1, view.bounds.width)
+            switch gr.state {
+            case .changed:
+                let tx = gr.translation(in: view).x
+                parent.onHorizontalDragChanged(tx / w)
+            case .ended, .cancelled, .failed:
+                parent.onHorizontalDragEnded()
+            default:
+                break
+            }
+        }
+    }
+}
+
+private struct TvBoxEpisodeDownloadSheet: View {
+    let vodName: String
+    let site: TvBoxSite?
+    let episodes: [VodEpisode]
+    let currentEpisodeIndex: Int
+    @ObservedObject var repo: TvBoxRepository
+    @ObservedObject var danmakuMgr: TvBoxDanmakuManager
+    @ObservedObject var downloadMgr: BrowserDownloadManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedIndices: Set<Int> = []
+    @State private var downloadDanmaku: Bool = true
+    @State private var isSubmitting: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                Toggle("一同下载弹幕", isOn: $downloadDanmaku)
+                    .padding(.horizontal)
+                    .padding(.top, 6)
+
+                HStack {
+                    Text("已选 \(selectedIndices.count) / \(episodes.count) 集")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button(selectedIndices.count == episodes.count ? "取消全选" : "全选") {
+                        if selectedIndices.count == episodes.count {
+                            selectedIndices.removeAll()
+                        } else {
+                            selectedIndices = Set(episodes.indices)
+                        }
+                    }
+                    .font(.system(size: 13))
+                }
+                .padding(.horizontal)
+
+                List(episodes.indices, id: \.self) { idx in
+                    let ep = episodes[idx]
+                    let checked = selectedIndices.contains(idx)
+                    Button {
+                        if checked { selectedIndices.remove(idx) } else { selectedIndices.insert(idx) }
+                    } label: {
+                        HStack {
+                            Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                .foregroundColor(checked ? .accentColor : .secondary)
+                            Text(ep.name)
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("选择下载集数")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") { dismiss() }.disabled(isSubmitting)
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(isSubmitting ? "解析中..." : "下载(\(selectedIndices.count))") {
+                        startBatchDownload()
+                    }
+                    .disabled(selectedIndices.isEmpty || isSubmitting)
+                }
+            }
+            .onAppear {
+                if episodes.indices.contains(currentEpisodeIndex) {
+                    selectedIndices = [currentEpisodeIndex]
+                }
+            }
+        }
+    }
+
+    private func startBatchDownload() {
+        isSubmitting = true
+        let targets = selectedIndices.sorted()
+        Task {
+            for idx in targets {
+                guard episodes.indices.contains(idx) else { continue }
+                let ep = episodes[idx]
+                let resolved: String
+                if let site {
+                    resolved = (try? await repo.resolvePlayUrl(site: site, rawUrl: ep.rawUrl)) ?? ep.rawUrl
+                } else {
+                    resolved = ep.rawUrl
+                }
+                if resolved.hasPrefix("http://") || resolved.hasPrefix("https://") {
+                    let cleanVod = vodName.replacingOccurrences(of: "/", with: "_")
+                    let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_")
+                    let ext = resolved.lowercased().contains(".mkv") ? "mkv" : "mp4"
+                    let fileName = "\(cleanVod)_\(cleanEp).\(ext)"
+                    downloadMgr.startDownload(urlStr: resolved, suggestedName: fileName, mimeType: "video/mp4")
+                    if downloadDanmaku {
+                        let (_, comments) = await danmakuMgr.autoFetchDanmaku(
+                            vodTitle: vodName,
+                            episodeName: ep.name,
+                            episodeIndex: idx
+                        )
+                        if !comments.isEmpty {
+                            danmakuMgr.saveLocalDanmaku(for: fileName, comments: comments)
+                        }
+                    }
+                }
+            }
+            isSubmitting = false
+            dismiss()
+        }
+    }
+}
+
+private struct TvBoxDownloadedTabView: View {
+    let items: [BrowserDownloadItem]
+    @ObservedObject var danmakuMgr: TvBoxDanmakuManager
+    @ObservedObject var downloadMgr: BrowserDownloadManager
+    let onPlayDownloaded: (BrowserDownloadItem) -> Void
+    let onDeleteDownloaded: (BrowserDownloadItem, Bool) -> Void
+    let onOpenDownloader: () -> Void
+
+    @State private var pendingDelete: BrowserDownloadItem? = nil
+    @State private var deleteLocalFile: Bool = true
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("已下载视频 (\(items.count))")
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button("打开下载管理") { onOpenDownloader() }
+                    .font(.system(size: 13))
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+
+            if items.isEmpty {
+                Spacer()
+                VStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 34))
+                        .foregroundColor(.secondary.opacity(0.5))
+                    Text("暂无已下载的影视视频")
+                        .font(.system(size: 14))
+                        .foregroundColor(.secondary)
+                    Text("在播放器倍速左侧点击下载按钮即可缓存")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary.opacity(0.75))
+                }
+                Spacer()
+            } else {
+                List(items) { item in
+                    let isDone = item.status == .completed && downloadMgr.localFileURL(for: item) != nil
+                    let hasDm = danmakuMgr.hasLocalDanmaku(for: item.fileName)
+                    HStack(spacing: 10) {
+                        Button {
+                            if isDone { onPlayDownloaded(item) } else { onOpenDownloader() }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: isDone ? "play.circle.fill" : "arrow.down.circle")
+                                    .font(.system(size: 22))
+                                    .foregroundColor(.accentColor)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.fileName)
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(item.status == .completed ? "已完成" : (item.status == .downloading ? "下载中" : "未完成"))
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(isDone ? .accentColor : .secondary)
+                                        if hasDm {
+                                            Text("含弹幕")
+                                                .font(.system(size: 10, weight: .medium))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.accentColor.opacity(0.15))
+                                                .foregroundColor(.accentColor)
+                                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                                        }
+                                    }
+                                }
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(role: .destructive) {
+                            deleteLocalFile = true
+                            pendingDelete = item
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundColor(.red)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .alert("确认删除", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
+            Button("删除", role: .destructive) {
+                if let target = pendingDelete {
+                    onDeleteDownloaded(target, deleteLocalFile)
+                    pendingDelete = nil
+                }
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("确定要删除「\(pendingDelete?.fileName ?? "")」吗？将同时移除本地缓存文件。")
         }
     }
 }

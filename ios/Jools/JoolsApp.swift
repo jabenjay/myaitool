@@ -172,7 +172,7 @@ final class JoolsAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        QuickActionManager.shared.syncShortcutItems(toolOrder: AppPreferences.shared.toolOrder)
+        QuickActionManager.shared.syncShortcutItems(toolOrder: AppPreferences.shared.effectiveShortcutToolOrder)
         if let shortcutItem = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem {
             QuickActionManager.shared.handleShortcutItem(shortcutItem)
         }

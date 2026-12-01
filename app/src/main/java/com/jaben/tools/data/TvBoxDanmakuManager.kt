@@ -1,6 +1,8 @@
 package com.jaben.tools.data
 
 import android.content.Context
+import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -16,6 +18,7 @@ import java.util.UUID
  */
 class TvBoxDanmakuManager(context: Context) {
 
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("jools_tvbox_danmaku", Context.MODE_PRIVATE)
 
     companion object {
@@ -363,6 +366,64 @@ class TvBoxDanmakuManager(context: Context) {
         }
         result.sortBy { it.timeSec }
         return result
+    }
+
+
+    private fun localDanmakuFile(key: String): File {
+        val dir = File(appContext.filesDir, "tvbox_danmaku_cache")
+        if (!dir.exists()) dir.mkdirs()
+        val md = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        val hex = md.joinToString("") { "%02x".format(it) }.take(32)
+        return File(dir, "$hex.json")
+    }
+
+    fun hasLocalDanmaku(key: String): Boolean {
+        val f = localDanmakuFile(key)
+        return f.exists() && f.length() > 2L
+    }
+
+    fun saveLocalDanmaku(key: String, comments: List<DanmakuComment>) {
+        if (comments.isEmpty()) return
+        runCatching {
+            val arr = JSONArray()
+            for (c in comments) {
+                arr.put(JSONObject().apply {
+                    put("t", c.timeSec.toDouble())
+                    put("m", c.mode)
+                    put("c", c.colorInt)
+                    put("s", c.text)
+                })
+            }
+            localDanmakuFile(key).writeText(arr.toString(), Charsets.UTF_8)
+        }
+    }
+
+    fun loadLocalDanmaku(key: String): List<DanmakuComment> {
+        return runCatching {
+            val f = localDanmakuFile(key)
+            if (!f.exists()) return emptyList()
+            val arr = JSONArray(f.readText(Charsets.UTF_8))
+            val out = ArrayList<DanmakuComment>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val text = o.optString("s")
+                if (text.isEmpty()) continue
+                out.add(
+                    DanmakuComment(
+                        timeSec = o.optDouble("t", 0.0).toFloat(),
+                        mode = o.optInt("m", 1),
+                        colorInt = o.optInt("c", 16777215),
+                        text = text
+                    )
+                )
+            }
+            out.sortBy { it.timeSec }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    fun deleteLocalDanmaku(key: String) {
+        runCatching { localDanmakuFile(key).delete() }
     }
 
     private fun extractEpisodeNumber(name: String): Int? {
