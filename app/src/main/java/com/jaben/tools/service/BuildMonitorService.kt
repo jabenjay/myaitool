@@ -133,6 +133,7 @@ class BuildMonitorService : Service() {
 
         @Volatile
         private var lastSubtitle: String = "工作流构建\n正在监听构建状态"
+        private var lastNotifiedProgress: Int = -1
 
         @Volatile
         private var sessionStartTimeMs: Long = System.currentTimeMillis()

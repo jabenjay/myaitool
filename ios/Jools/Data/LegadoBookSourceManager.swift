@@ -57,7 +57,7 @@ struct LegadoSearchBook: Identifiable, Hashable {
     let name: String
     let author: String
     let bookUrl: String
-    let coverUrl: String
+    var coverUrl: String
     let intro: String
     let lastChapter: String
     let sourceName: String
@@ -77,7 +77,7 @@ struct LegadoHotRankBook: Identifiable, Hashable {
     let author: String
     let category: String
     let intro: String
-    let coverUrl: String
+    var coverUrl: String
 }
 
 struct LegadoPresetSubscription: Identifiable, Equatable {
@@ -870,7 +870,7 @@ final class LegadoBookSourceManager {
             guard !title.isEmpty else { continue }
             let imgSrc = firstMatch(in: block, pattern: "<img[^>]*?(?:data-original|src)=\"([^\"]+)\"") ?? ""
             let bid = firstMatch(in: href, pattern: "/(?:book|info)/(\\d+)") ?? firstMatch(in: block, pattern: "data-bid=\"(\\d+)\"")
-            let coverUrl: String
+            var coverUrl: String
             if imgSrc.hasPrefix("//") {
                 coverUrl = "https:\(imgSrc)"
             } else if imgSrc.hasPrefix("http") {
