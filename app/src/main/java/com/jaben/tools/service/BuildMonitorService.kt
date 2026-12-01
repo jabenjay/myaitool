@@ -211,15 +211,15 @@ class BuildMonitorService : Service() {
             val progress = forcedProgress ?: progressFor(subtitle)
             lastNotifiedProgress = progress
             val chipText = shortChipTextFor(subtitle)
-            val dynamicTitle = "PushGit $chipText"
+            val startTime = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(sessionStartTimeMs))
+            val dynamicTitle = "PushGit $chipText · $startTime"
             val parts = subtitle.split("\n", limit = 2)
             val buildName = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { "工作流构建" }
                 .replace(Regex("\\s{2,}"), " ")
                 .trim()
             val descLine = parts.getOrNull(1)?.trim().orEmpty()
-            val startTime = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(sessionStartTimeMs))
-            val statusLine = if (descLine.isNotEmpty()) "$startTime · $descLine" else "$startTime · $chipText"
-            val formattedBody = "$buildName\n$statusLine"
+            val statusLine = if (descLine.isNotEmpty()) descLine else chipText
+            val formattedBody = "$buildName · $statusLine"
             val systemAccent = resolveSystemAccentColor(context)
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
                 val progressStyle = Notification.ProgressStyle()
@@ -240,7 +240,6 @@ class BuildMonitorService : Service() {
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
                     .setWhen(sessionStartTimeMs)
-                    .setUsesChronometer(true)
                     .setCategory(Notification.CATEGORY_PROGRESS)
                     .setShortCriticalText(chipText)
 
@@ -271,7 +270,6 @@ class BuildMonitorService : Service() {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setWhen(sessionStartTimeMs)
-                .setUsesChronometer(true)
                 .setProgress(100, progress, false)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .build()
