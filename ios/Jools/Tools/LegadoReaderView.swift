@@ -28,6 +28,8 @@ struct LegadoReaderView: View {
 
     @State private var bookshelf: [NovelBookEntry] = []
     @State private var showSourcesSheet = false
+    @State private var settingsTab = 0
+    @State private var searchThreads: Int = LegadoBookSourceManager.shared.getSearchThreads()
     @State private var showPasteJsonAlert = false
     @State private var showJsonFileImporter = false
     @State private var showAddSubMenu = false
@@ -71,7 +73,7 @@ struct LegadoReaderView: View {
                 Button {
                     showSourcesSheet = true
                 } label: {
-                    Image(systemName: "dot.radiowaves.left.and.right")
+                    Image(systemName: "gearshape")
                         .font(.system(size: 16, weight: .semibold))
                         .frame(width: 34, height: 34)
                         .background(Color.accentColor.opacity(0.14))
@@ -676,7 +678,61 @@ struct LegadoReaderView: View {
     // MARK: - 订阅源管理 Sheet
     private var sourcesManagementSheet: some View {
         NavigationStack {
-            List {
+            VStack(spacing: 0) {
+                Picker("", selection: $settingsTab) {
+                    Text("书源管理").tag(0)
+                    Text("通用设置").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+
+                if settingsTab == 1 {
+                    Form {
+                        Section {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("多线程并发搜索")
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                    Spacer()
+                                    Text("\(searchThreads) 线程")
+                                        .font(.system(size: 13.5, weight: .bold))
+                                        .foregroundColor(.accentColor)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(searchThreads) },
+                                        set: { v in
+                                            let t = max(1, min(32, Int(v.rounded())))
+                                            searchThreads = t
+                                            LegadoBookSourceManager.shared.setSearchThreads(t)
+                                        }
+                                    ),
+                                    in: 1...32,
+                                    step: 1
+                                )
+                                Stepper(
+                                    "微调线程数：\(searchThreads)",
+                                    value: Binding(
+                                        get: { searchThreads },
+                                        set: { v in
+                                            let t = max(1, min(32, v))
+                                            searchThreads = t
+                                            LegadoBookSourceManager.shared.setSearchThreads(t)
+                                        }
+                                    ),
+                                    in: 1...32
+                                )
+                                .font(.system(size: 13))
+                            }
+                        } header: {
+                            Text("搜索性能")
+                        } footer: {
+                            Text("同时并发搜索多个书源站点，线程越高搜索越快（范围 1 ~ 32，默认 16）。")
+                        }
+                    }
+                } else {
+                    List {
                 Section {
                     Button {
                         orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
@@ -737,7 +793,9 @@ struct LegadoReaderView: View {
                     .textCase(nil)
                 }
             }
-            .navigationTitle("订阅源管理")
+                }
+            }
+            .navigationTitle("书城设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1201,7 +1259,7 @@ struct LegadoReaderView: View {
         guard !q.isEmpty else { return }
         Task {
             isSearching = true
-            let res = await LegadoBookSourceManager.shared.searchAllEnabled(sources: sources, keyword: q)
+            let res = await LegadoBookSourceManager.shared.searchAllEnabled(sources: sources, keyword: q, threads: searchThreads)
             searchResults = res
             isSearching = false
             if res.isEmpty {

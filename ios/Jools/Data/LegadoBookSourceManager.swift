@@ -945,7 +945,17 @@ final class LegadoBookSourceManager {
         }
     }
 
-    func searchAllEnabled(sources: [LegadoBookSource], keyword: String, maxSources: Int = 80) async -> [LegadoSearchBook] {
+
+    func getSearchThreads() -> Int {
+        let v = UserDefaults.standard.integer(forKey: "legado_search_threads")
+        return (v >= 1 && v <= 32) ? v : 16
+    }
+
+    func setSearchThreads(_ value: Int) {
+        UserDefaults.standard.set(max(1, min(32, value)), forKey: "legado_search_threads")
+    }
+
+    func searchAllEnabled(sources: [LegadoBookSource], keyword: String, maxSources: Int = 80, threads: Int? = nil) async -> [LegadoSearchBook] {
         let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
         let usable = sources.filter {
@@ -959,15 +969,26 @@ final class LegadoBookSourceManager {
         }
         let pool = usable.isEmpty ? sources.filter { $0.enabled && !$0.searchUrl.isEmpty } : usable
         let candidates = Array(pool.prefix(maxSources))
+        let limit = max(1, min(32, threads ?? getSearchThreads()))
         let raw = await withTaskGroup(of: [LegadoSearchBook].self) { group in
-            for src in candidates {
+            var idx = 0
+            while idx < min(limit, candidates.count) {
+                let src = candidates[idx]
                 group.addTask {
                     (try? await self.searchSingleSource(src, keyword: q)) ?? []
                 }
+                idx += 1
             }
             var combined: [LegadoSearchBook] = []
-            for await batch in group {
+            while let batch = await group.next() {
                 combined.append(contentsOf: batch)
+                if idx < candidates.count {
+                    let nextSrc = candidates[idx]
+                    group.addTask {
+                        (try? await self.searchSingleSource(nextSrc, keyword: q)) ?? []
+                    }
+                    idx += 1
+                }
             }
             return combined
         }

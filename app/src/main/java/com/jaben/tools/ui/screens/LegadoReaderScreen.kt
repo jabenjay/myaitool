@@ -82,6 +82,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import kotlin.math.roundToInt
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -156,6 +161,7 @@ fun LegadoReaderScreen(
         searchQuery = ""
     }
     var showSourcesSheet by remember { mutableStateOf(false) }
+    var searchThreads by remember { mutableIntStateOf(LegadoBookSourceManager.getSearchThreads(context)) }
     var showAddSubMenuDialog by remember { mutableStateOf(false) }
     var showAddSubUrlDialog by remember { mutableStateOf(false) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
@@ -473,8 +479,8 @@ fun LegadoReaderScreen(
                 modifier = Modifier.liquidPress()
             ) {
                 Icon(
-                    Icons.Rounded.RssFeed,
-                    contentDescription = "书源管理",
+                    Icons.Rounded.Settings,
+                    contentDescription = "书城设置",
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
@@ -529,7 +535,7 @@ fun LegadoReaderScreen(
                                                 focusManager.clearFocus()
                                                 scope.launch {
                                                     isSearching = true
-                                                    val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery)
+                                                    val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery, threads = searchThreads)
                                                     searchResults = res
                                                     isSearching = false
                                                     if (res.isEmpty()) {
@@ -549,7 +555,7 @@ fun LegadoReaderScreen(
                                         if (searchQuery.isNotBlank()) {
                                             scope.launch {
                                                 isSearching = true
-                                                val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery)
+                                                val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery, threads = searchThreads)
                                                 searchResults = res
                                                 isSearching = false
                                                 if (res.isEmpty()) {
@@ -728,7 +734,7 @@ fun LegadoReaderScreen(
                                                 searchQuery = item.title
                                                 scope.launch {
                                                     isSearching = true
-                                                    val res = LegadoBookSourceManager.searchAllEnabled(sources, item.title)
+                                                    val res = LegadoBookSourceManager.searchAllEnabled(sources, item.title, threads = searchThreads)
                                                     searchResults = res
                                                     isSearching = false
                                                     if (res.isEmpty()) {
@@ -1201,7 +1207,81 @@ fun LegadoReaderScreen(
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("订阅源管理", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                var settingsTab by remember { mutableIntStateOf(0) }
+                Text("书城设置", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                TabRow(selectedTabIndex = settingsTab) {
+                    Tab(selected = settingsTab == 0, onClick = { settingsTab = 0 }, text = { Text("书源管理", maxLines = 1) })
+                    Tab(selected = settingsTab == 1, onClick = { settingsTab = 1 }, text = { Text("通用设置", maxLines = 1) })
+                }
+                if (settingsTab == 1) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("多线程并发搜索", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                                Text(
+                                    text = "$searchThreads 线程",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Text(
+                                text = "同时并发搜索多个书源站点，线程越高搜索越快（范围 1 ~ 32，默认 16）。",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Slider(
+                                value = searchThreads.toFloat(),
+                                onValueChange = { v ->
+                                    val t = v.roundToInt().coerceIn(1, 32)
+                                    searchThreads = t
+                                    LegadoBookSourceManager.setSearchThreads(context, t)
+                                },
+                                valueRange = 1f..32f,
+                                steps = 30
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val t = (searchThreads - 1).coerceIn(1, 32)
+                                        searchThreads = t
+                                        LegadoBookSourceManager.setSearchThreads(context, t)
+                                    },
+                                    enabled = searchThreads > 1
+                                ) { Text("-1") }
+                                TextButton(onClick = {
+                                    searchThreads = 16
+                                    LegadoBookSourceManager.setSearchThreads(context, 16)
+                                }) {
+                                    Text("恢复默认 (16)")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val t = (searchThreads + 1).coerceIn(1, 32)
+                                        searchThreads = t
+                                        LegadoBookSourceManager.setSearchThreads(context, t)
+                                    },
+                                    enabled = searchThreads < 32
+                                ) { Text("+1") }
+                            }
+                        }
+                    }
+                } else {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1298,6 +1378,7 @@ fun LegadoReaderScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

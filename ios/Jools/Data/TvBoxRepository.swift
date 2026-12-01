@@ -131,6 +131,7 @@ final class TvBoxRepository: ObservableObject {
     @Published private(set) var subscriptions: [TvBoxSubscription] = []
     @Published var activeSubscriptionId: String = TvBoxRepository.presetFanTaiYingId
     @Published private(set) var watchHistory: [TvBoxWatchHistory] = []
+    @Published var searchThreads: Int = 16
 
     private let defaults = UserDefaults.standard
     private let subKey = "jools_tvbox_subscriptions"
@@ -284,18 +285,35 @@ final class TvBoxRepository: ObservableObject {
         return result
     }
 
-    func searchSitesConcurrently(sites: [TvBoxSite], keyword: String) async -> [VodItem] {
-        let targets = Array(sites.filter { $0.isHttpDirectSupported }.prefix(18))
+    func setSearchThreads(_ value: Int) {
+        let clamped = max(1, min(32, value))
+        searchThreads = clamped
+        defaults.set(clamped, forKey: "tvbox_search_threads")
+    }
+
+    func searchSitesConcurrently(sites: [TvBoxSite], keyword: String, threads: Int? = nil) async -> [VodItem] {
+        let targets = Array(sites.filter { $0.isHttpDirectSupported }.prefix(24))
         guard !targets.isEmpty else { return [] }
+        let limit = max(1, min(32, threads ?? searchThreads))
         return await withTaskGroup(of: [VodItem].self) { group in
-            for site in targets {
+            var idx = 0
+            while idx < min(limit, targets.count) {
+                let site = targets[idx]
                 group.addTask {
                     await self.searchSite(site: site, keyword: keyword)
                 }
+                idx += 1
             }
             var combined: [VodItem] = []
-            for await part in group {
+            while let part = await group.next() {
                 combined.append(contentsOf: part)
+                if idx < targets.count {
+                    let nextSite = targets[idx]
+                    group.addTask {
+                        await self.searchSite(site: nextSite, keyword: keyword)
+                    }
+                    idx += 1
+                }
             }
             return combined
         }

@@ -54,6 +54,10 @@ struct TvBoxView: View {
     @State private var alertMessage: String? = nil
     @State private var browserFallbackItem: VodItem? = nil
     @State private var homeTab: Int = 0 // 0 = 影视库, 1 = 已下载
+    @State private var isShowingSearchResults: Bool = false
+    @State private var searchResultItems: [VodItem] = []
+    @State private var activeSearchKeyword: String = ""
+    @State private var isSearchingVod: Bool = false
 
     // Player gesture & seekbar states
     @State private var longPressSeekMode: Int = 0
@@ -91,7 +95,9 @@ struct TvBoxView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
 
-                        if homeTab == 1 {
+                        if isShowingSearchResults {
+                            searchResultsPageView(isIPadWide: isIPadWide)
+                        } else if homeTab == 1 {
                             TvBoxDownloadedTabView(
                                 items: videoDownloads,
                                 danmakuMgr: danmakuMgr,
@@ -167,6 +173,12 @@ struct TvBoxView: View {
                         resolvedStreamURL = ""
                         sniffingURL = nil
                         danmakuComments = []
+                    } label: {
+                        Image(systemName: "chevron.backward.circle")
+                    }
+                } else if isShowingSearchResults {
+                    Button {
+                        isShowingSearchResults = false
                     } label: {
                         Image(systemName: "chevron.backward.circle")
                     }
@@ -1284,26 +1296,124 @@ struct TvBoxView: View {
     private func performSearch() {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        activeSearchKeyword = q
+        selectedDetail = nil
+        homeTab = 0
+        isShowingSearchResults = true
+        searchResultItems = []
         Task {
-            isLoadingVod = true
-            vodMessage = nil
+            isSearchingVod = true
             let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
             for s in httpSites { knownSitesByKey[s.key] = s }
-            var results: [VodItem] = []
+            let orderedSites: [TvBoxSite]
             if let cur = activeSite, cur.isHttpDirectSupported {
-                results = await repo.searchSite(site: cur, keyword: q)
+                orderedSites = [cur] + httpSites.filter { $0.key != cur.key }
+            } else {
+                orderedSites = httpSites
             }
-            if results.isEmpty {
-                results = await repo.searchSitesConcurrently(sites: httpSites, keyword: q)
-            }
+            var results = await repo.searchSitesConcurrently(sites: orderedSites, keyword: q)
             if results.isEmpty {
                 results = await repo.searchDoubanSuggest(query: q)
             }
-            vodItems = results
-            if results.isEmpty {
-                vodMessage = "未找到「\(q)」相关影片"
+            searchResultItems = results
+            isSearchingVod = false
+        }
+    }
+
+    @ViewBuilder
+    private func searchResultsPageView(isIPadWide: Bool) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    isShowingSearchResults = false
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                        Text("返回")
+                    }
+                    .font(.system(size: 13.5, weight: .semibold))
+                }
+                Text("搜索结果：\(activeSearchKeyword)")
+                    .font(.system(size: 14.5, weight: .bold))
+                    .lineLimit(1)
+                Spacer()
+                if isSearchingVod {
+                    HStack(spacing: 5) {
+                        ProgressView().scaleEffect(0.75)
+                        Text("\(repo.searchThreads)线程搜索中")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                    }
+                } else {
+                    Text("共 \(searchResultItems.count) 条")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
             }
-            isLoadingVod = false
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+
+            if isSearchingVod && searchResultItems.isEmpty {
+                Spacer()
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在使用 \(repo.searchThreads) 线程并发搜索「\(activeSearchKeyword)」...")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+            } else if searchResultItems.isEmpty {
+                Spacer()
+                Text("未找到「\(activeSearchKeyword)」相关影片")
+                    .font(.system(size: 14))
+                    .foregroundColor(.secondary)
+                Spacer()
+            } else {
+                ScrollView {
+                    let cols = isIPadWide
+                        ? [GridItem(.adaptive(minimum: 132, maximum: 176), spacing: 12)]
+                        : Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+                    LazyVGrid(columns: cols, spacing: 14) {
+                        ForEach(searchResultItems) { item in
+                            Button {
+                                openVodItem(item)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ZStack(alignment: .bottomLeading) {
+                                        TvBoxPosterImageView(urlString: item.vodPic)
+                                            .frame(height: 156)
+                                            .frame(maxWidth: .infinity)
+                                            .clipped()
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                                        if !item.vodRemarks.isEmpty {
+                                            Text(item.vodRemarks)
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.black.opacity(0.68))
+                                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                                                .padding(5)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Text(item.vodName)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Text(item.siteName)
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(.accentColor)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 20)
+                }
+            }
         }
     }
 
@@ -1643,6 +1753,7 @@ private struct TvBoxSettingsSheet: View {
                 Picker("", selection: $tab) {
                     Text("影视源 (\(repo.subscriptions.count))").tag(0)
                     Text("弹幕源 (\(danmakuMgr.sources.count))").tag(1)
+                    Text("通用设置").tag(2)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
@@ -1697,6 +1808,42 @@ private struct TvBoxSettingsSheet: View {
                         }
                     }
                     .listStyle(.insetGrouped)
+                } else if tab == 2 {
+                    Form {
+                        Section {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("多线程并发搜索")
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                    Spacer()
+                                    Text("\(repo.searchThreads) 线程")
+                                        .font(.system(size: 13.5, weight: .bold))
+                                        .foregroundColor(.accentColor)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(repo.searchThreads) },
+                                        set: { repo.setSearchThreads(Int($0.rounded())) }
+                                    ),
+                                    in: 1...32,
+                                    step: 1
+                                )
+                                Stepper(
+                                    "微调线程数：\(repo.searchThreads)",
+                                    value: Binding(
+                                        get: { repo.searchThreads },
+                                        set: { repo.setSearchThreads($0) }
+                                    ),
+                                    in: 1...32
+                                )
+                                .font(.system(size: 13))
+                            }
+                        } header: {
+                            Text("搜索性能")
+                        } footer: {
+                            Text("同时并发搜索多个影视站点，线程越高搜索越快（范围 1 ~ 32，默认 16）。")
+                        }
+                    }
                 } else {
                     List {
                         ForEach(danmakuMgr.sources) { src in

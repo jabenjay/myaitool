@@ -6,6 +6,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -990,10 +992,22 @@ object LegadoBookSourceManager {
         )
     }
 
+
+    fun getSearchThreads(context: Context): Int {
+        val prefs = context.getSharedPreferences("jools_legado_prefs", Context.MODE_PRIVATE)
+        return prefs.getInt("legado_search_threads", 16).coerceIn(1, 32)
+    }
+
+    fun setSearchThreads(context: Context, threads: Int) {
+        val prefs = context.getSharedPreferences("jools_legado_prefs", Context.MODE_PRIVATE)
+        prefs.edit().putInt("legado_search_threads", threads.coerceIn(1, 32)).apply()
+    }
+
     suspend fun searchAllEnabled(
         sources: List<LegadoBookSource>,
         keyword: String,
-        maxSources: Int = 80
+        maxSources: Int = 80,
+        threads: Int = 16
     ): List<LegadoSearchBook> = withContext(Dispatchers.IO) {
         val q = keyword.trim()
         if (q.isBlank()) return@withContext emptyList()
@@ -1008,10 +1022,13 @@ object LegadoBookSourceManager {
         }
         val candidates = (if (usable.isNotEmpty()) usable else sources.filter { it.enabled && it.searchUrl.isNotBlank() })
             .take(maxSources)
+        val sem = Semaphore(threads.coerceIn(1, 32))
         val raw = coroutineScope {
             candidates.map { src ->
                 async {
-                    runCatching { searchSingleSource(src, q) }.getOrElse { emptyList() }
+                    sem.withPermit {
+                        runCatching { searchSingleSource(src, q) }.getOrElse { emptyList() }
+                    }
                 }
             }.awaitAll().flatten()
         }

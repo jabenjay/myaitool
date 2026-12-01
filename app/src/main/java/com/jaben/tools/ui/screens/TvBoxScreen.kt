@@ -310,6 +310,9 @@ fun TvBoxScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
+    var isShowingSearchResults by remember { mutableStateOf(false) }
+    var searchResultItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+    var activeSearchKeyword by remember { mutableStateOf("") }
 
     var selectedDetail by remember { mutableStateOf<VodDetail?>(null) }
     var isLoadingDetail by remember { mutableStateOf(false) }
@@ -332,6 +335,7 @@ fun TvBoxScreen(
 
     // 弹窗状态
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var tvSearchThreads by remember { mutableIntStateOf(repo.getSearchThreads()) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showDanmakuSearchDialog by remember { mutableStateOf(false) }
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
@@ -567,34 +571,24 @@ fun TvBoxScreen(
     fun performSearch(query: String) {
         val q = query.trim()
         if (q.isEmpty()) return
+        activeSearchKeyword = q
+        selectedDetail = null
+        homeTab = 0
+        isShowingSearchResults = true
+        searchResultItems = emptyList()
         scope.launch {
             isSearching = true
-            isLoadingVod = true
-            vodMessage = null
             val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
             val cur = activeSite
-            val results = if (cur != null && cur.isHttpDirectSupported) {
-                val direct = runCatching { repo.searchSite(cur, q) }.getOrDefault(emptyList())
-                if (direct.isNotEmpty()) direct
-                else coroutineScope {
-                    httpSites.take(20).map { s ->
-                        async { runCatching { repo.searchSite(s, q) }.getOrDefault(emptyList()) }
-                    }.awaitAll().flatten()
-                }
+            val orderedSites = if (cur != null && cur.isHttpDirectSupported) {
+                listOf(cur) + httpSites.filterNot { it.key == cur.key }
             } else {
-                coroutineScope {
-                    httpSites.take(20).map { s ->
-                        async { runCatching { repo.searchSite(s, q) }.getOrDefault(emptyList()) }
-                    }.awaitAll().flatten()
-                }
+                httpSites
             }
+            val results = repo.searchSitesConcurrently(orderedSites, q, tvSearchThreads)
             val finalResults = if (results.isEmpty()) repo.searchDoubanSuggest(q) else results
-            vodItems = finalResults
-            if (finalResults.isEmpty()) {
-                vodMessage = "未找到「$q」相关影片"
-            }
+            searchResultItems = finalResults
             isSearching = false
-            isLoadingVod = false
         }
     }
 
@@ -621,7 +615,7 @@ fun TvBoxScreen(
         }
     }
 
-    BackHandler(enabled = isFullscreen || selectedDetail != null) {
+    BackHandler(enabled = isFullscreen || selectedDetail != null || isShowingSearchResults) {
         when {
             isFullscreen -> isFullscreen = false
             selectedDetail != null -> {
@@ -629,6 +623,9 @@ fun TvBoxScreen(
                 resolvedStreamUrl = ""
                 sniffingWebUrl = null
                 danmakuComments = emptyList()
+            }
+            isShowingSearchResults -> {
+                isShowingSearchResults = false
             }
         }
     }
@@ -735,6 +732,8 @@ fun TvBoxScreen(
                                 resolvedStreamUrl = ""
                                 sniffingWebUrl = null
                                 danmakuComments = emptyList()
+                            } else if (isShowingSearchResults) {
+                                isShowingSearchResults = false
                             } else {
                                 onBack()
                             }
@@ -1008,7 +1007,18 @@ fun TvBoxScreen(
                                 }
                             )
                         }
-                        if (homeTab == 1) {
+                        if (isShowingSearchResults) {
+                            TvBoxSearchResultsPage(
+                                keyword = activeSearchKeyword,
+                                items = searchResultItems,
+                                isSearching = isSearching,
+                                searchThreads = tvSearchThreads,
+                                isTablet = isTablet,
+                                onBackToLibrary = { isShowingSearchResults = false },
+                                onClickItem = { openVodItem(it) },
+                                modifier = Modifier.weight(1f).fillMaxWidth()
+                            )
+                        } else if (homeTab == 1) {
                             TvBoxDownloadedTab(
                                 items = videoDownloads,
                                 danmakuMgr = danmakuMgr,
@@ -1435,6 +1445,11 @@ fun TvBoxScreen(
             activeSubId = activeSubId,
             danmakuSources = danmakuSources,
             activeDanmakuSourceId = activeDanmakuSourceId,
+            searchThreads = tvSearchThreads,
+            onSearchThreadsChange = { t ->
+                tvSearchThreads = t
+                repo.setSearchThreads(t)
+            },
             onDismiss = { showSettingsDialog = false },
             onSelectSub = { sub ->
                 repo.setActiveSubscriptionId(sub.id)
@@ -2419,6 +2434,8 @@ private fun TvBoxSettingsDialog(
     activeSubId: String,
     danmakuSources: List<com.jaben.tools.data.DanmakuSource>,
     activeDanmakuSourceId: String,
+    searchThreads: Int,
+    onSearchThreadsChange: (Int) -> Unit,
     onDismiss: () -> Unit,
     onSelectSub: (TvBoxSubscription) -> Unit,
     onAddSub: (String, String) -> Unit,
@@ -2475,9 +2492,71 @@ private fun TvBoxSettingsDialog(
                 ) {
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("影视源 (${subscriptions.size})", maxLines = 1) })
                     Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("弹幕源 (${danmakuSources.size})", maxLines = 1) })
+                    Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("通用设置", maxLines = 1) })
                 }
 
-                if (tab == 0) {
+                if (tab == 2) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("多线程并发搜索", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                                    Text(
+                                        text = "$searchThreads 线程",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Text(
+                                    text = "同时并发搜索多个影视站点，线程越高搜索越快（范围 1 ~ 32，默认 16）。",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Slider(
+                                    value = searchThreads.toFloat(),
+                                    onValueChange = { onSearchThreadsChange(it.roundToInt().coerceIn(1, 32)) },
+                                    valueRange = 1f..32f,
+                                    steps = 30
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onSearchThreadsChange((searchThreads - 1).coerceIn(1, 32)) },
+                                        enabled = searchThreads > 1
+                                    ) { Text("-1") }
+                                    TextButton(onClick = { onSearchThreadsChange(16) }) {
+                                        Text("恢复默认 (16)")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onSearchThreadsChange((searchThreads + 1).coerceIn(1, 32)) },
+                                        enabled = searchThreads < 32
+                                    ) { Text("+1") }
+                                }
+                            }
+                        }
+                    }
+                } else if (tab == 0) {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3220,5 +3299,124 @@ private fun TvBoxDownloadedTab(
                 }
             }
         )
+    }
+}
+
+
+@Composable
+private fun TvBoxSearchResultsPage(
+    keyword: String,
+    items: List<VodItem>,
+    isSearching: Boolean,
+    searchThreads: Int,
+    isTablet: Boolean,
+    onBackToLibrary: () -> Unit,
+    onClickItem: (VodItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TextButton(
+                onClick = onBackToLibrary,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回影视库", modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("返回", fontSize = 13.5.sp)
+            }
+            Text(
+                text = "搜索结果：$keyword",
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = if (isSearching) "${searchThreads}线程搜索中..." else "共 ${items.size} 条",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        if (isSearching && items.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(30.dp), strokeWidth = 2.6.dp)
+                    Text("正在使用 $searchThreads 线程并发搜索「$keyword」...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else if (items.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("未找到「$keyword」相关影片", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = if (isTablet) GridCells.Adaptive(minSize = 136.dp) else GridCells.Fixed(3),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(items, key = { "${it.siteKey}_${it.vodId}_${it.vodName}" }) { item ->
+                    Card(
+                        onClick = { onClickItem(item) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    ) {
+                        Column {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(0.72f)
+                            ) {
+                                TvBoxPosterImage(
+                                    url = item.vodPic,
+                                    contentDescription = item.vodName,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (item.vodRemarks.isNotBlank()) {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.68f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(5.dp)
+                                    ) {
+                                        Text(
+                                            text = item.vodRemarks,
+                                            color = Color.White,
+                                            fontSize = 9.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp)) {
+                                Text(
+                                    text = item.vodName,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = item.siteName,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

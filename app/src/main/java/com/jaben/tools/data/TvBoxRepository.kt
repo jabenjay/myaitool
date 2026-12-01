@@ -3,6 +3,11 @@ package com.jaben.tools.data
 import android.content.Context
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -499,6 +504,33 @@ class TvBoxRepository(context: Context) {
         val fallbackQ = if (typeId.isBlank()) "ac=videolist&pg=$page" else "ac=videolist&t=${URLEncoder.encode(typeId, "UTF-8")}&pg=$page"
         val fallbackRaw = runCatching { httpGetText(appendQuery(site.effectiveApi, fallbackQ)) }.getOrNull().orEmpty()
         return parseVodList(fallbackRaw, site)
+    }
+
+
+    fun getSearchThreads(): Int =
+        prefs.getInt("tvbox_search_threads", 16).coerceIn(1, 32)
+
+    fun setSearchThreads(threads: Int) {
+        prefs.edit().putInt("tvbox_search_threads", threads.coerceIn(1, 32)).apply()
+    }
+
+    suspend fun searchSitesConcurrently(
+        sites: List<TvBoxSite>,
+        keyword: String,
+        threads: Int = getSearchThreads()
+    ): List<VodItem> = withContext(Dispatchers.IO) {
+        val targets = sites.filter { it.isHttpDirectSupported }.take(24)
+        if (targets.isEmpty()) return@withContext emptyList()
+        val sem = Semaphore(threads.coerceIn(1, 32))
+        coroutineScope {
+            targets.map { site ->
+                async {
+                    sem.withPermit {
+                        runCatching { searchSite(site, keyword) }.getOrDefault(emptyList())
+                    }
+                }
+            }.awaitAll().flatten()
+        }
     }
 
     suspend fun searchSite(site: TvBoxSite, keyword: String, page: Int = 1): List<VodItem> {
