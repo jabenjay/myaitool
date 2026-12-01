@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -123,6 +124,7 @@ import com.jaben.tools.tools.git.PushGitEngine
 import java.io.ByteArrayInputStream
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.runtime.mutableStateMapOf
@@ -2475,6 +2477,7 @@ private fun PickerModeButton(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun RepoBrowserEditorDialog(
     engine: PushGitEngine,
@@ -2492,6 +2495,8 @@ private fun RepoBrowserEditorDialog(
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val clipboard = LocalClipboardManager.current
+    var menuTargetPath by remember { mutableStateOf<String?>(null) }
     var editingPath by remember { mutableStateOf<String?>(null) }
     var editingSha by remember { mutableStateOf<String?>(null) }
     var editingText by remember { mutableStateOf("") }
@@ -2665,47 +2670,71 @@ private fun RepoBrowserEditorDialog(
                     ) {
                         items(items, key = { it.path }) { item ->
                             val isDir = item.type == "dir"
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                                    .clickable {
-                                        if (isDir) loadDirectory(item.path) else openFile(item.path)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isDir) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
-                                    contentDescription = null,
-                                    tint = if (isDir) Color(0xFFD97706) else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = item.name,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isDir) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                val updatedLabel = itemDates[item.path]
-                                if (!updatedLabel.isNullOrBlank()) {
-                                    Text(
-                                        text = updatedLabel,
-                                        fontSize = 10.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (isDir) loadDirectory(item.path) else openFile(item.path)
+                                            },
+                                            onLongClick = {
+                                                if (!isDir) {
+                                                    menuTargetPath = item.path
+                                                }
+                                            }
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isDir) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
+                                        contentDescription = null,
+                                        tint = if (isDir) Color(0xFFD97706) else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                }
-                                if (!isDir) {
-                                    val sizeLabel = if (item.size < 1024) "${item.size} B"
-                                    else String.format("%.1f KB", item.size / 1024.0)
                                     Text(
-                                        text = sizeLabel,
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = item.name,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isDir) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    val updatedLabel = itemDates[item.path]
+                                    if (!updatedLabel.isNullOrBlank()) {
+                                        Text(
+                                            text = updatedLabel,
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                        )
+                                    }
+                                    if (!isDir) {
+                                        val sizeLabel = if (item.size < 1024) "${item.size} B"
+                                        else String.format("%.1f KB", item.size / 1024.0)
+                                        Text(
+                                            text = sizeLabel,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = menuTargetPath == item.path,
+                                    onDismissRequest = { menuTargetPath = null }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("复制直链", maxLines = 1) },
+                                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            val rawUrl = engine.buildRawFileUrl(repo, branch, item.path)
+                                            clipboard.setText(AnnotatedString(rawUrl))
+                                            menuTargetPath = null
+                                            Toast.makeText(context, "已复制直链", Toast.LENGTH_SHORT).show()
+                                        }
                                     )
                                 }
                             }
@@ -2733,6 +2762,19 @@ private fun RepoBrowserEditorDialog(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        TextButton(
+                            onClick = {
+                                val rawUrl = engine.buildRawFileUrl(repo, branch, curFile)
+                                clipboard.setText(AnnotatedString(rawUrl))
+                                Toast.makeText(context, "已复制直链", Toast.LENGTH_SHORT).show()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("复制直链", fontSize = 12.sp, maxLines = 1)
+                        }
                     }
 
                     OutlinedTextField(

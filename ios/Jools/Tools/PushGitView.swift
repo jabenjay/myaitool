@@ -1237,13 +1237,26 @@ struct RepoBrowserEditorSheet: View {
     @State private var editingText = ""
     @State private var commitMsg = ""
     @State private var isSaving = false
+    @State private var copyToast: String? = nil
 
     var body: some View {
         NavigationStack {
             Group {
                 if let ePath = editingPath {
                     VStack(spacing: 10) {
-                        Text(ePath).font(.system(size: 12, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: 8) {
+                            Text(ePath).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                            Spacer()
+                            Button {
+                                UIPasteboard.general.string = engine.buildRawFileUrl(repo, branch: branch, path: ePath)
+                                copyToast = "已复制直链"
+                            } label: {
+                                Label("复制直链", systemImage: "doc.on.doc")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                         TextEditor(text: $editingText)
                             .font(.system(size: 12, design: .monospaced))
                             .padding(6)
@@ -1305,9 +1318,22 @@ struct RepoBrowserEditorSheet: View {
                                     }
                                 }
                             }
+                            .contextMenu {
+                                if item.type != "dir" {
+                                    Button {
+                                        UIPasteboard.general.string = engine.buildRawFileUrl(repo, branch: branch, path: item.path)
+                                        copyToast = "已复制直链"
+                                    } label: {
+                                        Label("复制直链", systemImage: "doc.on.doc")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+            }
+            .alert(copyToast ?? "", isPresented: Binding(get: { copyToast != nil }, set: { if !$0 { copyToast = nil } })) {
+                Button("确定", role: .cancel) {}
             }
             .navigationTitle(repo)
             .toolbar {

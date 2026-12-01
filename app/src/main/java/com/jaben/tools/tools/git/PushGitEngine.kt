@@ -1060,6 +1060,17 @@ class PushGitEngine(private val context: Context) {
         }
     }
 
+    fun buildRawFileUrl(
+        ownerRepoInput: String,
+        branch: String,
+        path: String
+    ): String {
+        val repo = runCatching { parseOwnerRepo(ownerRepoInput) }.getOrElse { ownerRepoInput.trim() }
+        val cleanBranch = URLEncoder.encode(branch.trim().ifBlank { "main" }, "UTF-8").replace("+", "%20")
+        val encodedPath = encodeGitHubPath(path)
+        return "https://raw.githubusercontent.com/$repo/$cleanBranch/$encodedPath"
+    }
+
     suspend fun fetchRepoFileText(
         pat: String,
         ownerRepoInput: String,
@@ -1073,9 +1084,14 @@ class PushGitEngine(private val context: Context) {
             val resp = apiRequest("GET", "https://api.github.com/repos/$repo/contents/$encodedPath?ref=$ref", pat, null)
             val obj = JSONObject(resp)
             val size = obj.optLong("size")
-            require(size <= 512L * 1024L) { "文件过大 (>512KB)，暂不支持在线编辑" }
+            require(size <= 100L * 1024L * 1024L) { "文件超过 GitHub 单文件上限 (100MB)，暂不支持在线编辑" }
             val sha = obj.optString("sha")
-            val b64 = obj.optString("content").replace("\n", "")
+            var b64 = obj.optString("content").replace("\n", "").trim()
+            if (b64.isBlank() && sha.isNotBlank()) {
+                // 超过 1MB 时 GitHub Contents API 不直接返回 content，改用 Git Blobs API 拉取
+                val blobResp = apiRequest("GET", "https://api.github.com/repos/$repo/git/blobs/$sha", pat, null)
+                b64 = JSONObject(blobResp).optString("content").replace("\n", "").trim()
+            }
             val text = String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
             sha to text
         }
@@ -1142,7 +1158,7 @@ class PushGitEngine(private val context: Context) {
             }
             useCaches = false
             connectTimeout = 15000
-            readTimeout = 20000
+            readTimeout = 120000
             if (method == "GET") {
                 setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
                 setRequestProperty("Pragma", "no-cache")

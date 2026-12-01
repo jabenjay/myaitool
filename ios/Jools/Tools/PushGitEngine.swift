@@ -564,12 +564,24 @@ final class PushGitEngine: ObservableObject {
         return out
     }
 
+    func buildRawFileUrl(_ repo: String, branch: String, path: String) -> String {
+        let cleanBranch = (branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "main" : branch.trimmingCharacters(in: .whitespacesAndNewlines))
+            .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "main"
+        let encodedPath = path.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }.joined(separator: "/")
+        return "https://raw.githubusercontent.com/\(repo)/\(cleanBranch)/\(encodedPath)"
+    }
+
     func fetchRepoFileText(_ pat: String, repo: String, branch: String, path: String) async throws -> (String, String) {
         let encodedPath = path.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }.joined(separator: "/")
         let data = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/contents/\(encodedPath)?ref=\(branch)", pat: pat, body: nil)
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let sha = (obj?["sha"] as? String) ?? ""
-        let b64 = (obj?["content"] as? String ?? "").replacingOccurrences(of: "\n", with: "")
+        var b64 = (obj?["content"] as? String ?? "").replacingOccurrences(of: "\n", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if b64.isEmpty && !sha.isEmpty {
+            let blobData = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/git/blobs/\(sha)", pat: pat, body: nil)
+            let blobObj = try JSONSerialization.jsonObject(with: blobData) as? [String: Any]
+            b64 = (blobObj?["content"] as? String ?? "").replacingOccurrences(of: "\n", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         guard let raw = Data(base64Encoded: b64), let text = String(data: raw, encoding: .utf8) else {
             throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法解码文件内容"])
         }
