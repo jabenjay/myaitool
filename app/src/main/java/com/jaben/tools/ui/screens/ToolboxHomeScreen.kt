@@ -20,6 +20,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -137,7 +139,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -405,7 +410,6 @@ fun ToolboxHomeScreen(
                 verticalArrangement = Arrangement.spacedBy(if (columns >= 3) 10.dp else 12.dp)
             ) {
                 itemsIndexed(effectiveItems, key = { _, item -> item.id }) { idx, item ->
-                    val interactionSource = remember { MutableInteractionSource() }
                     val corner = if (columns >= 3) 20.dp else 26.dp
                     val isDragging = draggedId == item.id
                     val isBlinkingDim = mergeTargetId == item.id && (mergeBlinkStep == 1 || mergeBlinkStep == 3)
@@ -450,6 +454,8 @@ fun ToolboxHomeScreen(
                         label = "toolBlinkAlpha"
                     )
 
+                    val latestItem by rememberUpdatedState(item)
+                    val latestDisplayTitle by rememberUpdatedState(displayTitle)
                     val phaseSign = if (idx % 2 == 0) 1f else -1f
 
                     Box(
@@ -469,161 +475,223 @@ fun ToolboxHomeScreen(
                                     Modifier
                                 }
                             )
-                            // 未进入编辑模式：长按只触发晃动（松手后再拖动才可移动）；点击直接打开
-                            .then(
-                                if (!isEditMode) {
-                                    Modifier.pointerInput(item.id) {
-                                        detectTapGestures(
-                                            onLongPress = {
-                                                isEditMode = true
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            onTap = {
+                            // 统一手势：未编辑时短按打开、长按进入编辑且不松手可直接拖动；编辑态下短按改名/开文件夹、拖动排序或合并
+                            .pointerInput(item.id) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val touchSlop = viewConfiguration.touchSlop
+                                    var pointerId = down.id
+                                    var totalDelta = Offset.Zero
+                                    var startedDrag = false
+                                    var upChange: PointerInputChange? = null
+
+                                    if (!isEditMode) {
+                                        val timedOut = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == pointerId }
+                                                    ?: event.changes.firstOrNull { it.pressed }
+                                                if (change == null || !change.pressed) {
+                                                    upChange = change
+                                                    return@withTimeoutOrNull false
+                                                }
+                                                pointerId = change.id
+                                                totalDelta += change.positionChange()
+                                                if (totalDelta.getDistance() > touchSlop) {
+                                                    return@withTimeoutOrNull false
+                                                }
+                                            }
+                                            @Suppress("UNREACHABLE_CODE")
+                                            false
+                                        }
+
+                                        if (timedOut == null) {
+                                            isEditMode = true
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+
+                                            var dragTriggerDelta = Offset.Zero
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == pointerId }
+                                                    ?: event.changes.firstOrNull { it.pressed }
+                                                if (change == null || !change.pressed) {
+                                                    break
+                                                }
+                                                pointerId = change.id
+                                                dragTriggerDelta += change.positionChange()
+                                                if (dragTriggerDelta.getDistance() > touchSlop * 0.6f) {
+                                                    change.consume()
+                                                    startedDrag = true
+                                                    break
+                                                }
+                                            }
+                                        } else {
+                                            val up = upChange
+                                            if (up != null && !up.isConsumed && totalDelta.getDistance() <= touchSlop) {
                                                 if (item.isFolder) {
                                                     openedFolderId = item.id
                                                 } else {
-                                                    onOpenTool(item.toolId)
+                                                    onOpenTool(latestItem.toolId)
                                                 }
                                             }
-                                        )
+                                            return@awaitEachGesture
+                                        }
+                                    } else {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                                ?: event.changes.firstOrNull { it.pressed }
+                                            if (change == null || !change.pressed) {
+                                                upChange = change
+                                                break
+                                            }
+                                            pointerId = change.id
+                                            totalDelta += change.positionChange()
+                                            if (totalDelta.getDistance() > touchSlop) {
+                                                change.consume()
+                                                startedDrag = true
+                                                break
+                                            }
+                                        }
+
+                                        if (!startedDrag) {
+                                            val up = upChange
+                                            if (up != null && !up.isConsumed && draggedId == null) {
+                                                if (item.isFolder) {
+                                                    openedFolderId = item.id
+                                                } else {
+                                                    openCustomizeFor(latestItem.id, latestDisplayTitle)
+                                                }
+                                            }
+                                            return@awaitEachGesture
+                                        }
                                     }
-                                } else {
-                                    // 已进入编辑模式：松手后再次按下拖动即可排序或拖到中心合并文件夹；点击编辑名称/图标或打开文件夹
-                                    Modifier
-                                        .pointerInput(item.id, effectiveItems.size) {
-                                            detectDragGestures(
-                                                onDragStart = {
-                                                    draggedId = item.id
-                                                    onDragActiveChange(true)
-                                                    dragOffset = Offset.Zero
-                                                    mergeTargetId = null
-                                                    lastSwapTimeMs = 0L
+
+                                    if (!startedDrag) return@awaitEachGesture
+
+                                    draggedId = item.id
+                                    onDragActiveChange(true)
+                                    dragOffset = Offset.Zero
+                                    mergeTargetId = null
+                                    mergeReadyTargetId = null
+                                    edgeHoverTargetId = null
+                                    lastSwapTimeMs = 0L
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                                ?: event.changes.firstOrNull { it.pressed }
+                                            if (change == null || !change.pressed) {
+                                                val targetM = mergeReadyTargetId
+                                                val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                                                val dInfo = visibleItems.firstOrNull { it.key == item.id }
+                                                val tInfo = targetM?.let { tid -> visibleItems.firstOrNull { it.key == tid } }
+                                                if (dInfo != null && tInfo != null && dInfo.index != tInfo.index) {
+                                                    latestOnMerge(dInfo.index, tInfo.index)
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                },
-                                                onDragEnd = {
-                                                    val targetM = mergeReadyTargetId
-                                                    val visibleItems = gridState.layoutInfo.visibleItemsInfo
-                                                    val dInfo = visibleItems.firstOrNull { it.key == item.id }
-                                                    val tInfo = targetM?.let { tid -> visibleItems.firstOrNull { it.key == tid } }
-                                                    if (dInfo != null && tInfo != null && dInfo.index != tInfo.index) {
-                                                        latestOnMerge(dInfo.index, tInfo.index)
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    }
-                                                    draggedId = null
-                                                    mergeTargetId = null
-                                                    mergeReadyTargetId = null
-                                                    onDragActiveChange(false)
-                                                    dragOffset = Offset.Zero
-                                                },
-                                                onDragCancel = {
-                                                    draggedId = null
-                                                    mergeTargetId = null
-                                                    mergeReadyTargetId = null
-                                                    onDragActiveChange(false)
-                                                    dragOffset = Offset.Zero
-                                                },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    dragOffset += dragAmount
+                                                }
+                                                break
+                                            }
+                                            pointerId = change.id
+                                            val dragAmount = change.positionChange()
+                                            if (dragAmount != Offset.Zero) {
+                                                change.consume()
+                                                dragOffset += dragAmount
 
-                                                    val visibleItems = gridState.layoutInfo.visibleItemsInfo
-                                                    val draggedInfo = visibleItems.firstOrNull { it.key == item.id } ?: return@detectDragGestures
+                                                val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                                                val draggedInfo = visibleItems.firstOrNull { it.key == item.id } ?: continue
 
-                                                    val draggedCenter = Offset(
-                                                        x = draggedInfo.offset.x + draggedInfo.size.width / 2f + dragOffset.x,
-                                                        y = draggedInfo.offset.y + draggedInfo.size.height / 2f + dragOffset.y
-                                                    )
+                                                val draggedCenter = Offset(
+                                                    x = draggedInfo.offset.x + draggedInfo.size.width / 2f + dragOffset.x,
+                                                    y = draggedInfo.offset.y + draggedInfo.size.height / 2f + dragOffset.y
+                                                )
 
-                                                    val targetInfo = visibleItems.firstOrNull { info ->
-                                                        info.key != item.id &&
-                                                            draggedCenter.x >= info.offset.x &&
-                                                            draggedCenter.x <= info.offset.x + info.size.width &&
-                                                            draggedCenter.y >= info.offset.y &&
-                                                            draggedCenter.y <= info.offset.y + info.size.height
-                                                    }
+                                                val targetInfo = visibleItems.firstOrNull { info ->
+                                                    info.key != item.id &&
+                                                        draggedCenter.x >= info.offset.x &&
+                                                        draggedCenter.x <= info.offset.x + info.size.width &&
+                                                        draggedCenter.y >= info.offset.y &&
+                                                        draggedCenter.y <= info.offset.y + info.size.height
+                                                }
 
-                                                    val now = SystemClock.elapsedRealtime()
-                                                    if (targetInfo != null) {
-                                                        val tKey = targetInfo.key as? String
-                                                        val cx = targetInfo.offset.x + targetInfo.size.width / 2f
-                                                        val cy = targetInfo.offset.y + targetInfo.size.height / 2f
-                                                        val inCenterMergeZone =
-                                                            kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.32f &&
-                                                            kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.32f
+                                                val now = SystemClock.elapsedRealtime()
+                                                if (targetInfo != null) {
+                                                    val tKey = targetInfo.key as? String
+                                                    val cx = targetInfo.offset.x + targetInfo.size.width / 2f
+                                                    val cy = targetInfo.offset.y + targetInfo.size.height / 2f
+                                                    val inCenterMergeZone =
+                                                        kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.32f &&
+                                                        kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.32f
 
-                                                        if (inCenterMergeZone) {
-                                                            if (mergeTargetId != tKey) {
-                                                                mergeTargetId = tKey
-                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            }
+                                                    if (inCenterMergeZone) {
+                                                        if (mergeTargetId != tKey) {
+                                                            mergeTargetId = tKey
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        }
+                                                        edgeHoverTargetId = null
+                                                    } else {
+                                                        mergeTargetId = null
+                                                        if (edgeHoverTargetId != tKey) {
+                                                            edgeHoverTargetId = tKey
+                                                            edgeHoverStartMs = now
+                                                        } else if (targetInfo.index != draggedInfo.index &&
+                                                            now - edgeHoverStartMs >= 115L &&
+                                                            now - lastSwapTimeMs > 140L
+                                                        ) {
+                                                            lastSwapTimeMs = now
                                                             edgeHoverTargetId = null
-                                                        } else {
-                                                            mergeTargetId = null
-                                                            if (edgeHoverTargetId != tKey) {
-                                                                edgeHoverTargetId = tKey
-                                                                edgeHoverStartMs = now
-                                                            } else if (targetInfo.index != draggedInfo.index &&
-                                                                now - edgeHoverStartMs >= 115L &&
-                                                                now - lastSwapTimeMs > 140L
-                                                            ) {
+                                                            latestOnMove(draggedInfo.index, targetInfo.index)
+                                                            dragOffset += Offset(
+                                                                x = (draggedInfo.offset.x - targetInfo.offset.x).toFloat(),
+                                                                y = (draggedInfo.offset.y - targetInfo.offset.y).toFloat()
+                                                            )
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        }
+                                                    }
+                                                } else {
+                                                    mergeTargetId = null
+                                                    edgeHoverTargetId = null
+                                                    if (now - lastSwapTimeMs > 140L) {
+                                                        val nearest = visibleItems
+                                                            .filter { it.key != item.id }
+                                                            .minByOrNull { info ->
+                                                                val cx = info.offset.x + info.size.width / 2f
+                                                                val cy = info.offset.y + info.size.height / 2f
+                                                                kotlin.math.hypot((draggedCenter.x - cx).toDouble(), (draggedCenter.y - cy).toDouble())
+                                                            }
+                                                        if (nearest != null && nearest.index != draggedInfo.index) {
+                                                            val ncx = nearest.offset.x + nearest.size.width / 2f
+                                                            val ncy = nearest.offset.y + nearest.size.height / 2f
+                                                            val dcx = draggedInfo.offset.x + draggedInfo.size.width / 2f
+                                                            val dcy = draggedInfo.offset.y + draggedInfo.size.height / 2f
+                                                            val distToNearest = kotlin.math.hypot((draggedCenter.x - ncx).toDouble(), (draggedCenter.y - ncy).toDouble())
+                                                            val distToSelf = kotlin.math.hypot((draggedCenter.x - dcx).toDouble(), (draggedCenter.y - dcy).toDouble())
+                                                            if (distToNearest < distToSelf) {
                                                                 lastSwapTimeMs = now
-                                                                edgeHoverTargetId = null
-                                                                latestOnMove(draggedInfo.index, targetInfo.index)
+                                                                latestOnMove(draggedInfo.index, nearest.index)
                                                                 dragOffset += Offset(
-                                                                    x = (draggedInfo.offset.x - targetInfo.offset.x).toFloat(),
-                                                                    y = (draggedInfo.offset.y - targetInfo.offset.y).toFloat()
+                                                                    x = (draggedInfo.offset.x - nearest.offset.x).toFloat(),
+                                                                    y = (draggedInfo.offset.y - nearest.offset.y).toFloat()
                                                                 )
                                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                             }
                                                         }
-                                                    } else {
-                                                        // 在图标之间的缝隙处：立刻与最近的目标图标换位排序
-                                                        mergeTargetId = null
-                                                        edgeHoverTargetId = null
-                                                        if (now - lastSwapTimeMs > 140L) {
-                                                            val nearest = visibleItems
-                                                                .filter { it.key != item.id }
-                                                                .minByOrNull { info ->
-                                                                    val cx = info.offset.x + info.size.width / 2f
-                                                                    val cy = info.offset.y + info.size.height / 2f
-                                                                    kotlin.math.hypot((draggedCenter.x - cx).toDouble(), (draggedCenter.y - cy).toDouble())
-                                                                }
-                                                            if (nearest != null && nearest.index != draggedInfo.index) {
-                                                                val ncx = nearest.offset.x + nearest.size.width / 2f
-                                                                val ncy = nearest.offset.y + nearest.size.height / 2f
-                                                                val dcx = draggedInfo.offset.x + draggedInfo.size.width / 2f
-                                                                val dcy = draggedInfo.offset.y + draggedInfo.size.height / 2f
-                                                                val distToNearest = kotlin.math.hypot((draggedCenter.x - ncx).toDouble(), (draggedCenter.y - ncy).toDouble())
-                                                                val distToSelf = kotlin.math.hypot((draggedCenter.x - dcx).toDouble(), (draggedCenter.y - dcy).toDouble())
-                                                                if (distToNearest < distToSelf) {
-                                                                    lastSwapTimeMs = now
-                                                                    latestOnMove(draggedInfo.index, nearest.index)
-                                                                    dragOffset += Offset(
-                                                                        x = (draggedInfo.offset.x - nearest.offset.x).toFloat(),
-                                                                        y = (draggedInfo.offset.y - nearest.offset.y).toFloat()
-                                                                    )
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                }
-                                                            }
-                                                        }
                                                     }
-                                                }
-                                            )
-                                        }
-                                        .clickable(
-                                            interactionSource = interactionSource,
-                                            indication = null
-                                        ) {
-                                            if (draggedId == null) {
-                                                if (item.isFolder) {
-                                                    openedFolderId = item.id
-                                                } else {
-                                                    openCustomizeFor(item.id, displayTitle)
                                                 }
                                             }
                                         }
+                                    } finally {
+                                        draggedId = null
+                                        mergeTargetId = null
+                                        mergeReadyTargetId = null
+                                        edgeHoverTargetId = null
+                                        onDragActiveChange(false)
+                                        dragOffset = Offset.Zero
+                                    }
                                 }
-                            )
+                            }
                     ) {
                         Card(
                             shape = RoundedCornerShape(corner),
