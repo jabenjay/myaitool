@@ -295,6 +295,45 @@ final class PushGitEngine: ObservableObject {
         }
     }
 
+    func getWorkflowRun(_ pat: String, repo: String, runId: Int64) async throws -> WorkflowRunInfo {
+        let data = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/actions/runs/\(runId)", pat: pat, body: nil)
+        guard let r = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = r["id"] as? Int64 else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "解析构建状态失败"])
+        }
+        return WorkflowRunInfo(
+            id: id,
+            runNumber: (r["run_number"] as? Int) ?? 0,
+            name: (r["name"] as? String) ?? "",
+            status: (r["status"] as? String) ?? "",
+            conclusion: (r["conclusion"] as? String) ?? "",
+            branch: (r["head_branch"] as? String) ?? "",
+            createdAt: (r["created_at"] as? String) ?? "",
+            htmlUrl: (r["html_url"] as? String) ?? "",
+            runStartedAt: (r["run_started_at"] as? String) ?? "",
+            updatedAt: (r["updated_at"] as? String) ?? ""
+        )
+    }
+
+    func downloadRunLogsZip(_ pat: String, repo: String, runId: Int64) async throws -> Data {
+        guard let url = URL(string: "https://api.github.com/repos/\(repo)/actions/runs/\(runId)/logs") else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效的日志地址"])
+        }
+        var req = URLRequest(url: url, timeoutInterval: 120)
+        req.setValue("Bearer \(pat.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Jools-PushGit/1.0", forHTTPHeaderField: "User-Agent")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 404 || code == 410 {
+            throw NSError(domain: "PushGit", code: code, userInfo: [NSLocalizedDescriptionKey: "日志暂未生成或已过期"])
+        }
+        guard (200...299).contains(code) else {
+            throw NSError(domain: "PushGit", code: code, userInfo: [NSLocalizedDescriptionKey: "获取日志失败 (HTTP \(code))"])
+        }
+        return data
+    }
+
     func cancelWorkflowRun(_ pat: String, repo: String, runId: Int64) async throws {
         _ = try await apiRequest(method: "POST", urlStr: "https://api.github.com/repos/\(repo)/actions/runs/\(runId)/cancel", pat: pat, body: [:])
     }

@@ -725,6 +725,85 @@ class PushGitEngine(private val context: Context) {
         }
     }
 
+    suspend fun getWorkflowRun(
+        pat: String,
+        ownerRepoInput: String,
+        runId: Long
+    ): Result<WorkflowRunInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val repo = parseOwnerRepo(ownerRepoInput)
+            val resp = apiRequest(
+                "GET",
+                "https://api.github.com/repos/$repo/actions/runs/$runId?_t=${System.currentTimeMillis()}",
+                pat,
+                null
+            )
+            val obj = JSONObject(resp)
+            WorkflowRunInfo(
+                id = obj.optLong("id"),
+                runNumber = obj.optInt("run_number"),
+                name = obj.optString("name"),
+                status = obj.optString("status"),
+                conclusion = obj.optString("conclusion"),
+                branch = obj.optString("head_branch"),
+                createdAt = obj.optString("created_at"),
+                htmlUrl = obj.optString("html_url"),
+                runStartedAt = obj.optString("run_started_at"),
+                updatedAt = obj.optString("updated_at")
+            )
+        }
+    }
+
+    suspend fun downloadRunLogsZip(
+        pat: String,
+        ownerRepoInput: String,
+        runId: Long
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val repo = parseOwnerRepo(ownerRepoInput)
+            val conn = (URL("https://api.github.com/repos/$repo/actions/runs/$runId/logs").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 20000
+                readTimeout = 60000
+                instanceFollowRedirects = false
+                setRequestProperty("Authorization", "Bearer ${pat.trim()}")
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                setRequestProperty("User-Agent", "Jools-PushGit/1.0")
+            }
+            val code = conn.responseCode
+            val redirectUrl = if (code in 300..399) conn.getHeaderField("Location") else null
+            if (!redirectUrl.isNullOrBlank()) {
+                conn.disconnect()
+                val dlConn = (URL(redirectUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 20000
+                    readTimeout = 60000
+                    instanceFollowRedirects = true
+                }
+                return@runCatching try {
+                    val dlCode = dlConn.responseCode
+                    if (dlCode !in 200..299) throw IllegalStateException("下载日志失败 (HTTP $dlCode)")
+                    dlConn.inputStream.use { it.readBytes() }
+                } finally {
+                    dlConn.disconnect()
+                }
+            }
+            try {
+                if (code == 404 || code == 410) {
+                    throw IllegalStateException("日志暂未生成或已过期")
+                }
+                if (code !in 200..299) {
+                    val errText = conn.errorStream?.bufferedReader()?.readText().orEmpty()
+                    throw IllegalStateException("获取日志失败 (HTTP $code) ${errText.take(120)}")
+                }
+                conn.inputStream.use { it.readBytes() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
     private fun fetchSingleJobLog(repo: String, pat: String, jobId: Long): String? {
         // GitHub returns 302 redirect to a pre-signed Azure blob URL (must not send Authorization header to Azure)
         val conn = (URL("https://api.github.com/repos/$repo/actions/jobs/$jobId/logs").openConnection() as HttpURLConnection).apply {

@@ -381,7 +381,7 @@ final class TvBoxRepository: ObservableObject {
                 return Int(ratio * 350.0)
             }
         }
-        let normExtra = normalizeSearchText("\(item.vodActor) \(item.vodDirector) \(item.vodRemarks)")
+        let normExtra = normalizeSearchText("\(item.vodActor) \(item.vodRemarks)")
         if normExtra.contains(normKw) {
             return 320
         }

@@ -367,7 +367,21 @@ struct PushGitView: View {
                 repo: targetRepo,
                 initialRuns: workflowRuns,
                 targetRunId: focusHistoryRunId,
-                focusTrigger: focusHistoryTrigger
+                focusTrigger: focusHistoryTrigger,
+                onRebuild: { run in
+                    showHistorySheet = false
+                    if let matched = workflows.first(where: { $0.name == run.name }) ?? workflows.first {
+                        selectedWorkflow = matched
+                    }
+                    Task {
+                        if workflows.isEmpty {
+                            let wfs = (try? await engine.listWorkflows(pat, repo: targetRepo)) ?? []
+                            workflows = wfs
+                            selectedWorkflow = wfs.first(where: { $0.name == run.name }) ?? wfs.first
+                        }
+                        await openWorkflowDialog()
+                    }
+                }
             )
         }
         .alert("确认取消构建", isPresented: Binding(get: { pendingCancelRun != nil }, set: { if !$0 { pendingCancelRun = nil } })) {
@@ -1270,6 +1284,7 @@ struct BuildHistorySheet: View {
     let initialRuns: [WorkflowRunInfo]
     let targetRunId: Int64?
     let focusTrigger: UUID
+    var onRebuild: ((WorkflowRunInfo) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var runs: [WorkflowRunInfo] = []
@@ -1277,8 +1292,9 @@ struct BuildHistorySheet: View {
     @State private var hasMore = true
     @State private var isLoadingMore = false
     @State private var expandedRunId: Int64?
-    @State private var logsCache: [Int64: String] = [:]
-    @State private var pendingOversizedLog: (run: WorkflowRunInfo, text: String)?
+    @State private var refreshingRunId: Int64?
+    @State private var fetchingLogRunId: Int64?
+    @State private var pendingSaveZip: (run: WorkflowRunInfo, data: Data)?
     @State private var saveToastMessage: String?
     @State private var customLogFolderUrl: URL?
     @State private var showLogDirPicker = false
@@ -1297,7 +1313,7 @@ struct BuildHistorySheet: View {
                                 if expandedRunId == run.id {
                                     expandedRunId = nil
                                 } else {
-                                    expandAndFetchLog(for: run)
+                                    expandedRunId = run.id
                                 }
                             } label: {
                             let isActiveRun = run.status != "completed"
@@ -1342,55 +1358,36 @@ struct BuildHistorySheet: View {
                         .buttonStyle(.plain)
 
                         if expandedRunId == run.id {
-                            let logText = logsCache[run.id] ?? ""
-                            let lines = logText.isEmpty ? [] : logText.components(separatedBy: .newlines)
-                            let isOversized = lines.count > 500
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(logText.isEmpty ? "正在拉取日志..." : "日志 (\(lines.count) 行)")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(.accentColor)
-                                    Spacer()
-                                    if !logText.isEmpty {
-                                        Button("刷新") {
-                                            logsCache.removeValue(forKey: run.id)
-                                            expandAndFetchLog(for: run, forceRefresh: true)
-                                        }
-                                        .font(.system(size: 11))
-                                        if !isOversized {
-                                            Button("复制") { UIPasteboard.general.string = logText }
-                                                .font(.system(size: 11))
-                                        }
-                                        Button("保存 .txt") {
-                                            saveLogToAppFolder(logText, runNumber: run.runNumber)
-                                        }
-                                        .font(.system(size: 11))
-                                    }
+                            let isRefreshingThis = refreshingRunId == run.id
+                            let isFetchingLogThis = fetchingLogRunId == run.id
+                            VStack(alignment: .trailing, spacing: 8) {
+                                if isRefreshingThis || isFetchingLogThis {
+                                    ProgressView()
+                                        .progressViewStyle(.linear)
                                 }
-                                if isOversized {
-                                    Text("日志内容过多（共 \(lines.count) 行，超过 500 行）无法展示，请保存为 TXT 文件到本地查看。")
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(.secondary)
-                                } else if !lines.isEmpty {
-                                    ScrollView {
-                                        LazyVStack(alignment: .leading, spacing: 2) {
-                                            ForEach(Array(lines.enumerated()), id: \.offset) { idx, l in
-                                                HStack(alignment: .top, spacing: 6) {
-                                                    Text("\(idx + 1)")
-                                                        .font(.system(size: 9.5, design: .monospaced))
-                                                        .foregroundColor(.secondary)
-                                                        .frame(width: 28, alignment: .trailing)
-                                                    Text(l)
-                                                        .font(.system(size: 10, design: .monospaced))
-                                                        .textSelection(.enabled)
-                                                }
-                                            }
-                                        }
+                                HStack(spacing: 10) {
+                                    Spacer()
+                                    Button("刷新") {
+                                        refreshSingleRun(run)
                                     }
-                                    .frame(maxHeight: 220)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .disabled(isRefreshingThis)
+
+                                    Button("再次构建") {
+                                        onRebuild?(run)
+                                    }
+                                    .font(.system(size: 12, weight: .medium))
+
+                                    Button("获取日志") {
+                                        downloadFullZipLog(for: run)
+                                    }
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(isFetchingLogThis)
                                 }
                             }
-                            .padding(8)
+                            .padding(10)
                             .background(Color.primary.opacity(0.05))
                             .cornerRadius(8)
                         }
@@ -1472,20 +1469,20 @@ struct BuildHistorySheet: View {
                 }
             }
             .overlay {
-                if let item = pendingOversizedLog {
-                    let fileName = "workflow_run_\(item.run.runNumber)_log.txt"
+                if let item = pendingSaveZip {
+                    let fileName = "logs_\(item.run.id).zip"
                     let displayPath = customLogFolderUrl.map { "\($0.lastPathComponent)/\(fileName)" } ?? "Jools/files/\(fileName)"
                     ZStack {
                         Color.black.opacity(0.38)
                             .ignoresSafeArea()
                             .onTapGesture {
-                                pendingOversizedLog = nil
+                                pendingSaveZip = nil
                                 customLogFolderUrl = nil
                             }
                         VStack(alignment: .leading, spacing: 14) {
-                            Text("提示")
+                            Text("保存完整日志")
                                 .font(.system(size: 18, weight: .semibold))
-                            Text("日志内容过多，无法展示，是否保存日志文件到本地？")
+                            Text("已获取完整日志压缩包（\(item.data.count / 1024) KB），是否保存到本地？")
                                 .font(.system(size: 14))
                                 .foregroundColor(.secondary)
                             Button {
@@ -1518,17 +1515,17 @@ struct BuildHistorySheet: View {
                             HStack(spacing: 12) {
                                 Spacer()
                                 Button("取消") {
-                                    pendingOversizedLog = nil
+                                    pendingSaveZip = nil
                                     customLogFolderUrl = nil
                                 }
                                 .foregroundColor(.secondary)
                                 Button("确认保存") {
                                     if let folder = customLogFolderUrl {
-                                        saveLogToCustomFolder(item.text, folderUrl: folder, runNumber: item.run.runNumber)
+                                        saveZipToCustomFolder(item.data, folderUrl: folder, fileName: fileName)
                                     } else {
-                                        saveLogToAppFolder(item.text, runNumber: item.run.runNumber)
+                                        saveZipToAppFolder(item.data, fileName: fileName)
                                     }
-                                    pendingOversizedLog = nil
+                                    pendingSaveZip = nil
                                     customLogFolderUrl = nil
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -1564,16 +1561,41 @@ struct BuildHistorySheet: View {
         }
     }
 
-    private func saveLogToCustomFolder(_ text: String, folderUrl: URL, runNumber: Int) {
+    private func refreshSingleRun(_ run: WorkflowRunInfo) {
+        guard !pat.isEmpty, refreshingRunId == nil else { return }
+        refreshingRunId = run.id
+        Task {
+            do {
+                let updated = try await engine.getWorkflowRun(pat, repo: repo, runId: run.id)
+                if let idx = runs.firstIndex(where: { $0.id == updated.id }) {
+                    runs[idx] = updated
+                }
+            } catch {
+                saveToastMessage = "刷新状态失败: \(error.localizedDescription)"
+            }
+            if refreshingRunId == run.id { refreshingRunId = nil }
+        }
+    }
+
+    private func downloadFullZipLog(for run: WorkflowRunInfo) {
+        guard !pat.isEmpty, fetchingLogRunId == nil else { return }
+        fetchingLogRunId = run.id
+        Task {
+            do {
+                let data = try await engine.downloadRunLogsZip(pat, repo: repo, runId: run.id)
+                pendingSaveZip = (run, data)
+            } catch {
+                saveToastMessage = error.localizedDescription
+            }
+            if fetchingLogRunId == run.id { fetchingLogRunId = nil }
+        }
+    }
+
+    private func saveZipToCustomFolder(_ data: Data, folderUrl: URL, fileName: String) {
         let acc = folderUrl.startAccessingSecurityScopedResource()
         defer { if acc { folderUrl.stopAccessingSecurityScopedResource() } }
-        let fileName = "workflow_run_\(runNumber)_log.txt"
         let outUrl = folderUrl.appendingPathComponent(fileName)
         do {
-            guard let data = text.data(using: .utf8) else {
-                saveToastMessage = "保存失败：文本编码异常"
-                return
-            }
             try data.write(to: outUrl, options: .atomic)
             saveToastMessage = "已保存至 \(folderUrl.lastPathComponent)/\(fileName)"
         } catch {
@@ -1581,19 +1603,14 @@ struct BuildHistorySheet: View {
         }
     }
 
-    private func saveLogToAppFolder(_ text: String, runNumber: Int) {
+    private func saveZipToAppFolder(_ data: Data, fileName: String) {
         let fm = FileManager.default
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
         let filesDir = docs.appendingPathComponent("files", isDirectory: true)
-        let fileName = "workflow_run_\(runNumber)_log.txt"
         let outUrl = filesDir.appendingPathComponent(fileName)
         do {
             if !fm.fileExists(atPath: filesDir.path) {
                 try fm.createDirectory(at: filesDir, withIntermediateDirectories: true)
-            }
-            guard let data = text.data(using: .utf8) else {
-                saveToastMessage = "保存失败：文本编码异常"
-                return
             }
             try data.write(to: outUrl, options: .atomic)
             saveToastMessage = "已保存至 文件 -> 我的 iPhone -> Jools -> files -> \(fileName)"
@@ -1610,28 +1627,11 @@ struct BuildHistorySheet: View {
         return p.date(from: iso)
     }
 
-    private func expandAndFetchLog(for run: WorkflowRunInfo, forceRefresh: Bool = false) {
-        expandedRunId = run.id
-        if !forceRefresh, let existing = logsCache[run.id] {
-            if existing.components(separatedBy: .newlines).count > 500 {
-                pendingOversizedLog = (run, existing)
-            }
-            return
-        }
-        Task {
-            let fetched = (try? await engine.fetchRunLog(pat, repo: repo, runId: run.id)) ?? "获取日志失败"
-            logsCache[run.id] = fetched
-            if expandedRunId == run.id && fetched.components(separatedBy: .newlines).count > 500 {
-                pendingOversizedLog = (run, fetched)
-            }
-        }
-    }
-
     private func triggerFocusIfNeeded(proxy: ScrollViewProxy) {
         guard let targetId = pendingFocusRunId,
-              let targetRun = runs.first(where: { $0.id == targetId }) else { return }
+              runs.contains(where: { $0.id == targetId }) else { return }
         pendingFocusRunId = nil
-        expandAndFetchLog(for: targetRun, forceRefresh: true)
+        expandedRunId = targetId
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 160_000_000)
             withAnimation(.easeInOut(duration: 0.35)) {

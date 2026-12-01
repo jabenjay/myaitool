@@ -1398,12 +1398,12 @@ fun PushGitScreen(
                 }
             }
         }
-        val historyLogsCache = remember { mutableStateMapOf<Long, String>() }
+        var refreshingRunId by remember { mutableStateOf<Long?>(null) }
         var loadingLogRunId by remember { mutableStateOf<Long?>(null) }
         val historyListState = rememberLazyListState()
         var flashingRunId by remember { mutableStateOf<Long?>(null) }
         val flashAlpha = remember { Animatable(0f) }
-        var pendingSaveOversizedRun by remember { mutableStateOf<Pair<WorkflowRunInfo, String>?>(null) }
+        var pendingSaveZipRun by remember { mutableStateOf<Pair<WorkflowRunInfo, ByteArray>?>(null) }
         var customLogTreeUri by remember { mutableStateOf<Uri?>(null) }
         var customLogDirLabel by remember { mutableStateOf<String?>(null) }
         val logDirPicker = rememberLauncherForActivityResult(
@@ -1446,26 +1446,7 @@ fun PushGitScreen(
                     flashingRunId = null
                 }
             }
-            if (pat.isNotBlank() && targetRepo.isNotBlank()) {
-                scope.launch {
-                    loadingLogRunId = targetId
-                    try {
-                        engine.fetchFailedRunLog(pat, targetRepo, targetId)
-                            .onSuccess { logText ->
-                                historyLogsCache[targetId] = logText
-                                val targetRun = historyRuns.firstOrNull { it.id == targetId }
-                                if (targetRun != null && expandedHistoryRunId == targetId && logText.lines().size > 500) {
-                                    pendingSaveOversizedRun = targetRun to logText
-                                }
-                            }
-                            .onFailure { err ->
-                                historyLogsCache[targetId] = "获取日志失败: ${err.message}"
-                            }
-                    } finally {
-                        if (loadingLogRunId == targetId) loadingLogRunId = null
-                    }
-                }
-            }
+
         }
 
         Dialog(
@@ -1534,7 +1515,7 @@ fun PushGitScreen(
                                     else -> run.status to Color.Gray
                                 }
                                 val isExpanded = expandedHistoryRunId == run.id
-                                val cachedLog = historyLogsCache[run.id] ?: ""
+                                val isRefreshingThis = refreshingRunId == run.id
                                 val isFetchingThisLog = loadingLogRunId == run.id
 
                                 val isActiveRun = run.status != "completed"
@@ -1562,32 +1543,7 @@ fun PushGitScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                if (isExpanded) {
-                                                    expandedHistoryRunId = null
-                                                } else {
-                                                    expandedHistoryRunId = run.id
-                                                    val existing = historyLogsCache[run.id]
-                                                    if (existing != null) {
-                                                        if (existing.lines().size > 500) {
-                                                            pendingSaveOversizedRun = run to existing
-                                                        }
-                                                    } else if (pat.isNotBlank()) {
-                                                        loadingLogRunId = run.id
-                                                        scope.launch {
-                                                            engine.fetchFailedRunLog(pat, targetRepo, run.id)
-                                                                .onSuccess { logText ->
-                                                                    historyLogsCache[run.id] = logText
-                                                                    if (expandedHistoryRunId == run.id && logText.lines().size > 500) {
-                                                                        pendingSaveOversizedRun = run to logText
-                                                                    }
-                                                                }
-                                                                .onFailure { err ->
-                                                                    historyLogsCache[run.id] = "获取日志失败: ${err.message}"
-                                                                }
-                                                            if (loadingLogRunId == run.id) loadingLogRunId = null
-                                                        }
-                                                    }
-                                                }
+                                                expandedHistoryRunId = if (isExpanded) null else run.id
                                             }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -1637,135 +1593,93 @@ fun PushGitScreen(
                                     }
 
                                     if (isExpanded) {
-                                        val previewLines = remember(cachedLog) {
-                                            if (cachedLog.isBlank()) emptyList() else cachedLog.lines()
-                                        }
-                                        val isOversizedLog = previewLines.size > 500
                                         Surface(
                                             shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
-                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Column(
-                                                modifier = Modifier.padding(10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
+                                                if (isRefreshingThis || isFetchingThisLog) {
+                                                    LinearProgressIndicator(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(2.5.dp)
+                                                    )
+                                                }
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.End,
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Text(
-                                                        text = if (isFetchingThisLog) "正在拉取日志..."
-                                                        else "日志 (${previewLines.size} 行)",
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    if (!isFetchingThisLog && pat.isNotBlank()) {
-                                                        TextButton(
-                                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                                            onClick = {
-                                                                loadingLogRunId = run.id
-                                                                historyLogsCache.remove(run.id)
+                                                    TextButton(
+                                                        onClick = {
+                                                            if (pat.isNotBlank() && !isRefreshingThis) {
+                                                                refreshingRunId = run.id
                                                                 scope.launch {
-                                                                    engine.fetchFailedRunLog(pat, targetRepo, run.id)
-                                                                        .onSuccess { logText ->
-                                                                            historyLogsCache[run.id] = logText
-                                                                            if (expandedHistoryRunId == run.id && logText.lines().size > 500) {
-                                                                                pendingSaveOversizedRun = run to logText
-                                                                            }
+                                                                    engine.getWorkflowRun(pat, targetRepo, run.id)
+                                                                        .onSuccess { updated ->
+                                                                            historyRuns = historyRuns.map { if (it.id == updated.id) updated else it }
                                                                         }
                                                                         .onFailure { err ->
-                                                                            historyLogsCache[run.id] = "获取日志失败: ${err.message}"
+                                                                            Toast.makeText(context, "刷新状态失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                                        }
+                                                                    if (refreshingRunId == run.id) refreshingRunId = null
+                                                                }
+                                                            }
+                                                        },
+                                                        enabled = !isRefreshingThis,
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text("刷新", fontSize = 12.sp, maxLines = 1)
+                                                    }
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    TextButton(
+                                                        onClick = {
+                                                            showRunHistoryDialog = false
+                                                            val matchedWf = workflows.firstOrNull { it.name == run.name } ?: workflows.firstOrNull()
+                                                            if (matchedWf != null) {
+                                                                openWorkflowInputDialog(matchedWf)
+                                                            } else if (pat.isNotBlank()) {
+                                                                scope.launch {
+                                                                    val wfList = engine.listWorkflows(pat, targetRepo).getOrDefault(emptyList())
+                                                                    if (wfList.isNotEmpty()) {
+                                                                        workflows = wfList
+                                                                        val targetWf = wfList.firstOrNull { it.name == run.name } ?: wfList.first()
+                                                                        openWorkflowInputDialog(targetWf)
+                                                                    } else {
+                                                                        Toast.makeText(context, "未找到可用 Workflow", Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text("再次构建", fontSize = 12.sp, maxLines = 1)
+                                                    }
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Button(
+                                                        onClick = {
+                                                            if (pat.isNotBlank() && !isFetchingThisLog) {
+                                                                loadingLogRunId = run.id
+                                                                scope.launch {
+                                                                    engine.downloadRunLogsZip(pat, targetRepo, run.id)
+                                                                        .onSuccess { zipBytes ->
+                                                                            pendingSaveZipRun = run to zipBytes
+                                                                        }
+                                                                        .onFailure { err ->
+                                                                            Toast.makeText(context, err.message ?: "获取日志失败", Toast.LENGTH_SHORT).show()
                                                                         }
                                                                     if (loadingLogRunId == run.id) loadingLogRunId = null
                                                                 }
-                                                            },
-                                                            modifier = Modifier.height(26.dp)
-                                                        ) {
-                                                            Text("刷新", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
-                                                        }
-                                                    }
-                                                    if (cachedLog.isNotBlank()) {
-                                                        if (!isOversizedLog) {
-                                                            TextButton(
-                                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                                                onClick = {
-                                                                    clipboardManager.setText(AnnotatedString(cachedLog))
-                                                                    Toast.makeText(context, "已复制日志", Toast.LENGTH_SHORT).show()
-                                                                },
-                                                                modifier = Modifier.height(26.dp)
-                                                            ) {
-                                                                Text("复制", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
                                                             }
-                                                        }
-                                                        TextButton(
-                                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                                            onClick = {
-                                                                val fileName = "workflow_run_${run.runNumber}_log.txt"
-                                                                val uri = OutputStorageHelper.saveStream(
-                                                                    context = context,
-                                                                    subFolder = OutputStorageHelper.SUB_FILES,
-                                                                    fileName = fileName,
-                                                                    mimeType = "text/plain",
-                                                                    inputStream = ByteArrayInputStream(cachedLog.toByteArray(Charsets.UTF_8))
-                                                                )
-                                                                Toast.makeText(
-                                                                    context,
-                                                                    if (uri != null) "已保存到 ${OutputStorageHelper.getDisplayPath(context, OutputStorageHelper.SUB_FILES)}/$fileName" else "保存失败",
-                                                                    Toast.LENGTH_SHORT
-                                                                ).show()
-                                                            },
-                                                            modifier = Modifier.height(26.dp)
-                                                        ) {
-                                                            Text("保存 .txt", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
-                                                        }
-                                                    }
-                                                }
-                                                if (isFetchingThisLog) {
-                                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                                } else if (isOversizedLog) {
-                                                    Text(
-                                                        text = "日志内容过多（共 ${previewLines.size} 行，超过 500 行）无法展示，请保存为 TXT 文件到本地查看。",
-                                                        fontSize = 11.5.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                } else if (previewLines.isNotEmpty()) {
-                                                    SelectionContainer {
-                                                        Column(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .heightIn(max = 220.dp)
-                                                                .verticalScroll(rememberScrollState()),
-                                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                                        ) {
-                                                            val numWidth = (previewLines.size.toString().length.coerceAtLeast(2) * 7 + 4).dp
-                                                            previewLines.forEachIndexed { idx, lineText ->
-                                                                Row(modifier = Modifier.fillMaxWidth()) {
-                                                                    DisableSelection {
-                                                                        Text(
-                                                                            text = "${idx + 1}",
-                                                                            fontFamily = FontFamily.Monospace,
-                                                                            fontSize = 9.5.sp,
-                                                                            lineHeight = 14.sp,
-                                                                            textAlign = TextAlign.End,
-                                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                                                            modifier = Modifier.width(numWidth)
-                                                                        )
-                                                                    }
-                                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                                    Text(
-                                                                        text = lineText,
-                                                                        fontFamily = FontFamily.Monospace,
-                                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                                        fontSize = 10.sp,
-                                                                        lineHeight = 14.sp,
-                                                                        modifier = Modifier.weight(1f)
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
+                                                        },
+                                                        enabled = !isFetchingThisLog,
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text("获取日志", fontSize = 12.sp, maxLines = 1)
                                                     }
                                                 }
                                             }
@@ -1827,21 +1741,21 @@ fun PushGitScreen(
             }
         }
 
-        pendingSaveOversizedRun?.let { (run, logText) ->
-            val fileName = "workflow_run_${run.runNumber}_log.txt"
+        pendingSaveZipRun?.let { (run, zipBytes) ->
+            val fileName = "logs_${run.id}.zip"
             val defaultSaveDir = OutputStorageHelper.getDisplayPath(context, OutputStorageHelper.SUB_FILES)
             val activeSaveDir = customLogDirLabel ?: defaultSaveDir
             val displayFullPath = "$activeSaveDir/$fileName"
             AlertDialog(
                 onDismissRequest = {
-                    pendingSaveOversizedRun = null
+                    pendingSaveZipRun = null
                     customLogTreeUri = null
                     customLogDirLabel = null
                 },
-                title = { Text("提示") },
+                title = { Text("保存完整日志") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("日志内容过多，无法展示，是否保存日志文件到本地？")
+                        Text("已获取完整日志压缩包（${zipBytes.size / 1024} KB），是否保存到本地？")
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -1888,9 +1802,9 @@ fun PushGitScreen(
                                 runCatching {
                                     val dirDoc = DocumentFile.fromTreeUri(context, selectedUri) ?: return@runCatching false
                                     dirDoc.findFile(fileName)?.delete()
-                                    val outDoc = dirDoc.createFile("text/plain", fileName) ?: return@runCatching false
+                                    val outDoc = dirDoc.createFile("application/zip", fileName) ?: return@runCatching false
                                     context.contentResolver.openOutputStream(outDoc.uri)?.use { out ->
-                                        out.write(logText.toByteArray(Charsets.UTF_8))
+                                        out.write(zipBytes)
                                     } ?: return@runCatching false
                                     true
                                 }.getOrDefault(false)
@@ -1899,8 +1813,8 @@ fun PushGitScreen(
                                     context = context,
                                     subFolder = OutputStorageHelper.SUB_FILES,
                                     fileName = fileName,
-                                    mimeType = "text/plain",
-                                    inputStream = ByteArrayInputStream(logText.toByteArray(Charsets.UTF_8))
+                                    mimeType = "application/zip",
+                                    inputStream = ByteArrayInputStream(zipBytes)
                                 ) != null
                             }
                             Toast.makeText(
@@ -1908,7 +1822,7 @@ fun PushGitScreen(
                                 if (savedOk) "已保存到 $displayFullPath" else "保存失败",
                                 Toast.LENGTH_SHORT
                             ).show()
-                            pendingSaveOversizedRun = null
+                            pendingSaveZipRun = null
                             customLogTreeUri = null
                             customLogDirLabel = null
                         }
@@ -1919,7 +1833,7 @@ fun PushGitScreen(
                 dismissButton = {
                     TextButton(
                         onClick = {
-                            pendingSaveOversizedRun = null
+                            pendingSaveZipRun = null
                             customLogTreeUri = null
                             customLogDirLabel = null
                         }
