@@ -73,7 +73,7 @@ struct TvBoxView: View {
                 }
             }
         }
-        .navigationTitle(selectedDetail?.item.vodName ?? "影视仓")
+        .navigationTitle(selectedDetail?.item.vodName ?? "影视")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -234,6 +234,62 @@ struct TvBoxView: View {
             }
 
             VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    let activeSub = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) ?? repo.subscriptions.first
+                    let reposList = parsedConfig?.repos ?? []
+                    Menu {
+                        if !reposList.isEmpty, let sub = activeSub {
+                            Section("集成源切换") {
+                                ForEach(reposList) { r in
+                                    Button {
+                                        loadSubscription(sub, subRepo: r)
+                                    } label: {
+                                        if activeRepoEntry?.url == r.url {
+                                            Label(r.name, systemImage: "checkmark")
+                                        } else {
+                                            Text(r.name)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Section("订阅源") {
+                            ForEach(repo.subscriptions) { s in
+                                Button {
+                                    repo.selectSubscription(s.id)
+                                    activeRepoEntry = nil
+                                    loadSubscription(s)
+                                } label: {
+                                    if s.id == repo.activeSubscriptionId {
+                                        Label(s.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(s.name)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(activeRepoEntry?.name ?? activeSub?.name ?? "选择影视源")
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor.opacity(0.12))
+                        .foregroundColor(.accentColor)
+                        .clipShape(Capsule())
+                        .contentShape(Rectangle())
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").foregroundColor(.secondary)
@@ -712,7 +768,13 @@ struct TvBoxView: View {
                 if subRepo == nil && !cfg.repos.isEmpty && cfg.sites.isEmpty, let first = cfg.repos.first {
                     activeRepoEntry = first
                     let inner = try await repo.loadConfig(sub: sub, overrideURL: first.url)
-                    applyConfig(TvBoxParsedConfig(repos: cfg.repos, sites: inner.sites, parses: inner.parses))
+                    if inner.sites.isEmpty && !inner.repos.isEmpty, let nestedFirst = inner.repos.first {
+                        activeRepoEntry = nestedFirst
+                        let deep = try await repo.loadConfig(sub: sub, overrideURL: nestedFirst.url)
+                        applyConfig(TvBoxParsedConfig(repos: inner.repos, sites: deep.sites, parses: deep.parses))
+                    } else {
+                        applyConfig(TvBoxParsedConfig(repos: cfg.repos, sites: inner.sites, parses: inner.parses))
+                    }
                 } else {
                     activeRepoEntry = subRepo
                     applyConfig(cfg)
@@ -1123,10 +1185,12 @@ private struct TvBoxSettingsSheet: View {
                                                 }
                                                 Text(src.name).font(.system(size: 14, weight: .semibold)).foregroundColor(.primary)
                                             }
-                                            Text(src.isBuiltinHidden ? "内置加密服务器（地址已隐藏保护）" : src.url)
-                                                .font(.system(size: 11.5))
-                                                .foregroundColor(.secondary)
-                                                .lineLimit(1)
+                                            if !src.isBuiltinHidden {
+                                                Text(src.url)
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundColor(.secondary)
+                                                    .lineLimit(1)
+                                            }
                                         }
                                         Spacer()
                                         if src.id == danmakuMgr.activeSourceId {

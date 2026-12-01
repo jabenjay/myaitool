@@ -260,7 +260,7 @@ fun ToolboxHomeScreen(
         mapOf(
             "downloader" to ToolboxModule("downloader", "全能下载器", "多平台解析、1DM风格多线程与磁力", Icons.Rounded.Download),
             "browser" to ToolboxModule("browser", "轻量浏览器", "轻量网页浏览，支持应用内代理", Icons.Rounded.Public),
-            "tvbox" to ToolboxModule("tvbox", "影视仓", "TVBox 多源点播与弹幕播放", Icons.Rounded.LiveTv),
+            "tvbox" to ToolboxModule("tvbox", "影视", "TVBox 多源点播与弹幕播放", Icons.Rounded.LiveTv),
             "novel_reader" to ToolboxModule("novel_reader", "阅读", "书城订阅与书架", Icons.AutoMirrored.Rounded.MenuBook),
             "base64" to ToolboxModule("base64", "Base64编码", "长文本分段换行、行号定位与双指缩放", Icons.Rounded.Code),
             "qr" to ToolboxModule("qr", "二维码工具", "生成美化、保存相册与相册识别", Icons.Rounded.QrCode2),

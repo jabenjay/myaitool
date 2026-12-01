@@ -408,10 +408,11 @@ final class TvBoxRepository: ObservableObject {
             throw NSError(domain: "TvBox", code: -2, userInfo: [NSLocalizedDescriptionKey: "配置 JSON 解析失败"])
         }
 
-        let repos: [TvBoxRepoEntry] = (obj["urls"] as? [[String: Any]] ?? []).enumerated().compactMap { idx, uo in
-            let url = ((uo["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawRepoArr = (obj["urls"] as? [[String: Any]]) ?? (obj["storeHouse"] as? [[String: Any]]) ?? []
+        let repos: [TvBoxRepoEntry] = rawRepoArr.enumerated().compactMap { idx, uo in
+            let url = ((uo["url"] as? String) ?? (uo["sourceUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !url.isEmpty else { return nil }
-            let name = ((uo["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = ((uo["name"] as? String) ?? (uo["sourceName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return TvBoxRepoEntry(name: name.isEmpty ? "线路 \(idx + 1)" : name, url: url)
         }
 

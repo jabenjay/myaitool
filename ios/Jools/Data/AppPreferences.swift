@@ -19,7 +19,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .browser: return "轻量浏览器"
-        case .tvbox: return "影视仓"
+        case .tvbox: return "影视"
         case .novelReader: return "阅读"
         case .downloader: return "全能下载器"
         case .base64: return "Base64编码"

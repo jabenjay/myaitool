@@ -133,7 +133,7 @@ class TvBoxRepository(context: Context) {
         val candidates = if (overrideUrl == null && sub.id == PRESET_FANTAIYING_ID) {
             FANTAIYING_FALLBACK_URLS
         } else {
-            GitHubMirrorHelper.buildFallbackMirrorUrls(targetUrl)
+            GitHubMirrorHelper.buildFallbackMirrorUrls(targetUrl) + targetUrl
         }
 
         var lastError: Throwable? = null
@@ -332,12 +332,12 @@ class TvBoxRepository(context: Context) {
     private fun parseTvBoxJson(jsonText: String): TvBoxParsedConfig {
         val obj = JSONObject(jsonText)
         val repos = mutableListOf<TvBoxRepoEntry>()
-        val urlsArr = obj.optJSONArray("urls")
+        val urlsArr = obj.optJSONArray("urls") ?: obj.optJSONArray("storeHouse")
         if (urlsArr != null) {
             for (i in 0 until urlsArr.length()) {
                 val uo = urlsArr.optJSONObject(i) ?: continue
-                val u = uo.optString("url").trim()
-                val n = uo.optString("name").trim().ifBlank { "线路 ${i + 1}" }
+                val u = uo.optString("url").ifBlank { uo.optString("sourceUrl") }.trim()
+                val n = uo.optString("name").ifBlank { uo.optString("sourceName") }.trim().ifBlank { "线路 ${i + 1}" }
                 if (u.isNotBlank()) repos.add(TvBoxRepoEntry(name = n, url = u))
             }
         }

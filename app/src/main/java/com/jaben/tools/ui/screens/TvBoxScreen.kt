@@ -80,6 +80,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -327,7 +330,20 @@ fun TvBoxScreen(
                     activeRepoEntry = firstRepo
                     val inner = runCatching { repo.loadConfig(sub, overrideUrl = firstRepo.url) }
                     if (inner.isSuccess) {
-                        applyLoadedConfig(inner.getOrThrow().copy(repos = cfg.repos))
+                        val innerCfg = inner.getOrThrow()
+                        if (innerCfg.sites.isEmpty() && innerCfg.repos.isNotEmpty()) {
+                            val nestedFirst = innerCfg.repos.first()
+                            activeRepoEntry = nestedFirst
+                            val deep = runCatching { repo.loadConfig(sub, overrideUrl = nestedFirst.url) }
+                            if (deep.isSuccess) {
+                                applyLoadedConfig(deep.getOrThrow().copy(repos = innerCfg.repos))
+                            } else {
+                                parsedConfig = innerCfg
+                                configError = deep.exceptionOrNull()?.message ?: "子仓库加载失败"
+                            }
+                        } else {
+                            applyLoadedConfig(innerCfg.copy(repos = cfg.repos))
+                        }
                     } else {
                         parsedConfig = cfg
                         configError = inner.exceptionOrNull()?.message ?: "子仓库加载失败"
@@ -651,25 +667,84 @@ fun TvBoxScreen(
                         }
                     },
                     title = {
-                        Column {
-                            Text(
-                                text = selectedDetail?.item?.vodName ?: "影视仓",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp
-                            )
-                            Text(
-                                text = if (selectedDetail != null) {
-                                    "${selectedDetail!!.item.siteName} · ${if (danmakuComments.isNotEmpty()) "弹幕 ${danmakuComments.size} 条" else "弹幕待匹配"}"
-                                } else {
-                                    activeRepoEntry?.let { "${activeSub.name} / ${it.name}" } ?: activeSub.name
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        var showTopRepoMenu by remember { mutableStateOf(false) }
+                        Box {
+                            Column(
+                                modifier = if (selectedDetail == null) {
+                                    Modifier.clickable { showTopRepoMenu = true }
+                                } else Modifier
+                            ) {
+                                Text(
+                                    text = selectedDetail?.item?.vodName ?: "影视",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (selectedDetail != null) {
+                                            "${selectedDetail!!.item.siteName} · ${if (danmakuComments.isNotEmpty()) "弹幕 ${danmakuComments.size} 条" else "弹幕待匹配"}"
+                                        } else {
+                                            activeRepoEntry?.let { "${activeSub.name} / ${it.name}" } ?: activeSub.name
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 11.sp,
+                                        color = if (selectedDetail == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (selectedDetail == null) {
+                                        Icon(
+                                            Icons.Rounded.ArrowDropDown,
+                                            contentDescription = "切换源",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (selectedDetail == null) {
+                                DropdownMenu(
+                                    expanded = showTopRepoMenu,
+                                    onDismissRequest = { showTopRepoMenu = false }
+                                ) {
+                                    val reposList = parsedConfig?.repos.orEmpty()
+                                    if (reposList.isNotEmpty()) {
+                                        reposList.forEach { r ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        r.name,
+                                                        fontWeight = if (activeRepoEntry?.url == r.url) FontWeight.Bold else FontWeight.Normal
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showTopRepoMenu = false
+                                                    loadSubscription(activeSub, r)
+                                                }
+                                            )
+                                        }
+                                        HorizontalDivider()
+                                    }
+                                    subscriptions.forEach { s ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    s.name,
+                                                    fontWeight = if (s.id == activeSubId) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
+                                            onClick = {
+                                                showTopRepoMenu = false
+                                                repo.setActiveSubscriptionId(s.id)
+                                                activeSubId = s.id
+                                                activeRepoEntry = null
+                                                loadSubscription(s)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     },
                     actions = {
@@ -1828,13 +1903,15 @@ private fun TvBoxSettingsDialog(
                                             }
                                             Text(src.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
                                         }
-                                        Text(
-                                            text = if (src.isBuiltinHidden) "内置加密服务器（地址已隐藏保护）" else src.url,
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        if (!src.isBuiltinHidden) {
+                                            Text(
+                                                text = src.url,
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                     if (!src.isBuiltinHidden) {
                                         IconButton(onClick = { onDeleteDanmaku(src.id) }, modifier = Modifier.size(30.dp)) {
