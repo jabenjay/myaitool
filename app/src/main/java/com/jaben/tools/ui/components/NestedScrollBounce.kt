@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 fun Modifier.isolatedVerticalBounce(): Modifier = composed {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val maxBouncePx = with(density) { 40.dp.toPx() }
+    val maxBouncePx = with(density) { 28.dp.toPx() }
     val bounceOffset = remember { Animatable(0f) }
 
     val connection = remember(maxBouncePx) {
@@ -56,7 +56,7 @@ fun Modifier.isolatedVerticalBounce(): Modifier = composed {
                     if (source == NestedScrollSource.UserInput) {
                         val cur = bounceOffset.value
                         val resistance = 1f - (kotlin.math.abs(cur) / maxBouncePx).coerceIn(0f, 0.9f)
-                        val delta = available.y * 0.38f * resistance
+                        val delta = available.y * 0.45f * resistance
                         val next = (cur + delta).coerceIn(-maxBouncePx, maxBouncePx)
                         scope.launch { bounceOffset.snapTo(next) }
                     }
@@ -70,8 +70,8 @@ fun Modifier.isolatedVerticalBounce(): Modifier = composed {
                     bounceOffset.animateTo(
                         targetValue = 0f,
                         animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow
+                            dampingRatio = 0.85f,
+                            stiffness = 2400f
                         )
                     )
                 }
