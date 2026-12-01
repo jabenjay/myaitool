@@ -1201,7 +1201,7 @@ fun ToolboxHomeScreen(
                             Text(
                                 text = tTitle,
                                 fontSize = 11.5.sp,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center
