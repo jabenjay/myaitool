@@ -308,9 +308,9 @@ fun TvBoxScreen(
                 }
             } else {
                 // 插件扩展源（如饭太硬内的 csp_*）：展示豆瓣热门片单，点击即可跨站搜索播放
-                categories = listOf(VodCategory("movie", "热门电影"), VodCategory("tv", "热门剧集"))
-                selectedCategoryId = "movie"
-                vodItems = repo.fetchDoubanHot("movie")
+                categories = listOf(VodCategory("tv", "热门剧集"), VodCategory("movie", "热门电影"))
+                selectedCategoryId = "tv"
+                vodItems = repo.fetchDoubanHot("tv")
                 vodMessage = null
             }
             isLoadingVod = false

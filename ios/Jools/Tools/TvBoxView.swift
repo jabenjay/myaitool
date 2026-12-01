@@ -415,17 +415,20 @@ struct TvBoxView: View {
                     let cols = isIPadWide
                         ? [GridItem(.adaptive(minimum: 132, maximum: 176), spacing: 12)]
                         : Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
-                    LazyVGrid(columns: cols, spacing: 12) {
+                    LazyVGrid(columns: cols, spacing: 14) {
                         ForEach(vodItems) { item in
                             Button {
                                 openVodItem(item)
                             } label: {
-                                VStack(alignment: .leading, spacing: 5) {
+                                VStack(alignment: .leading, spacing: 6) {
                                     ZStack(alignment: .bottomTrailing) {
-                                        TvBoxPosterImageView(urlString: item.vodPic)
-                                        .aspectRatio(0.72, contentMode: .fill)
-                                        .clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                        Color(.secondarySystemBackground)
+                                            .aspectRatio(0.72, contentMode: .fit)
+                                            .overlay(
+                                                TvBoxPosterImageView(urlString: item.vodPic)
+                                            )
+                                            .clipped()
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
 
                                         if !item.vodRemarks.isEmpty {
                                             Text(item.vodRemarks)
@@ -878,9 +881,9 @@ struct TvBoxView: View {
                     vodMessage = error.localizedDescription
                 }
             } else {
-                categories = [VodCategory(typeId: "movie", typeName: "热门电影"), VodCategory(typeId: "tv", typeName: "热门剧集")]
-                selectedCategoryId = "movie"
-                vodItems = await repo.fetchDoubanHot(type: "movie")
+                categories = [VodCategory(typeId: "tv", typeName: "热门剧集"), VodCategory(typeId: "movie", typeName: "热门电影")]
+                selectedCategoryId = "tv"
+                vodItems = await repo.fetchDoubanHot(type: "tv")
                 vodMessage = "当前站点「\(site.name)」为插件扩展源；下方展示热门片单，点击影片可聚合搜索站内可直连片源。"
             }
             isLoadingVod = false
