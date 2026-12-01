@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -1932,22 +1933,45 @@ fun PushGitScreen(
 
     if (showRunWorkflowDialog) {
         val wf = selectedWorkflow
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showRunWorkflowDialog = false },
-            title = {
-                Text(
-                    text = wf?.name ?: "Run Workflow",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding()
+                    .padding(horizontal = 20.dp, vertical = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = wf?.name ?: "Run Workflow",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                     Text(
                         text = "分支: $branch",
                         fontSize = 12.sp,
@@ -2127,10 +2151,15 @@ fun PushGitScreen(
                             }
                         }
                     }
-                }
-            },
-            confirmButton = {
-                Button(
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { showRunWorkflowDialog = false }) { Text("取消") }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
                     enabled = !isDispatchingWorkflow && wf != null && (buildAndroidEnabled || buildIosEnabled),
                     onClick = {
                         val targetWf = wf ?: return@Button
@@ -2177,14 +2206,14 @@ fun PushGitScreen(
                             isDispatchingWorkflow = false
                         }
                     }
-                ) {
-                    Text(if (isDispatchingWorkflow) "触发中..." else "Run workflow")
+                            ) {
+                                Text(if (isDispatchingWorkflow) "触发中..." else "Run workflow")
+                            }
+                        }
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRunWorkflowDialog = false }) { Text("取消") }
             }
-        )
+        }
     }
 }
 
