@@ -182,9 +182,11 @@ private fun TvBoxPosterImage(
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
                     val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = true
                         connectTimeout = 8_000
                         readTimeout = 10_000
-                        setRequestProperty("User-Agent", "Mozilla/5.0")
+                        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                        setRequestProperty("Referer", "https://movie.douban.com/")
                     }
                     try {
                         if (conn.responseCode in 200..299) {
@@ -303,7 +305,7 @@ fun TvBoxScreen(
                 categories = listOf(VodCategory("movie", "热门电影"), VodCategory("tv", "热门剧集"))
                 selectedCategoryId = "movie"
                 vodItems = repo.fetchDoubanHot("movie")
-                vodMessage = "当前站点「${site.name}」为插件扩展源；下方为您展示热门片单，点击影片可聚合搜索站内可直连片源。"
+                vodMessage = null
             }
             isLoadingVod = false
         }
@@ -526,13 +528,10 @@ fun TvBoxScreen(
                     }.awaitAll().flatten()
                 }
             }
-            vodItems = results
-            if (results.isEmpty()) {
-                vodMessage = if (httpSites.isEmpty()) {
-                    "未搜到结果：当前配置无 HTTP/CMS 直连站点，可在设置中添加自定义 JSON/CMS 源"
-                } else {
-                    "未找到「$q」相关影片"
-                }
+            val finalResults = if (results.isEmpty()) repo.searchDoubanSuggest(q) else results
+            vodItems = finalResults
+            if (finalResults.isEmpty()) {
+                vodMessage = "未找到「$q」相关影片"
             }
             isSearching = false
             isLoadingVod = false
@@ -1010,82 +1009,126 @@ fun TvBoxScreen(
                         }
 
                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            // 搜索栏
+                            // 紧凑搜索栏
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    placeholder = { Text("搜索片名、剧集或演员...", fontSize = 13.sp, maxLines = 1) },
-                                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                    trailingIcon = {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Search,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                            if (searchQuery.isEmpty()) {
+                                                Text(
+                                                    "搜索片名、剧集或演员...",
+                                                    fontSize = 13.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            androidx.compose.foundation.text.BasicTextField(
+                                                value = searchQuery,
+                                                onValueChange = { searchQuery = it },
+                                                singleLine = true,
+                                                textStyle = androidx.compose.ui.text.TextStyle(
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    fontSize = 13.5.sp
+                                                ),
+                                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                                keyboardActions = KeyboardActions(onSearch = { performSearch(searchQuery) }),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
                                         if (searchQuery.isNotEmpty()) {
-                                            IconButton(onClick = { searchQuery = "" }) {
-                                                Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(18.dp))
+                                            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(26.dp)) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(16.dp))
                                             }
                                         }
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(onSearch = { performSearch(searchQuery) }),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.weight(1f)
-                                )
+                                    }
+                                }
                                 FilledTonalButton(
                                     onClick = { performSearch(searchQuery) },
-                                    enabled = searchQuery.isNotBlank() && !isSearching
+                                    enabled = searchQuery.isNotBlank() && !isSearching,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(40.dp)
                                 ) {
-                                    Text("搜索", maxLines = 1)
+                                    Text("搜索", fontSize = 13.sp, maxLines = 1)
                                 }
                             }
 
-                            // 手机 / 窄屏平板展示横向站点与分类栏
+                            // 手机 / 窄屏平板：单行紧凑展示「站点下拉 + 分类」，把更多空间留给海报网格
                             if (!isWideTablet) {
-                                val repos = parsedConfig?.repos.orEmpty()
-                                if (repos.isNotEmpty()) {
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 14.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        items(repos) { r ->
-                                            FilterChip(
-                                                selected = activeRepoEntry?.url == r.url,
-                                                onClick = { loadSubscription(activeSub, r) },
-                                                label = { Text(r.name, maxLines = 1) }
-                                            )
-                                        }
-                                    }
-                                }
                                 val sites = parsedConfig?.sites.orEmpty()
-                                if (sites.isNotEmpty()) {
+                                if (sites.isNotEmpty() || categories.isNotEmpty()) {
+                                    var showSiteMenu by remember { mutableStateOf(false) }
                                     LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        items(sites) { site ->
-                                            FilterChip(
-                                                selected = activeSite?.key == site.key,
-                                                onClick = { selectAndLoadSite(site) },
-                                                label = {
-                                                    Text(
-                                                        text = if (site.isHttpDirectSupported) site.name else "${site.name}·插件",
-                                                        maxLines = 1
+                                        if (sites.isNotEmpty()) {
+                                            item(key = "__site_picker__") {
+                                                Box {
+                                                    FilterChip(
+                                                        selected = true,
+                                                        onClick = { showSiteMenu = true },
+                                                        label = {
+                                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                Text(
+                                                                    text = activeSite?.name ?: "选择站点",
+                                                                    fontSize = 12.sp,
+                                                                    maxLines = 1
+                                                                )
+                                                                Icon(
+                                                                    Icons.Rounded.ArrowDropDown,
+                                                                    contentDescription = null,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+                                                        }
                                                     )
+                                                    DropdownMenu(
+                                                        expanded = showSiteMenu,
+                                                        onDismissRequest = { showSiteMenu = false }
+                                                    ) {
+                                                        sites.forEach { site ->
+                                                            DropdownMenuItem(
+                                                                text = {
+                                                                    Text(
+                                                                        text = if (site.isHttpDirectSupported) site.name else "${site.name} · 插件",
+                                                                        fontWeight = if (activeSite?.key == site.key) FontWeight.Bold else FontWeight.Normal,
+                                                                        maxLines = 1
+                                                                    )
+                                                                },
+                                                                onClick = {
+                                                                    showSiteMenu = false
+                                                                    selectAndLoadSite(site)
+                                                                }
+                                                            )
+                                                        }
+                                                    }
                                                 }
-                                            )
+                                            }
                                         }
-                                    }
-                                }
-                                if (categories.isNotEmpty()) {
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
                                         items(categories) { cat ->
                                             FilterChip(
                                                 selected = selectedCategoryId == cat.typeId,
@@ -1102,7 +1145,7 @@ fun TvBoxScreen(
                                                         isLoadingVod = false
                                                     }
                                                 },
-                                                label = { Text(cat.typeName, maxLines = 1) }
+                                                label = { Text(cat.typeName, fontSize = 12.sp, maxLines = 1) }
                                             )
                                         }
                                     }
@@ -1126,7 +1169,8 @@ fun TvBoxScreen(
                                 }
                             }
 
-                            configError?.let { err ->
+                            val hasAnyData = (parsedConfig?.sites?.isNotEmpty() == true) || vodItems.isNotEmpty()
+                            if (!hasAnyData) configError?.let { err ->
                                 Surface(
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     shape = RoundedCornerShape(12.dp),

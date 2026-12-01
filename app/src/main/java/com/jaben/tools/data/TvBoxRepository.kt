@@ -520,6 +520,47 @@ class TvBoxRepository(context: Context) {
         }
     }
 
+    suspend fun searchDoubanSuggest(query: String): List<VodItem> = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val url = "https://movie.douban.com/j/subject_suggest?q=$encoded"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 12_000
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+            setRequestProperty("Referer", "https://movie.douban.com/")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext emptyList()
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arr = JSONArray(text)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("title").trim()
+                    if (title.isEmpty()) continue
+                    val year = o.optString("year").trim()
+                    add(
+                        VodItem(
+                            vodId = "douban_${o.optString("id")}",
+                            vodName = title,
+                            vodPic = o.optString("img"),
+                            vodRemarks = if (year.isNotBlank()) year else "豆瓣",
+                            vodYear = year,
+                            vodActor = o.optString("sub_title").trim(),
+                            siteKey = "__douban_hot__",
+                            siteName = "豆瓣搜索"
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun appendQuery(baseUrl: String, query: String): String {
         val sep = if (baseUrl.contains("?")) "&" else "?"
         return "$baseUrl$sep$query"

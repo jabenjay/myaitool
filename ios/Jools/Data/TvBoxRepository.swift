@@ -101,11 +101,11 @@ final class TvBoxRepository: ObservableObject {
     static let presetFanTaiYingId = "preset_fantaiying"
     static let presetFanTaiYingURL = "http://www.饭太硬.com/tv"
     private static let fanTaiYingFallbacks = [
-        "http://www.xn--z7x900a.com/tv",
+        "http://www.xn--sss604efuw.com/tv",
         "http://www.饭太硬.com/tv",
-        "http://xn--z7x900a.top/tv",
+        "http://xn--sss604efuw.top/tv",
         "http://饭太硬.top/tv",
-        "https://www.xn--z7x900a.com/tv",
+        "https://www.xn--sss604efuw.com/tv",
         "https://www.饭太硬.com/tv"
     ]
 
@@ -530,6 +530,36 @@ final class TvBoxRepository: ObservableObject {
                 typeName: "",
                 siteKey: "__douban_hot__",
                 siteName: "豆瓣热门"
+            )
+        }
+    }
+
+    func searchDoubanSuggest(query: String) async -> [VodItem] {
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        let urlStr = "https://movie.douban.com/j/subject_suggest?q=\(encoded)"
+        guard let url = URL(string: urlStr) else { return [] }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return arr.compactMap { o in
+            let title = ((o["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { return nil }
+            let year = ((o["year"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let subTitle = ((o["sub_title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return VodItem(
+                vodId: "douban_\(o["id"] ?? "")",
+                vodName: title,
+                vodPic: (o["img"] as? String) ?? "",
+                vodRemarks: year.isEmpty ? "豆瓣" : year,
+                vodYear: year,
+                vodArea: "",
+                vodActor: subTitle,
+                vodContent: "",
+                typeName: (o["type"] as? String) ?? "",
+                siteKey: "__douban_hot__",
+                siteName: "豆瓣搜索"
             )
         }
     }

@@ -319,22 +319,55 @@ struct TvBoxView: View {
                 .padding(.top, 8)
 
                 if !isIPadWide {
-                    if let repos = parsedConfig?.repos, !repos.isEmpty {
-                        chipRow(items: repos.map { ($0.url, $0.name, activeRepoEntry?.url == $0.url) }) { url in
-                            if let r = repos.first(where: { $0.url == url }),
-                               let sub = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) {
-                                loadSubscription(sub, subRepo: r)
+                    let sites = parsedConfig?.sites ?? []
+                    if !sites.isEmpty || !categories.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                if !sites.isEmpty {
+                                    Menu {
+                                        ForEach(sites) { s in
+                                            Button {
+                                                selectSite(s)
+                                            } label: {
+                                                if activeSite?.key == s.key {
+                                                    Label(s.isHttpDirectSupported ? s.name : "\(s.name) · 插件", systemImage: "checkmark")
+                                                } else {
+                                                    Text(s.isHttpDirectSupported ? s.name : "\(s.name) · 插件")
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Text(activeSite?.name ?? "选择站点")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .lineLimit(1)
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.accentColor)
+                                        .foregroundColor(.white)
+                                        .clipShape(Capsule())
+                                    }
+                                }
+                                ForEach(categories) { c in
+                                    Button {
+                                        selectCategory(c)
+                                    } label: {
+                                        Text(c.typeName)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(selectedCategoryId == c.typeId ? Color.accentColor.opacity(0.18) : Color(.secondarySystemBackground))
+                                            .foregroundColor(selectedCategoryId == c.typeId ? .accentColor : .primary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
-                        }
-                    }
-                    if let sites = parsedConfig?.sites, !sites.isEmpty {
-                        chipRow(items: sites.map { ($0.key, $0.isHttpDirectSupported ? $0.name : "\($0.name)·插件", activeSite?.key == $0.key) }) { key in
-                            if let s = sites.first(where: { $0.key == key }) { selectSite(s) }
-                        }
-                    }
-                    if !categories.isEmpty {
-                        chipRow(items: categories.map { ($0.typeId, $0.typeName, selectedCategoryId == $0.typeId) }) { cid in
-                            if let c = categories.first(where: { $0.typeId == cid }) { selectCategory(c) }
+                            .padding(.horizontal, 14)
                         }
                     }
                 }
@@ -346,10 +379,11 @@ struct TvBoxView: View {
                             .font(.system(size: 13))
                             .foregroundColor(.secondary)
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 4)
                 }
 
-                if let err = configError {
+                let hasAnyData = !(parsedConfig?.sites.isEmpty ?? true) || !vodItems.isEmpty
+                if !hasAnyData, let err = configError {
                     Text("配置加载提示：\(err)")
                         .font(.system(size: 12))
                         .foregroundColor(.red)
@@ -374,14 +408,7 @@ struct TvBoxView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 5) {
                                     ZStack(alignment: .bottomTrailing) {
-                                        AsyncImage(url: URL(string: item.vodPic)) { phase in
-                                            if case .success(let img) = phase {
-                                                img.resizable().scaledToFill()
-                                            } else {
-                                                Color(.secondarySystemBackground)
-                                                    .overlay(Image(systemName: "film").foregroundColor(.secondary))
-                                            }
-                                        }
+                                        TvBoxPosterImageView(urlString: item.vodPic)
                                         .aspectRatio(0.72, contentMode: .fill)
                                         .clipped()
                                         .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -876,11 +903,12 @@ struct TvBoxView: View {
                     results.append(contentsOf: part)
                 }
             }
+            if results.isEmpty {
+                results = await repo.searchDoubanSuggest(query: q)
+            }
             vodItems = results
             if results.isEmpty {
-                vodMessage = httpSites.isEmpty
-                    ? "当前配置无 HTTP/CMS 直连站点，可在设置中添加自定义 JSON/CMS 源"
-                    : "未找到「\(q)」相关影片"
+                vodMessage = "未找到「\(q)」相关影片"
             }
             isLoadingVod = false
         }
@@ -1357,5 +1385,45 @@ private struct TvBoxDanmakuSearchSheet: View {
 private extension Array {
     subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
+    }
+}
+
+private final class TvBoxPosterCache {
+    static let shared = NSCache<NSString, UIImage>()
+}
+
+private struct TvBoxPosterImageView: View {
+    let urlString: String
+    @State private var image: UIImage? = nil
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color(.secondarySystemBackground)
+                    .overlay(Image(systemName: "film").foregroundColor(.secondary))
+            }
+        }
+        .task(id: urlString) {
+            let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            if let cached = TvBoxPosterCache.shared.object(forKey: trimmed as NSString) {
+                image = cached
+                return
+            }
+            guard let url = URL(string: trimmed) else { return }
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+            req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let uiImg = UIImage(data: data) {
+                TvBoxPosterCache.shared.setObject(uiImg, forKey: trimmed as NSString)
+                image = uiImg
+            }
+        }
     }
 }
