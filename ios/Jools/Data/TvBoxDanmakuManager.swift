@@ -1,0 +1,305 @@
+import Foundation
+
+struct DanmakuSource: Identifiable, Codable, Equatable {
+    let id: String
+    var name: String
+    var url: String
+    var isBuiltinHidden: Bool
+}
+
+struct DanmakuComment: Identifiable {
+    let id = UUID()
+    let timeSec: Double
+    let mode: Int       // 1 = 滚动, 4 = 底部, 5 = 顶部
+    let colorInt: Int
+    let text: String
+}
+
+struct DanmakuAnimeResult: Identifiable {
+    var id: String { animeId }
+    let animeId: String
+    let title: String
+    let typeDesc: String
+    let episodeCount: Int
+}
+
+struct DanmakuEpisodeResult: Identifiable {
+    var id: String { episodeId }
+    let episodeId: String
+    let episodeTitle: String
+    let episodeNumber: Int
+}
+
+struct DanmakuSettings: Codable, Equatable {
+    var enabled: Bool = true
+    var opacity: Double = 0.85
+    var fontSize: Double = 16
+    var areaFraction: Double = 0.5
+    var speedFactor: Double = 1.0
+    var offsetSec: Double = 0.0
+}
+
+@MainActor
+final class TvBoxDanmakuManager: ObservableObject {
+    static let shared = TvBoxDanmakuManager()
+    static let builtinSourceId = "builtin_default_danmaku"
+
+    @Published private(set) var sources: [DanmakuSource] = []
+    @Published var activeSourceId: String = TvBoxDanmakuManager.builtinSourceId
+    @Published var settings: DanmakuSettings = DanmakuSettings()
+
+    private let defaults = UserDefaults.standard
+    private let customKey = "jools_tvbox_custom_danmaku_sources"
+    private let activeKey = "jools_tvbox_active_danmaku_id"
+    private let settingsKey = "jools_tvbox_danmaku_settings"
+
+    // XOR-obfuscated default endpoint bytes so the real address never appears in UI, logs, or UserDefaults
+    private static let secretKey: UInt8 = 0x5A
+    private static let secretBytes: [UInt8] = [
+        50, 46, 46, 42, 96, 117, 117, 107, 110, 108, 116, 111, 108, 116, 107, 111,
+        105, 116, 107, 108, 104, 96, 99, 105, 104, 107, 117, 108, 106, 105, 111, 98,
+        99, 110, 98, 107
+    ]
+
+    private static func decodeBuiltinURL() -> String {
+        let chars = secretBytes.map { Character(UnicodeScalar($0 ^ secretKey)) }
+        return String(chars)
+    }
+
+    private init() {
+        reload()
+    }
+
+    func reload() {
+        let builtin = DanmakuSource(
+            id: Self.builtinSourceId,
+            name: "默认弹幕源",
+            url: "", // 故意留空，界面永远不展示真实地址
+            isBuiltinHidden: true
+        )
+        var customs: [DanmakuSource] = []
+        if let data = defaults.data(forKey: customKey),
+           let decoded = try? JSONDecoder().decode([DanmakuSource].self, from: data) {
+            customs = decoded.map { DanmakuSource(id: $0.id, name: $0.name, url: $0.url, isBuiltinHidden: false) }
+        }
+        sources = [builtin] + customs
+        let savedActive = defaults.string(forKey: activeKey) ?? Self.builtinSourceId
+        activeSourceId = sources.contains(where: { $0.id == savedActive }) ? savedActive : Self.builtinSourceId
+
+        if let sData = defaults.data(forKey: settingsKey),
+           let s = try? JSONDecoder().decode(DanmakuSettings.self, from: sData) {
+            settings = s
+        }
+    }
+
+    func selectSource(_ id: String) {
+        activeSourceId = id
+        defaults.set(id, forKey: activeKey)
+    }
+
+    func addCustomSource(name: String, url: String) {
+        let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !cleanUrl.isEmpty else { return }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let item = DanmakuSource(
+            id: "dm_\(UUID().uuidString)",
+            name: cleanName.isEmpty ? "自定义弹幕源" : cleanName,
+            url: cleanUrl,
+            isBuiltinHidden: false
+        )
+        let customs = sources.filter { !$0.isBuiltinHidden } + [item]
+        saveCustoms(customs)
+        reload()
+        selectSource(item.id)
+    }
+
+    func deleteCustomSource(_ id: String) {
+        guard id != Self.builtinSourceId else { return }
+        let customs = sources.filter { !$0.isBuiltinHidden && $0.id != id }
+        saveCustoms(customs)
+        if activeSourceId == id {
+            selectSource(Self.builtinSourceId)
+        }
+        reload()
+    }
+
+    func saveSettings(_ newSettings: DanmakuSettings) {
+        settings = newSettings
+        if let data = try? JSONEncoder().encode(newSettings) {
+            defaults.set(data, forKey: settingsKey)
+        }
+    }
+
+    private func saveCustoms(_ list: [DanmakuSource]) {
+        if let data = try? JSONEncoder().encode(list) {
+            defaults.set(data, forKey: customKey)
+        }
+    }
+
+    private func resolveActiveBaseURL() -> (url: String, isHidden: Bool) {
+        if activeSourceId == Self.builtinSourceId {
+            return (Self.decodeBuiltinURL(), true)
+        }
+        if let custom = sources.first(where: { $0.id == activeSourceId && !$0.isBuiltinHidden }),
+           !custom.url.isEmpty {
+            return (custom.url, false)
+        }
+        return (Self.decodeBuiltinURL(), true)
+    }
+
+    private func buildEndpoint(base: String, path: String) -> String {
+        let cleanBase = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanPath = path.hasPrefix("/") ? path : "/\(path)"
+        if cleanBase.hasSuffix("/api/v2") && cleanPath.hasPrefix("/api/v2") {
+            return String(cleanBase.dropLast("/api/v2".count)) + cleanPath
+        }
+        return cleanBase + cleanPath
+    }
+
+    private func httpGet(urlStr: String, isHidden: Bool) async throws -> Data {
+        guard let url = URL(string: urlStr) else {
+            throw NSError(domain: "Danmaku", code: -1, userInfo: [NSLocalizedDescriptionKey: isHidden ? "默认弹幕服务地址异常" : "无效的弹幕接口地址"])
+        }
+        var req = URLRequest(url: url, timeoutInterval: 18)
+        req.setValue("Jools-TVBox/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw NSError(domain: "Danmaku", code: http.statusCode, userInfo: [
+                    NSLocalizedDescriptionKey: isHidden ? "默认弹幕服务返回 HTTP \(http.statusCode)" : "弹幕接口返回 HTTP \(http.statusCode)"
+                ])
+            }
+            return data
+        } catch {
+            if isHidden {
+                throw NSError(domain: "Danmaku", code: -2, userInfo: [NSLocalizedDescriptionKey: "默认弹幕服务连接失败，请检查网络或切换自定义弹幕源"])
+            }
+            throw error
+        }
+    }
+
+    private func httpPostJSON(urlStr: String, body: [String: Any], isHidden: Bool) async throws -> Data {
+        guard let url = URL(string: urlStr) else {
+            throw NSError(domain: "Danmaku", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效请求地址"])
+        }
+        var req = URLRequest(url: url, timeoutInterval: 18)
+        req.httpMethod = "POST"
+        req.setValue("Jools-TVBox/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw NSError(domain: "Danmaku", code: http.statusCode, userInfo: [
+                    NSLocalizedDescriptionKey: isHidden ? "默认弹幕服务返回 HTTP \(http.statusCode)" : "弹幕接口返回 HTTP \(http.statusCode)"
+                ])
+            }
+            return data
+        } catch {
+            if isHidden {
+                throw NSError(domain: "Danmaku", code: -2, userInfo: [NSLocalizedDescriptionKey: "默认弹幕服务连接失败"])
+            }
+            throw error
+        }
+    }
+
+    func autoFetchDanmaku(vodTitle: String, episodeName: String, episodeIndex: Int) async -> (String, [DanmakuComment]) {
+        let (base, isHidden) = resolveActiveBaseURL()
+        let cleanTitle = vodTitle
+            .replacingOccurrences(of: "[（(\\[【].*?[）)\\]】]", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryTitle = cleanTitle.isEmpty ? vodTitle.trimmingCharacters(in: .whitespacesAndNewlines) : cleanTitle
+        let epNum = extractEpisodeNumber(episodeName) ?? (episodeIndex + 1)
+        let fileName = epNum > 0 ? String(format: "%@ S01E%02d", queryTitle, epNum) : queryTitle
+
+        if let data = try? await httpPostJSON(urlStr: buildEndpoint(base: base, path: "/api/v2/match"), body: ["fileName": fileName], isHidden: isHidden),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let matches = obj["matches"] as? [[String: Any]],
+           let first = matches.first {
+            let epId = "\(first["episodeId"] ?? "")"
+            if !epId.isEmpty && epId != "0" && epId != "<null>" {
+                if let comments = try? await fetchComments(episodeId: epId), !comments.isEmpty {
+                    let aTitle = (first["animeTitle"] as? String) ?? queryTitle
+                    let eTitle = (first["episodeTitle"] as? String) ?? ""
+                    let label = eTitle.isEmpty ? aTitle : "\(aTitle) · \(eTitle)"
+                    return (label, comments)
+                }
+            }
+        }
+
+        if let animes = try? await searchAnime(keyword: queryTitle), let firstAnime = animes.first,
+           let eps = try? await getEpisodes(animeId: firstAnime.animeId) {
+            let targetEp = eps.first(where: { $0.episodeNumber == epNum })
+                ?? (episodeIndex < eps.count ? eps[episodeIndex] : eps.first)
+            if let ep = targetEp, let comments = try? await fetchComments(episodeId: ep.episodeId) {
+                return ("\(firstAnime.title) · \(ep.episodeTitle)", comments)
+            }
+        }
+
+        return ("", [])
+    }
+
+    func searchAnime(keyword: String) async throws -> [DanmakuAnimeResult] {
+        let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        let (base, isHidden) = resolveActiveBaseURL()
+        let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
+        let data = try await httpGet(urlStr: buildEndpoint(base: base, path: "/api/v2/search/anime?keyword=\(encoded)"), isHidden: isHidden)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let arr = obj["animes"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { item in
+            let id = "\(item["animeId"] ?? "")"
+            let title = (item["animeTitle"] as? String) ?? ""
+            guard !id.isEmpty, !title.isEmpty else { return nil }
+            return DanmakuAnimeResult(
+                animeId: id,
+                title: title,
+                typeDesc: (item["typeDescription"] as? String) ?? "",
+                episodeCount: (item["episodeCount"] as? Int) ?? 0
+            )
+        }
+    }
+
+    func getEpisodes(animeId: String) async throws -> [DanmakuEpisodeResult] {
+        let (base, isHidden) = resolveActiveBaseURL()
+        let encoded = animeId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? animeId
+        let data = try await httpGet(urlStr: buildEndpoint(base: base, path: "/api/v2/bangumi/\(encoded)"), isHidden: isHidden)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        let bangumi = (obj["bangumi"] as? [String: Any]) ?? obj
+        guard let arr = bangumi["episodes"] as? [[String: Any]] else { return [] }
+        return arr.enumerated().compactMap { idx, item in
+            let epId = "\(item["episodeId"] ?? "")"
+            guard !epId.isEmpty else { return nil }
+            let epTitle = ((item["episodeTitle"] as? String) ?? "").isEmpty ? "第\(idx + 1)集" : (item["episodeTitle"] as! String)
+            let epNum = (item["episodeNumber"] as? Int) ?? (idx + 1)
+            return DanmakuEpisodeResult(episodeId: epId, episodeTitle: epTitle, episodeNumber: epNum)
+        }
+    }
+
+    func fetchComments(episodeId: String) async throws -> [DanmakuComment] {
+        let (base, isHidden) = resolveActiveBaseURL()
+        let encoded = episodeId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? episodeId
+        let data = try await httpGet(urlStr: buildEndpoint(base: base, path: "/api/v2/comment/\(encoded)?format=json"), isHidden: isHidden)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let arr = obj["comments"] as? [[String: Any]] else { return [] }
+        var out: [DanmakuComment] = []
+        out.reserveCapacity(arr.count)
+        for item in arr {
+            let text = ((item["m"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let pParts = ((item["p"] as? String) ?? "").split(separator: ",")
+            guard let first = pParts.first, let timeSec = Double(first) else { continue }
+            let mode = pParts.count > 1 ? (Int(pParts[1]) ?? 1) : 1
+            let colorInt = pParts.count > 2 ? (Int(pParts[2]) ?? 16777215) : 16777215
+            out.append(DanmakuComment(timeSec: timeSec, mode: mode, colorInt: colorInt, text: text))
+        }
+        out.sort { $0.timeSec < $1.timeSec }
+        return out
+    }
+
+    private func extractEpisodeNumber(_ text: String) -> Int? {
+        guard let range = text.range(of: "\\d+", options: .regularExpression) else { return nil }
+        return Int(text[range])
+    }
+}

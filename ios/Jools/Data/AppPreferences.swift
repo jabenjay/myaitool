@@ -3,6 +3,7 @@ import SwiftUI
 
 enum JoolsToolId: String, CaseIterable, Identifiable {
     case browser = "browser"
+    case tvbox = "tvbox"
     case novelReader = "novel_reader"
     case downloader = "downloader"
     case base64 = "base64"
@@ -18,6 +19,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .browser: return "轻量浏览器"
+        case .tvbox: return "影视仓"
         case .novelReader: return "阅读"
         case .downloader: return "全能下载器"
         case .base64: return "Base64编码"
@@ -33,6 +35,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .browser: return "Safari 风格多标签、书签与浮窗播放"
+        case .tvbox: return "TVBox 多源点播与弹幕播放"
         case .novelReader: return "书城订阅与书架"
         case .downloader: return "多平台解析、1DM风格多线程与磁力"
         case .base64: return "文本与文件编解码、长文本定位"
@@ -48,6 +51,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var systemIcon: String {
         switch self {
         case .browser: return "safari.fill"
+        case .tvbox: return "tv.fill"
         case .novelReader: return "book.closed.fill"
         case .downloader: return "arrow.down.circle.fill"
         case .base64: return "chevron.left.forwardslash.chevron.right"
@@ -63,6 +67,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var accentColor: Color {
         switch self {
         case .browser: return Color(red: 0.04, green: 0.52, blue: 1.00)
+        case .tvbox: return Color(red: 0.92, green: 0.30, blue: 0.24)
         case .novelReader: return Color(red: 0.05, green: 0.65, blue: 0.91)
         case .downloader: return Color(red: 0.06, green: 0.58, blue: 0.88)
         case .base64: return Color(red: 0.35, green: 0.34, blue: 0.84)
@@ -78,6 +83,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     var gradientColors: [Color] {
         switch self {
         case .browser: return [Color(red: 0.18, green: 0.62, blue: 1.0), Color(red: 0.02, green: 0.42, blue: 0.95)]
+        case .tvbox: return [Color(red: 0.96, green: 0.36, blue: 0.28), Color(red: 0.80, green: 0.18, blue: 0.32)]
         case .novelReader: return [Color(red: 0.12, green: 0.72, blue: 0.96), Color(red: 0.15, green: 0.42, blue: 0.90)]
         case .downloader: return [Color(red: 0.15, green: 0.68, blue: 0.96), Color(red: 0.03, green: 0.46, blue: 0.82)]
         case .base64: return [Color(red: 0.45, green: 0.44, blue: 0.96), Color(red: 0.28, green: 0.27, blue: 0.78)]

@@ -1,0 +1,762 @@
+package com.jaben.tools.data
+
+import android.content.Context
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.StringReader
+import java.net.HttpURLConnection
+import java.net.IDN
+import java.net.URI
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+class TvBoxRepository(context: Context) {
+
+    private val prefs = context.getSharedPreferences("jools_tvbox_repo", Context.MODE_PRIVATE)
+
+    companion object {
+        const val PRESET_FANTAIYING_ID = "preset_fantaiying"
+        const val PRESET_FANTAIYING_URL = "http://www.饭太硬.com/tv"
+        private val FANTAIYING_FALLBACK_URLS = listOf(
+            "http://www.饭太硬.com/tv",
+            "http://饭太硬.top/tv",
+            "https://www.饭太硬.com/tv"
+        )
+
+        private const val KEY_SUBSCRIPTIONS = "tvbox_subscriptions"
+        private const val KEY_ACTIVE_SUB_ID = "tvbox_active_sub_id"
+        private const val KEY_CACHED_CONFIG_PREFIX = "tvbox_cached_cfg_"
+        private const val KEY_HISTORY = "tvbox_watch_history"
+        private const val KEY_ACTIVE_SITE_KEY = "tvbox_active_site_key"
+    }
+
+    fun getSubscriptions(): List<TvBoxSubscription> {
+        val preset = TvBoxSubscription(
+            id = PRESET_FANTAIYING_ID,
+            name = "饭太硬（默认）",
+            url = PRESET_FANTAIYING_URL,
+            isPreset = true
+        )
+        val raw = prefs.getString(KEY_SUBSCRIPTIONS, null).orEmpty()
+        if (raw.isBlank()) return listOf(preset)
+        val customs = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    val name = o.optString("name")
+                    val url = o.optString("url")
+                    if (id.isNotBlank() && url.isNotBlank()) {
+                        add(TvBoxSubscription(id = id, name = name.ifBlank { "自定义影视源" }, url = url, isPreset = false))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+        return listOf(preset) + customs
+    }
+
+    fun getActiveSubscriptionId(): String {
+        val saved = prefs.getString(KEY_ACTIVE_SUB_ID, PRESET_FANTAIYING_ID).orEmpty()
+        return if (getSubscriptions().any { it.id == saved }) saved else PRESET_FANTAIYING_ID
+    }
+
+    fun setActiveSubscriptionId(id: String) {
+        prefs.edit().putString(KEY_ACTIVE_SUB_ID, id).apply()
+    }
+
+    fun addSubscription(name: String, url: String): TvBoxSubscription {
+        val sub = TvBoxSubscription(
+            id = "sub_${UUID.randomUUID()}",
+            name = name.trim().ifBlank { "自定义影视源" },
+            url = url.trim(),
+            isPreset = false
+        )
+        val customs = getSubscriptions().filter { !it.isPreset } + sub
+        saveCustomSubscriptions(customs)
+        setActiveSubscriptionId(sub.id)
+        return sub
+    }
+
+    fun updateSubscription(id: String, name: String, url: String) {
+        if (id == PRESET_FANTAIYING_ID) return
+        val customs = getSubscriptions().filter { !it.isPreset }.map {
+            if (it.id == id) it.copy(name = name.trim().ifBlank { it.name }, url = url.trim()) else it
+        }
+        saveCustomSubscriptions(customs)
+    }
+
+    fun deleteSubscription(id: String) {
+        if (id == PRESET_FANTAIYING_ID) return
+        val customs = getSubscriptions().filter { !it.isPreset && it.id != id }
+        saveCustomSubscriptions(customs)
+        prefs.edit().remove(KEY_CACHED_CONFIG_PREFIX + id).apply()
+        if (getActiveSubscriptionId() == id) {
+            setActiveSubscriptionId(PRESET_FANTAIYING_ID)
+        }
+    }
+
+    private fun saveCustomSubscriptions(list: List<TvBoxSubscription>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(JSONObject().apply {
+                put("id", it.id)
+                put("name", it.name)
+                put("url", it.url)
+            })
+        }
+        prefs.edit().putString(KEY_SUBSCRIPTIONS, arr.toString()).apply()
+    }
+
+    fun getSavedActiveSiteKey(): String = prefs.getString(KEY_ACTIVE_SITE_KEY, "").orEmpty()
+
+    fun saveActiveSiteKey(key: String) {
+        prefs.edit().putString(KEY_ACTIVE_SITE_KEY, key).apply()
+    }
+
+    fun getCachedConfig(subId: String): TvBoxParsedConfig? {
+        val raw = prefs.getString(KEY_CACHED_CONFIG_PREFIX + subId, null) ?: return null
+        return runCatching { parseTvBoxJson(raw) }.getOrNull()
+    }
+
+    suspend fun loadConfig(sub: TvBoxSubscription, overrideUrl: String? = null): TvBoxParsedConfig {
+        val targetUrl = overrideUrl?.trim()?.takeIf { it.isNotBlank() } ?: sub.url
+        val candidates = if (overrideUrl == null && sub.id == PRESET_FANTAIYING_ID) {
+            FANTAIYING_FALLBACK_URLS
+        } else {
+            GitHubMirrorHelper.buildFallbackMirrorUrls(targetUrl)
+        }
+
+        var lastError: Throwable? = null
+        for (candidate in candidates) {
+            val res = runCatching {
+                val rawBytes = httpGetBytes(candidate)
+                val jsonText = decodeTvBoxConfig(rawBytes)
+                val parsed = parseTvBoxJson(jsonText)
+                if (parsed.sites.isEmpty() && parsed.repos.isEmpty()) {
+                    throw IllegalStateException("配置中未找到有效站点或仓库")
+                }
+                if (overrideUrl == null) {
+                    prefs.edit().putString(KEY_CACHED_CONFIG_PREFIX + sub.id, jsonText).apply()
+                }
+                parsed
+            }
+            if (res.isSuccess) return res.getOrThrow()
+            lastError = res.exceptionOrNull()
+        }
+        throw lastError ?: IllegalStateException("加载影视源配置失败")
+    }
+
+    private fun normalizeIdnUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val uri = URI(trimmed)
+        val asciiHost = uri.host?.let { IDN.toASCII(it) } ?: return trimmed
+        return URI(
+            uri.scheme,
+            uri.userInfo,
+            asciiHost,
+            uri.port,
+            uri.rawPath,
+            uri.rawQuery,
+            uri.rawFragment
+        ).toASCIIString()
+    }
+
+    private suspend fun httpGetBytes(rawUrl: String): ByteArray = withContext(Dispatchers.IO) {
+        var current = normalizeIdnUrl(rawUrl)
+        var redirects = 0
+        while (redirects < 5) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 25_000
+                setRequestProperty("User-Agent", "okhttp/3.12.11")
+                setRequestProperty("Accept", "*/*")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location")?.trim()
+                    if (!loc.isNullOrBlank()) {
+                        current = normalizeIdnUrl(URL(URL(current), loc).toString())
+                        redirects++
+                        continue
+                    }
+                }
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code")
+                }
+                return@withContext conn.inputStream.use { it.readBytes() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw IllegalStateException("重定向次数过多")
+    }
+
+    private suspend fun httpGetText(rawUrl: String): String {
+        val bytes = httpGetBytes(rawUrl)
+        return bytes.toString(Charsets.UTF_8).trimStart('\uFEFF')
+    }
+
+    /**
+     * 解码 TVBox 配置文件：
+     * 1. 纯 JSON（支持 // 与 /* */ 注释）
+     * 2. ** + Base64（含图片隐写尾部追加 **Base64）
+     * 3. 2423...2324 Hex AES-128-CBC
+     */
+    private fun decodeTvBoxConfig(bytes: ByteArray): String {
+        val rawStr = bytes.toString(Charsets.UTF_8).trimStart('\uFEFF').trim()
+        // 1. 直接就是 JSON
+        val cleaned = stripJsonComments(rawStr).trim()
+        if (cleaned.startsWith("{") && runCatching { JSONObject(cleaned) }.isSuccess) {
+            return cleaned
+        }
+
+        // 2. 包含 **Base64（可能在开头或图片字节末尾）
+        val markerIdx = rawStr.indexOf("**")
+        if (markerIdx >= 0) {
+            val b64 = rawStr.substring(markerIdx + 2).trim()
+            val decoded = runCatching {
+                String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
+            }.getOrNull()
+            if (!decoded.isNullOrBlank()) {
+                val inner = stripJsonComments(decoded).trim()
+                if (inner.startsWith("{")) return inner
+            }
+        }
+
+        // 3. 2423...2324 TVBox AES-CBC Hex 加密
+        if (rawStr.startsWith("2423", ignoreCase = true)) {
+            val endKeyIdx = rawStr.indexOf("2324", startIndex = 4, ignoreCase = true)
+            if (endKeyIdx > 4 && rawStr.length > endKeyIdx + 36) {
+                val decrypted = runCatching {
+                    val keyHex = rawStr.substring(4, endKeyIdx)
+                    val keyStr = String(hexToBytes(keyHex), Charsets.UTF_8).padEnd(16, '0').take(16)
+                    val bodyHex = rawStr.substring(endKeyIdx + 4)
+                    val ivHex = bodyHex.takeLast(32)
+                    val cipherHex = bodyHex.dropLast(32)
+                    val ivStr = String(hexToBytes(ivHex), Charsets.UTF_8).padEnd(16, '0').take(16)
+                    val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                    cipher.init(
+                        Cipher.DECRYPT_MODE,
+                        SecretKeySpec(keyStr.toByteArray(Charsets.UTF_8), "AES"),
+                        IvParameterSpec(ivStr.toByteArray(Charsets.UTF_8))
+                    )
+                    String(cipher.doFinal(hexToBytes(cipherHex)), Charsets.UTF_8)
+                }.getOrNull()
+                if (!decrypted.isNullOrBlank()) {
+                    val inner = stripJsonComments(decrypted).trim()
+                    if (inner.startsWith("{")) return inner
+                }
+            }
+        }
+
+        // 4. 尝试整体 Base64
+        val wholeB64 = runCatching {
+            String(Base64.decode(rawStr, Base64.DEFAULT), Charsets.UTF_8)
+        }.getOrNull()
+        if (!wholeB64.isNullOrBlank()) {
+            val inner = stripJsonComments(wholeB64).trim()
+            if (inner.startsWith("{")) return inner
+        }
+
+        return cleaned
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim()
+        val len = clean.length / 2
+        val out = ByteArray(len)
+        for (i in 0 until len) {
+            out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        return out
+    }
+
+    private fun stripJsonComments(input: String): String {
+        val sb = StringBuilder(input.length)
+        var i = 0
+        var inString = false
+        var escape = false
+        while (i < input.length) {
+            val c = input[i]
+            if (inString) {
+                sb.append(c)
+                if (escape) {
+                    escape = false
+                } else if (c == '\\') {
+                    escape = true
+                } else if (c == '"') {
+                    inString = false
+                }
+                i++
+                continue
+            }
+            if (c == '"') {
+                inString = true
+                sb.append(c)
+                i++
+                continue
+            }
+            if (c == '/' && i + 1 < input.length) {
+                val next = input[i + 1]
+                if (next == '/') {
+                    i += 2
+                    while (i < input.length && input[i] != '\n') i++
+                    continue
+                }
+                if (next == '*') {
+                    i += 2
+                    while (i + 1 < input.length && !(input[i] == '*' && input[i + 1] == '/')) i++
+                    i += 2
+                    continue
+                }
+            }
+            sb.append(c)
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun parseTvBoxJson(jsonText: String): TvBoxParsedConfig {
+        val obj = JSONObject(jsonText)
+        val repos = mutableListOf<TvBoxRepoEntry>()
+        val urlsArr = obj.optJSONArray("urls")
+        if (urlsArr != null) {
+            for (i in 0 until urlsArr.length()) {
+                val uo = urlsArr.optJSONObject(i) ?: continue
+                val u = uo.optString("url").trim()
+                val n = uo.optString("name").trim().ifBlank { "线路 ${i + 1}" }
+                if (u.isNotBlank()) repos.add(TvBoxRepoEntry(name = n, url = u))
+            }
+        }
+
+        val sites = mutableListOf<TvBoxSite>()
+        val sitesArr = obj.optJSONArray("sites")
+        if (sitesArr != null) {
+            for (i in 0 until sitesArr.length()) {
+                val so = sitesArr.optJSONObject(i) ?: continue
+                val key = so.optString("key").trim()
+                val name = so.optString("name").trim().ifBlank { key }
+                val type = so.optInt("type", 0)
+                val api = so.optString("api").trim()
+                if (key.isBlank() && api.isBlank()) continue
+                val cats = mutableListOf<String>()
+                so.optJSONArray("categories")?.let { ca ->
+                    for (j in 0 until ca.length()) {
+                        ca.optString(j).takeIf { it.isNotBlank() }?.let { cats.add(it) }
+                    }
+                }
+                val extStr = when (val extVal = so.opt("ext")) {
+                    is String -> extVal
+                    is JSONObject -> extVal.toString()
+                    else -> ""
+                }
+                sites.add(
+                    TvBoxSite(
+                        key = key.ifBlank { "site_$i" },
+                        name = name,
+                        type = type,
+                        api = api,
+                        searchable = so.optInt("searchable", 1) != 0,
+                        quickSearch = so.optInt("quickSearch", 1) != 0,
+                        filterable = so.optInt("filterable", 0) != 0,
+                        ext = extStr,
+                        playUrl = so.optString("playUrl").trim(),
+                        categories = cats
+                    )
+                )
+            }
+        }
+
+        val parses = mutableListOf<TvBoxParse>()
+        val parsesArr = obj.optJSONArray("parses")
+        if (parsesArr != null) {
+            for (i in 0 until parsesArr.length()) {
+                val po = parsesArr.optJSONObject(i) ?: continue
+                val name = po.optString("name").trim().ifBlank { "解析 ${i + 1}" }
+                val type = po.optInt("type", 0)
+                val url = po.optString("url").trim()
+                if (url.isNotBlank()) parses.add(TvBoxParse(name = name, type = type, url = url))
+            }
+        }
+
+        val lives = mutableListOf<TvBoxLive>()
+        val livesArr = obj.optJSONArray("lives")
+        if (livesArr != null) {
+            for (i in 0 until livesArr.length()) {
+                val lo = livesArr.optJSONObject(i) ?: continue
+                val name = lo.optString("name").trim().ifBlank { "直播 ${i + 1}" }
+                val url = lo.optString("url").trim()
+                if (url.isNotBlank()) lives.add(TvBoxLive(name = name, url = url))
+            }
+        }
+
+        return TvBoxParsedConfig(
+            repos = repos,
+            sites = sites,
+            parses = parses,
+            lives = lives,
+            wallpaper = obj.optString("wallpaper").trim()
+        )
+    }
+
+    // ==================== 站点点播数据拉取 ====================
+
+    suspend fun fetchHomeAndCategories(site: TvBoxSite): Pair<List<VodCategory>, List<VodItem>> {
+        if (!site.isHttpDirectSupported) {
+            throw IllegalStateException("站点「${site.name}」为插件扩展源 (type=${site.type})，请切换到 HTTP/CMS 站点或添加 JSON 源")
+        }
+        val base = site.api.trim()
+        val listUrl = appendQuery(base, "ac=list")
+        val detailUrl = appendQuery(base, "ac=detail&pg=1")
+
+        val listRaw = runCatching { httpGetText(listUrl) }.getOrNull().orEmpty()
+        val categories = parseCategories(listRaw)
+
+        val detailRaw = runCatching { httpGetText(detailUrl) }.getOrNull().orEmpty()
+        val items = parseVodList(detailRaw, site).ifEmpty {
+            parseVodList(listRaw, site)
+        }
+        return categories to items
+    }
+
+    suspend fun fetchCategoryPage(site: TvBoxSite, typeId: String, page: Int): List<VodItem> {
+        if (!site.isHttpDirectSupported) return emptyList()
+        val q = if (typeId.isBlank()) "ac=detail&pg=$page" else "ac=detail&t=${URLEncoder.encode(typeId, "UTF-8")}&pg=$page"
+        val raw = runCatching { httpGetText(appendQuery(site.api, q)) }.getOrNull().orEmpty()
+        val items = parseVodList(raw, site)
+        if (items.isNotEmpty()) return items
+        val fallbackQ = if (typeId.isBlank()) "ac=videolist&pg=$page" else "ac=videolist&t=${URLEncoder.encode(typeId, "UTF-8")}&pg=$page"
+        val fallbackRaw = runCatching { httpGetText(appendQuery(site.api, fallbackQ)) }.getOrNull().orEmpty()
+        return parseVodList(fallbackRaw, site)
+    }
+
+    suspend fun searchSite(site: TvBoxSite, keyword: String, page: Int = 1): List<VodItem> {
+        if (!site.isHttpDirectSupported) return emptyList()
+        val wd = URLEncoder.encode(keyword.trim(), "UTF-8")
+        val raw = runCatching { httpGetText(appendQuery(site.api, "ac=detail&wd=$wd&pg=$page")) }.getOrNull().orEmpty()
+        val items = parseVodList(raw, site)
+        if (items.isNotEmpty()) return items
+        val fallbackRaw = runCatching { httpGetText(appendQuery(site.api, "ac=list&wd=$wd&pg=$page")) }.getOrNull().orEmpty()
+        return parseVodList(fallbackRaw, site)
+    }
+
+    suspend fun fetchVodDetail(site: TvBoxSite, vodId: String): VodDetail {
+        if (!site.isHttpDirectSupported) {
+            throw IllegalStateException("该站点不支持 HTTP 直连详情")
+        }
+        val raw = httpGetText(appendQuery(site.api, "ac=detail&ids=${URLEncoder.encode(vodId, "UTF-8")}"))
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("{")) {
+            val obj = JSONObject(trimmed)
+            val arr = obj.optJSONArray("list")
+            if (arr != null && arr.length() > 0) {
+                val vo = arr.getJSONObject(0)
+                val item = jsonToVodItem(vo, site)
+                val playFrom = vo.optString("vod_play_from")
+                val playUrl = vo.optString("vod_play_url")
+                return VodDetail(item = item, playLines = parsePlayLines(playFrom, playUrl))
+            }
+        } else if (trimmed.startsWith("<")) {
+            val details = parseXmlVodList(trimmed, site, includePlayLines = true)
+            if (details.isNotEmpty()) return details.first()
+        }
+        throw IllegalStateException("未获取到影片详情")
+    }
+
+    /**
+     * 豆瓣热门影视推荐（当默认站为 csp_ 插件源时用于展示热门片单，点击可直接跨站聚合搜索播放）
+     */
+    suspend fun fetchDoubanHot(type: String = "movie"): List<VodItem> = withContext(Dispatchers.IO) {
+        val url = "https://movie.douban.com/j/search_subjects?type=$type&tag=%E7%83%AD%E9%97%A8&page_limit=24&page_start=0"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 12_000
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+            setRequestProperty("Referer", "https://movie.douban.com/")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext emptyList()
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arr = JSONObject(text).optJSONArray("subjects") ?: return@withContext emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("title").trim()
+                    if (title.isEmpty()) continue
+                    val rate = o.optString("rate").trim()
+                    add(
+                        VodItem(
+                            vodId = "douban_${o.optString("id")}",
+                            vodName = title,
+                            vodPic = o.optString("cover"),
+                            vodRemarks = if (rate.isNotBlank()) "豆瓣 $rate" else "热门推荐",
+                            siteKey = "__douban_hot__",
+                            siteName = "豆瓣热门"
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun appendQuery(baseUrl: String, query: String): String {
+        val sep = if (baseUrl.contains("?")) "&" else "?"
+        return "$baseUrl$sep$query"
+    }
+
+    private fun parseCategories(raw: String): List<VodCategory> {
+        val t = raw.trim()
+        if (t.isEmpty()) return emptyList()
+        if (t.startsWith("{")) {
+            return runCatching {
+                val arr = JSONObject(t).optJSONArray("class") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = o.opt("type_id")?.toString().orEmpty()
+                        val name = o.optString("type_name").trim()
+                        if (id.isNotBlank() && name.isNotBlank()) {
+                            add(VodCategory(typeId = id, typeName = name))
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+        if (t.startsWith("<")) {
+            return runCatching {
+                val factory = XmlPullParserFactory.newInstance()
+                val parser = factory.newPullParser()
+                parser.setInput(StringReader(t))
+                val out = mutableListOf<VodCategory>()
+                var event = parser.eventType
+                while (event != XmlPullParser.END_DOCUMENT) {
+                    if (event == XmlPullParser.START_TAG && parser.name == "ty") {
+                        val id = parser.getAttributeValue(null, "id").orEmpty()
+                        val name = parser.nextText().trim()
+                        if (id.isNotBlank() && name.isNotBlank()) {
+                            out.add(VodCategory(typeId = id, typeName = name))
+                        }
+                    }
+                    event = parser.next()
+                }
+                out
+            }.getOrDefault(emptyList())
+        }
+        return emptyList()
+    }
+
+    private fun parseVodList(raw: String, site: TvBoxSite): List<VodItem> {
+        val t = raw.trim()
+        if (t.isEmpty()) return emptyList()
+        if (t.startsWith("{")) {
+            return runCatching {
+                val arr = JSONObject(t).optJSONArray("list") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        add(jsonToVodItem(o, site))
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+        if (t.startsWith("<")) {
+            return runCatching {
+                parseXmlVodList(t, site, includePlayLines = false).map { it.item }
+            }.getOrDefault(emptyList())
+        }
+        return emptyList()
+    }
+
+    private fun jsonToVodItem(o: JSONObject, site: TvBoxSite): VodItem {
+        return VodItem(
+            vodId = o.opt("vod_id")?.toString().orEmpty(),
+            vodName = o.optString("vod_name").trim(),
+            vodPic = o.optString("vod_pic").trim(),
+            vodRemarks = o.optString("vod_remarks").trim(),
+            vodYear = o.optString("vod_year").trim(),
+            vodArea = o.optString("vod_area").trim(),
+            vodActor = o.optString("vod_actor").trim(),
+            vodDirector = o.optString("vod_director").trim(),
+            vodContent = o.optString("vod_content").replace(Regex("<[^>]+>"), "").trim(),
+            typeName = o.optString("type_name").trim(),
+            siteKey = site.key,
+            siteName = site.name
+        )
+    }
+
+    private fun parseXmlVodList(xml: String, site: TvBoxSite, includePlayLines: Boolean): List<VodDetail> {
+        val factory = XmlPullParserFactory.newInstance()
+        val parser = factory.newPullParser()
+        parser.setInput(StringReader(xml))
+        val out = mutableListOf<VodDetail>()
+        var id = ""
+        var name = ""
+        var pic = ""
+        var remarks = ""
+        var year = ""
+        var area = ""
+        var actor = ""
+        var director = ""
+        var des = ""
+        var type = ""
+        var inVideo = false
+        val playFlags = mutableListOf<String>()
+        val playUrls = mutableListOf<String>()
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    when (parser.name) {
+                        "video" -> {
+                            inVideo = true
+                            id = ""; name = ""; pic = ""; remarks = ""; year = ""
+                            area = ""; actor = ""; director = ""; des = ""; type = ""
+                            playFlags.clear(); playUrls.clear()
+                        }
+                        "id" -> if (inVideo) id = parser.nextText().trim()
+                        "name" -> if (inVideo) name = parser.nextText().trim()
+                        "pic" -> if (inVideo) pic = parser.nextText().trim()
+                        "note" -> if (inVideo) remarks = parser.nextText().trim()
+                        "year" -> if (inVideo) year = parser.nextText().trim()
+                        "area" -> if (inVideo) area = parser.nextText().trim()
+                        "actor" -> if (inVideo) actor = parser.nextText().trim()
+                        "director" -> if (inVideo) director = parser.nextText().trim()
+                        "des" -> if (inVideo) des = parser.nextText().replace(Regex("<[^>]+>"), "").trim()
+                        "type" -> if (inVideo) type = parser.nextText().trim()
+                        "dd" -> if (inVideo && includePlayLines) {
+                            val flag = parser.getAttributeValue(null, "flag").orEmpty().ifBlank { "线路${playFlags.size + 1}" }
+                            val body = parser.nextText().trim()
+                            playFlags.add(flag)
+                            playUrls.add(body)
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    if (parser.name == "video" && inVideo) {
+                        inVideo = false
+                        val item = VodItem(
+                            vodId = id,
+                            vodName = name,
+                            vodPic = pic,
+                            vodRemarks = remarks,
+                            vodYear = year,
+                            vodArea = area,
+                            vodActor = actor,
+                            vodDirector = director,
+                            vodContent = des,
+                            typeName = type,
+                            siteKey = site.key,
+                            siteName = site.name
+                        )
+                        val lines = if (includePlayLines) {
+                            playFlags.indices.mapNotNull { idx ->
+                                val eps = parseEpisodeList(playUrls[idx])
+                                if (eps.isEmpty()) null else VodPlayLine(flag = playFlags[idx], episodes = eps)
+                            }
+                        } else emptyList()
+                        out.add(VodDetail(item = item, playLines = lines))
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return out
+    }
+
+    private fun parsePlayLines(playFrom: String, playUrl: String): List<VodPlayLine> {
+        if (playUrl.isBlank()) return emptyList()
+        val flags = playFrom.split("$$$")
+        val urlGroups = playUrl.split("$$$")
+        return urlGroups.indices.mapNotNull { idx ->
+            val flag = flags.getOrNull(idx)?.trim().orEmpty().ifBlank { "线路 ${idx + 1}" }
+            val eps = parseEpisodeList(urlGroups[idx])
+            if (eps.isEmpty()) null else VodPlayLine(flag = flag, episodes = eps)
+        }
+    }
+
+    private fun parseEpisodeList(rawGroup: String): List<VodEpisode> {
+        return rawGroup.split('#').mapNotNull { entry ->
+            val trimmed = entry.trim()
+            if (trimmed.isEmpty()) return@mapNotNull null
+            val parts = trimmed.split('$', limit = 2)
+            if (parts.size == 2) {
+                VodEpisode(name = parts[0].trim().ifBlank { "正片" }, url = parts[1].trim())
+            } else {
+                VodEpisode(name = "正片", url = trimmed)
+            }
+        }.filter { it.url.isNotBlank() }
+    }
+
+    // ==================== 观看历史 ====================
+
+    fun getWatchHistory(): List<TvBoxWatchHistory> {
+        val raw = prefs.getString(KEY_HISTORY, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        TvBoxWatchHistory(
+                            siteKey = o.optString("siteKey"),
+                            siteName = o.optString("siteName"),
+                            vodId = o.optString("vodId"),
+                            vodName = o.optString("vodName"),
+                            vodPic = o.optString("vodPic"),
+                            episodeName = o.optString("episodeName"),
+                            lineIndex = o.optInt("lineIndex", 0),
+                            episodeIndex = o.optInt("episodeIndex", 0),
+                            positionMs = o.optLong("positionMs", 0L),
+                            updatedAtMs = o.optLong("updatedAtMs", 0L)
+                        )
+                    )
+                }
+            }.sortedByDescending { it.updatedAtMs }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveWatchHistory(record: TvBoxWatchHistory) {
+        val existing = getWatchHistory().filterNot { it.siteKey == record.siteKey && it.vodId == record.vodId }
+        val updated = (listOf(record) + existing).take(60)
+        val arr = JSONArray()
+        updated.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("siteKey", r.siteKey)
+                put("siteName", r.siteName)
+                put("vodId", r.vodId)
+                put("vodName", r.vodName)
+                put("vodPic", r.vodPic)
+                put("episodeName", r.episodeName)
+                put("lineIndex", r.lineIndex)
+                put("episodeIndex", r.episodeIndex)
+                put("positionMs", r.positionMs)
+                put("updatedAtMs", r.updatedAtMs)
+            })
+        }
+        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+    }
+
+    fun clearWatchHistory() {
+        prefs.edit().remove(KEY_HISTORY).apply()
+    }
+}

@@ -1,0 +1,2050 @@
+package com.jaben.tools.ui.screens
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.jaben.tools.data.DanmakuAnimeResult
+import com.jaben.tools.data.DanmakuComment
+import com.jaben.tools.data.DanmakuEpisodeResult
+import com.jaben.tools.data.DanmakuSettings
+import com.jaben.tools.data.TvBoxDanmakuManager
+import com.jaben.tools.data.TvBoxParsedConfig
+import com.jaben.tools.data.TvBoxRepoEntry
+import com.jaben.tools.data.TvBoxRepository
+import com.jaben.tools.data.TvBoxSite
+import com.jaben.tools.data.TvBoxSubscription
+import com.jaben.tools.data.TvBoxWatchHistory
+import com.jaben.tools.data.VodCategory
+import com.jaben.tools.data.VodDetail
+import com.jaben.tools.data.VodItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(120) {}
+
+@Composable
+private fun TvBoxPosterImage(
+    url: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier
+) {
+    var bmp by remember(url) { mutableStateOf(if (url.isNotBlank()) tvBoxImageCache.get(url) else null) }
+    LaunchedEffect(url) {
+        if (url.isNotBlank() && bmp == null) {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 8_000
+                        readTimeout = 10_000
+                        setRequestProperty("User-Agent", "Mozilla/5.0")
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                        } else null
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrNull()
+            }
+            if (loaded != null) {
+                tvBoxImageCache.put(url, loaded)
+                bmp = loaded
+            }
+        }
+    }
+
+    if (bmp != null) {
+        Image(
+            bitmap = bmp!!.asImageBitmap(),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        Box(
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Movie,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.size(30.dp)
+            )
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TvBoxScreen(
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repo = remember { TvBoxRepository(context) }
+    val danmakuMgr = remember { TvBoxDanmakuManager(context) }
+
+    var subscriptions by remember { mutableStateOf(repo.getSubscriptions()) }
+    var activeSubId by remember { mutableStateOf(repo.getActiveSubscriptionId()) }
+    var parsedConfig by remember { mutableStateOf<TvBoxParsedConfig?>(repo.getCachedConfig(activeSubId)) }
+    var activeRepoEntry by remember { mutableStateOf<TvBoxRepoEntry?>(null) }
+    var isLoadingConfig by remember { mutableStateOf(false) }
+    var configError by remember { mutableStateOf<String?>(null) }
+
+    var activeSite by remember { mutableStateOf<TvBoxSite?>(null) }
+    var categories by remember { mutableStateOf<List<VodCategory>>(emptyList()) }
+    var selectedCategoryId by remember { mutableStateOf("") }
+    var vodItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+    var isLoadingVod by remember { mutableStateOf(false) }
+    var vodMessage by remember { mutableStateOf<String?>(null) }
+    var currentPage by remember { mutableIntStateOf(1) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var isSearching by remember { mutableStateOf(false) }
+
+    var selectedDetail by remember { mutableStateOf<VodDetail?>(null) }
+    var isLoadingDetail by remember { mutableStateOf(false) }
+
+    var currentLineIndex by remember { mutableIntStateOf(0) }
+    var currentEpisodeIndex by remember { mutableIntStateOf(0) }
+    var resolvedStreamUrl by remember { mutableStateOf("") }
+    var sniffingWebUrl by remember { mutableStateOf<String?>(null) }
+    var initialSeekMs by remember { mutableLongStateOf(0L) }
+    var isFullscreen by remember { mutableStateOf(false) }
+
+    // 弹幕状态
+    var danmakuSources by remember { mutableStateOf(danmakuMgr.getSources()) }
+    var activeDanmakuSourceId by remember { mutableStateOf(danmakuMgr.getActiveSourceId()) }
+    var danmakuSettings by remember { mutableStateOf(danmakuMgr.getSettings()) }
+    var danmakuComments by remember { mutableStateOf<List<DanmakuComment>>(emptyList()) }
+    var danmakuLabel by remember { mutableStateOf("") }
+    var isLoadingDanmaku by remember { mutableStateOf(false) }
+
+    // 弹窗状态
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
+    var showDanmakuSearchDialog by remember { mutableStateOf(false) }
+    var showDanmakuStyleDialog by remember { mutableStateOf(false) }
+    var watchHistory by remember { mutableStateOf(repo.getWatchHistory()) }
+
+    fun selectAndLoadSite(site: TvBoxSite?) {
+        activeSite = site
+        if (site == null) return
+        repo.saveActiveSiteKey(site.key)
+        selectedCategoryId = ""
+        currentPage = 1
+        scope.launch {
+            isLoadingVod = true
+            vodMessage = null
+            if (site.isHttpDirectSupported) {
+                val res = runCatching { repo.fetchHomeAndCategories(site) }
+                if (res.isSuccess) {
+                    val (cats, items) = res.getOrThrow()
+                    categories = cats
+                    vodItems = items
+                    if (items.isEmpty()) vodMessage = "该站点暂无返回影片，可尝试搜索或切换站点"
+                } else {
+                    categories = emptyList()
+                    vodItems = emptyList()
+                    vodMessage = res.exceptionOrNull()?.message ?: "加载站点失败"
+                }
+            } else {
+                // 插件扩展源（如饭太硬内的 csp_*）：展示豆瓣热门片单，点击即可跨站搜索播放
+                categories = listOf(VodCategory("movie", "热门电影"), VodCategory("tv", "热门剧集"))
+                selectedCategoryId = "movie"
+                vodItems = repo.fetchDoubanHot("movie")
+                vodMessage = "当前站点「${site.name}」为插件扩展源；下方为您展示热门片单，点击影片可聚合搜索站内可直连片源。"
+            }
+            isLoadingVod = false
+        }
+    }
+
+    fun applyLoadedConfig(cfg: TvBoxParsedConfig) {
+        parsedConfig = cfg
+        val savedKey = repo.getSavedActiveSiteKey()
+        val preferred = cfg.sites.firstOrNull { it.key == savedKey }
+            ?: cfg.sites.firstOrNull { it.isHttpDirectSupported }
+            ?: cfg.sites.firstOrNull()
+        selectAndLoadSite(preferred)
+    }
+
+    fun loadSubscription(sub: TvBoxSubscription, subRepo: TvBoxRepoEntry? = null) {
+        scope.launch {
+            isLoadingConfig = true
+            configError = null
+            val res = runCatching { repo.loadConfig(sub, overrideUrl = subRepo?.url) }
+            if (res.isSuccess) {
+                val cfg = res.getOrThrow()
+                if (subRepo == null && cfg.repos.isNotEmpty() && cfg.sites.isEmpty()) {
+                    val firstRepo = cfg.repos.first()
+                    activeRepoEntry = firstRepo
+                    val inner = runCatching { repo.loadConfig(sub, overrideUrl = firstRepo.url) }
+                    if (inner.isSuccess) {
+                        applyLoadedConfig(inner.getOrThrow().copy(repos = cfg.repos))
+                    } else {
+                        parsedConfig = cfg
+                        configError = inner.exceptionOrNull()?.message ?: "子仓库加载失败"
+                    }
+                } else {
+                    if (subRepo != null) activeRepoEntry = subRepo else activeRepoEntry = null
+                    applyLoadedConfig(cfg)
+                }
+            } else {
+                configError = res.exceptionOrNull()?.message ?: "配置加载失败"
+            }
+            isLoadingConfig = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val activeSub = subscriptions.firstOrNull { it.id == activeSubId } ?: subscriptions.first()
+        val cached = parsedConfig
+        if (cached != null && cached.sites.isNotEmpty()) {
+            applyLoadedConfig(cached)
+        }
+        loadSubscription(activeSub)
+    }
+
+    fun isDirectMediaUrl(url: String): Boolean {
+        val lower = url.lowercase(Locale.ROOT)
+        return lower.contains(".m3u8") || lower.contains(".mp4") ||
+            lower.contains(".mkv") || lower.contains(".flv") ||
+            lower.contains(".ts?") || lower.endsWith(".ts")
+    }
+
+    fun playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekMs: Long = 0L) {
+        val lines = detail.playLines
+        if (lines.isEmpty()) return
+        val safeLine = lineIdx.coerceIn(0, lines.lastIndex)
+        val eps = lines[safeLine].episodes
+        if (eps.isEmpty()) return
+        val safeEp = epIdx.coerceIn(0, eps.lastIndex)
+        val ep = eps[safeEp]
+
+        currentLineIndex = safeLine
+        currentEpisodeIndex = safeEp
+        initialSeekMs = seekMs
+
+        val rawUrl = ep.url.trim()
+        if (isDirectMediaUrl(rawUrl)) {
+            sniffingWebUrl = null
+            resolvedStreamUrl = rawUrl
+        } else {
+            val parsePrefix = parsedConfig?.parses?.firstOrNull { it.type == 0 || it.type == 1 }?.url
+                ?: activeSite?.playUrl?.takeIf { it.isNotBlank() }
+            val snifferTarget = if (!parsePrefix.isNullOrBlank() && !rawUrl.startsWith(parsePrefix)) {
+                "$parsePrefix$rawUrl"
+            } else {
+                rawUrl
+            }
+            resolvedStreamUrl = ""
+            sniffingWebUrl = snifferTarget
+        }
+
+        // 记录历史
+        repo.saveWatchHistory(
+            TvBoxWatchHistory(
+                siteKey = detail.item.siteKey,
+                siteName = detail.item.siteName,
+                vodId = detail.item.vodId,
+                vodName = detail.item.vodName,
+                vodPic = detail.item.vodPic,
+                episodeName = ep.name,
+                lineIndex = safeLine,
+                episodeIndex = safeEp,
+                positionMs = seekMs,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        )
+        watchHistory = repo.getWatchHistory()
+
+        // 自动匹配并加载 LogVar 弹幕
+        scope.launch {
+            isLoadingDanmaku = true
+            danmakuComments = emptyList()
+            danmakuLabel = ""
+            val res = runCatching {
+                danmakuMgr.autoFetchDanmaku(detail.item.vodName, ep.name, safeEp)
+            }.getOrNull()
+            if (res != null) {
+                danmakuLabel = res.first
+                danmakuComments = res.second
+            }
+            isLoadingDanmaku = false
+        }
+    }
+
+    fun openVodItem(item: VodItem, resumeLine: Int = 0, resumeEp: Int = 0, resumePosMs: Long = 0L) {
+        scope.launch {
+            isLoadingDetail = true
+            if (item.siteKey == "__douban_hot__") {
+                // 豆瓣热门片单：自动跨站聚合搜索可直连站点
+                val httpSites = parsedConfig?.sites?.filter { it.isHttpDirectSupported }.orEmpty()
+                if (httpSites.isEmpty()) {
+                    Toast.makeText(context, "当前配置中无可直连 HTTP/CMS 站点，请在右上角设置中添加支持直连的影视源", Toast.LENGTH_LONG).show()
+                    isLoadingDetail = false
+                    return@launch
+                }
+                val aggregated = coroutineScope {
+                    httpSites.take(6).map { s ->
+                        async { runCatching { repo.searchSite(s, item.vodName) }.getOrDefault(emptyList()) }
+                    }.awaitAll().flatten()
+                }
+                val match = aggregated.firstOrNull { it.vodName.contains(item.vodName, ignoreCase = true) }
+                    ?: aggregated.firstOrNull()
+                if (match == null) {
+                    Toast.makeText(context, "未在可直连站点中搜到《${item.vodName}》", Toast.LENGTH_SHORT).show()
+                    isLoadingDetail = false
+                    return@launch
+                }
+                val matchSite = httpSites.firstOrNull { it.key == match.siteKey } ?: httpSites.first()
+                val detailRes = runCatching { repo.fetchVodDetail(matchSite, match.vodId) }
+                isLoadingDetail = false
+                if (detailRes.isSuccess) {
+                    val d = detailRes.getOrThrow()
+                    selectedDetail = d
+                    playEpisode(d, 0, 0, 0L)
+                } else {
+                    Toast.makeText(context, detailRes.exceptionOrNull()?.message ?: "获取详情失败", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                val site = parsedConfig?.sites?.firstOrNull { it.key == item.siteKey } ?: activeSite
+                if (site == null) {
+                    isLoadingDetail = false
+                    return@launch
+                }
+                val detailRes = runCatching { repo.fetchVodDetail(site, item.vodId) }
+                isLoadingDetail = false
+                if (detailRes.isSuccess) {
+                    val d = detailRes.getOrThrow()
+                    selectedDetail = d
+                    playEpisode(d, resumeLine, resumeEp, resumePosMs)
+                } else {
+                    Toast.makeText(context, detailRes.exceptionOrNull()?.message ?: "获取详情失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun performSearch(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        scope.launch {
+            isSearching = true
+            isLoadingVod = true
+            vodMessage = null
+            val httpSites = parsedConfig?.sites?.filter { it.isHttpDirectSupported }.orEmpty()
+            val cur = activeSite
+            val results = if (cur != null && cur.isHttpDirectSupported) {
+                val direct = runCatching { repo.searchSite(cur, q) }.getOrDefault(emptyList())
+                if (direct.isNotEmpty()) direct
+                else coroutineScope {
+                    httpSites.take(6).map { s ->
+                        async { runCatching { repo.searchSite(s, q) }.getOrDefault(emptyList()) }
+                    }.awaitAll().flatten()
+                }
+            } else {
+                coroutineScope {
+                    httpSites.take(8).map { s ->
+                        async { runCatching { repo.searchSite(s, q) }.getOrDefault(emptyList()) }
+                    }.awaitAll().flatten()
+                }
+            }
+            vodItems = results
+            if (results.isEmpty()) {
+                vodMessage = if (httpSites.isEmpty()) {
+                    "未搜到结果：当前配置无 HTTP/CMS 直连站点，可在设置中添加自定义 JSON/CMS 源"
+                } else {
+                    "未找到「$q」相关影片"
+                }
+            }
+            isSearching = false
+            isLoadingVod = false
+        }
+    }
+
+    // 处理全屏方向与系统栏
+    val activity = remember(context) { context.findActivity() }
+    DisposableEffect(isFullscreen) {
+        val window = activity?.window
+        if (activity != null && window != null) {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            if (isFullscreen) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            if (activity != null && window != null) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    BackHandler(enabled = isFullscreen || selectedDetail != null) {
+        when {
+            isFullscreen -> isFullscreen = false
+            selectedDetail != null -> {
+                selectedDetail = null
+                resolvedStreamUrl = ""
+                sniffingWebUrl = null
+                danmakuComments = emptyList()
+            }
+        }
+    }
+
+    // 隐藏式 WebView 视频嗅探器
+    if (sniffingWebUrl != null) {
+        val targetSniff = sniffingWebUrl!!
+        Box(modifier = Modifier.size(1.dp).clipToBounds()) {
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                val u = request?.url?.toString().orEmpty()
+                                val lower = u.lowercase(Locale.ROOT)
+                                if (lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv")) {
+                                    post {
+                                        if (sniffingWebUrl == targetSniff) {
+                                            sniffingWebUrl = null
+                                            resolvedStreamUrl = u
+                                        }
+                                    }
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+                        }
+                        loadUrl(targetSniff)
+                    }
+                },
+                update = { wv ->
+                    if (wv.url != targetSniff) wv.loadUrl(targetSniff)
+                }
+            )
+        }
+    }
+
+    val activeSub = subscriptions.firstOrNull { it.id == activeSubId } ?: subscriptions.first()
+
+    if (isFullscreen && selectedDetail != null) {
+        val detail = selectedDetail!!
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            TvBoxPlayerSection(
+                streamUrl = resolvedStreamUrl,
+                isSniffing = sniffingWebUrl != null,
+                initialSeekMs = initialSeekMs,
+                title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
+                isFullscreen = true,
+                danmakuComments = danmakuComments,
+                danmakuSettings = danmakuSettings,
+                danmakuLabel = danmakuLabel,
+                isLoadingDanmaku = isLoadingDanmaku,
+                onToggleFullscreen = { isFullscreen = false },
+                onToggleDanmaku = {
+                    val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
+                    danmakuSettings = updated
+                    danmakuMgr.saveSettings(updated)
+                },
+                onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
+                onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
+                onNextEpisode = {
+                    val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
+                    if (currentEpisodeIndex + 1 < eps.size) {
+                        playEpisode(detail, currentLineIndex, currentEpisodeIndex + 1, 0L)
+                    }
+                },
+                onPositionUpdate = { pos ->
+                    val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+                    if (ep != null && pos > 3000L) {
+                        repo.saveWatchHistory(
+                            TvBoxWatchHistory(
+                                siteKey = detail.item.siteKey,
+                                siteName = detail.item.siteName,
+                                vodId = detail.item.vodId,
+                                vodName = detail.item.vodName,
+                                vodPic = detail.item.vodPic,
+                                episodeName = ep.name,
+                                lineIndex = currentLineIndex,
+                                episodeIndex = currentEpisodeIndex,
+                                positionMs = pos,
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    } else {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = {
+                            if (selectedDetail != null) {
+                                selectedDetail = null
+                                resolvedStreamUrl = ""
+                                sniffingWebUrl = null
+                                danmakuComments = emptyList()
+                            } else {
+                                onBack()
+                            }
+                        }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(
+                                text = selectedDetail?.item?.vodName ?: "影视仓",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp
+                            )
+                            Text(
+                                text = if (selectedDetail != null) {
+                                    "${selectedDetail!!.item.siteName} · ${if (danmakuComments.isNotEmpty()) "弹幕 ${danmakuComments.size} 条" else "弹幕待匹配"}"
+                                } else {
+                                    activeRepoEntry?.let { "${activeSub.name} / ${it.name}" } ?: activeSub.name
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    actions = {
+                        if (selectedDetail == null) {
+                            IconButton(onClick = { loadSubscription(activeSub, activeRepoEntry) }) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "刷新源")
+                            }
+                        }
+                        IconButton(onClick = {
+                            watchHistory = repo.getWatchHistory()
+                            showHistoryDialog = true
+                        }) {
+                            Icon(Icons.Rounded.History, contentDescription = "观看历史")
+                        }
+                        IconButton(onClick = { showSettingsDialog = true }) {
+                            Icon(Icons.Rounded.Tune, contentDescription = "源与弹幕设置")
+                        }
+                    }
+                )
+            }
+        ) { innerPadding ->
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                val isTablet = maxWidth >= 600.dp
+                val isWideTablet = maxWidth >= 820.dp
+
+                if (selectedDetail != null) {
+                    val detail = selectedDetail!!
+                    if (isTablet) {
+                        // 平板 / 横屏：左播右选集分栏布局
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1.35f)
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                TvBoxPlayerSection(
+                                    streamUrl = resolvedStreamUrl,
+                                    isSniffing = sniffingWebUrl != null,
+                                    initialSeekMs = initialSeekMs,
+                                    title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
+                                    isFullscreen = false,
+                                    danmakuComments = danmakuComments,
+                                    danmakuSettings = danmakuSettings,
+                                    danmakuLabel = danmakuLabel,
+                                    isLoadingDanmaku = isLoadingDanmaku,
+                                    onToggleFullscreen = { isFullscreen = true },
+                                    onToggleDanmaku = {
+                                        val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
+                                        danmakuSettings = updated
+                                        danmakuMgr.saveSettings(updated)
+                                    },
+                                    onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
+                                    onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
+                                    onNextEpisode = {
+                                        val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
+                                        if (currentEpisodeIndex + 1 < eps.size) {
+                                            playEpisode(detail, currentLineIndex, currentEpisodeIndex + 1, 0L)
+                                        }
+                                    },
+                                    onPositionUpdate = {},
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                )
+                                TvBoxVodMetaCard(detail = detail)
+                            }
+                            TvBoxEpisodeSelectorPane(
+                                detail = detail,
+                                currentLineIndex = currentLineIndex,
+                                currentEpisodeIndex = currentEpisodeIndex,
+                                onSelectLine = { lIdx ->
+                                    currentLineIndex = lIdx
+                                    playEpisode(detail, lIdx, 0, 0L)
+                                },
+                                onSelectEpisode = { eIdx ->
+                                    playEpisode(detail, currentLineIndex, eIdx, 0L)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    } else {
+                        // 手机竖屏：上播下选集
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            TvBoxPlayerSection(
+                                streamUrl = resolvedStreamUrl,
+                                isSniffing = sniffingWebUrl != null,
+                                initialSeekMs = initialSeekMs,
+                                title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
+                                isFullscreen = false,
+                                danmakuComments = danmakuComments,
+                                danmakuSettings = danmakuSettings,
+                                danmakuLabel = danmakuLabel,
+                                isLoadingDanmaku = isLoadingDanmaku,
+                                onToggleFullscreen = { isFullscreen = true },
+                                onToggleDanmaku = {
+                                    val updated = danmakuSettings.copy(enabled = !danmakuSettings.enabled)
+                                    danmakuSettings = updated
+                                    danmakuMgr.saveSettings(updated)
+                                },
+                                onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
+                                onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
+                                onNextEpisode = {
+                                    val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
+                                    if (currentEpisodeIndex + 1 < eps.size) {
+                                        playEpisode(detail, currentLineIndex, currentEpisodeIndex + 1, 0L)
+                                    }
+                                },
+                                onPositionUpdate = {},
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                            )
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                TvBoxVodMetaCard(detail = detail)
+                                TvBoxEpisodeSelectorPane(
+                                    detail = detail,
+                                    currentLineIndex = currentLineIndex,
+                                    currentEpisodeIndex = currentEpisodeIndex,
+                                    onSelectLine = { lIdx ->
+                                        currentLineIndex = lIdx
+                                        playEpisode(detail, lIdx, 0, 0L)
+                                    },
+                                    onSelectEpisode = { eIdx ->
+                                        playEpisode(detail, currentLineIndex, eIdx, 0L)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // 浏览主界面（平板左侧边栏 + 右侧海报网格）
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (isWideTablet) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                modifier = Modifier
+                                    .width(230.dp)
+                                    .fillMaxHeight()
+                            ) {
+                                LazyColumn(
+                                    contentPadding = PaddingValues(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val repos = parsedConfig?.repos.orEmpty()
+                                    if (repos.isNotEmpty()) {
+                                        item {
+                                            Text("多仓线路", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        items(repos) { r ->
+                                            FilterChip(
+                                                selected = activeRepoEntry?.url == r.url,
+                                                onClick = { loadSubscription(activeSub, r) },
+                                                label = { Text(r.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        item { HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp)) }
+                                    }
+                                    item {
+                                        Text("影视站点", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    items(parsedConfig?.sites.orEmpty()) { site ->
+                                        val selected = activeSite?.key == site.key
+                                        Surface(
+                                            onClick = { selectAndLoadSite(site) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = site.name,
+                                                    fontSize = 13.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = if (site.isHttpDirectSupported) "直连" else "插件",
+                                                    fontSize = 10.sp,
+                                                    color = if (site.isHttpDirectSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (categories.isNotEmpty()) {
+                                        item { HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp)) }
+                                        item {
+                                            Text("分类", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        items(categories) { cat ->
+                                            val sel = selectedCategoryId == cat.typeId
+                                            Surface(
+                                                onClick = {
+                                                    selectedCategoryId = cat.typeId
+                                                    currentPage = 1
+                                                    scope.launch {
+                                                        isLoadingVod = true
+                                                        if (activeSite?.isHttpDirectSupported == true) {
+                                                            vodItems = repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
+                                                        } else {
+                                                            vodItems = repo.fetchDoubanHot(cat.typeId)
+                                                        }
+                                                        isLoadingVod = false
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = cat.typeName,
+                                                    fontSize = 13.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            // 搜索栏
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    placeholder = { Text("搜索片名、剧集或演员...", fontSize = 13.sp, maxLines = 1) },
+                                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    trailingIcon = {
+                                        if (searchQuery.isNotEmpty()) {
+                                            IconButton(onClick = { searchQuery = "" }) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { performSearch(searchQuery) }),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilledTonalButton(
+                                    onClick = { performSearch(searchQuery) },
+                                    enabled = searchQuery.isNotBlank() && !isSearching
+                                ) {
+                                    Text("搜索", maxLines = 1)
+                                }
+                            }
+
+                            // 手机 / 窄屏平板展示横向站点与分类栏
+                            if (!isWideTablet) {
+                                val repos = parsedConfig?.repos.orEmpty()
+                                if (repos.isNotEmpty()) {
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(repos) { r ->
+                                            FilterChip(
+                                                selected = activeRepoEntry?.url == r.url,
+                                                onClick = { loadSubscription(activeSub, r) },
+                                                label = { Text(r.name, maxLines = 1) }
+                                            )
+                                        }
+                                    }
+                                }
+                                val sites = parsedConfig?.sites.orEmpty()
+                                if (sites.isNotEmpty()) {
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(sites) { site ->
+                                            FilterChip(
+                                                selected = activeSite?.key == site.key,
+                                                onClick = { selectAndLoadSite(site) },
+                                                label = {
+                                                    Text(
+                                                        text = if (site.isHttpDirectSupported) site.name else "${site.name}·插件",
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (categories.isNotEmpty()) {
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(categories) { cat ->
+                                            FilterChip(
+                                                selected = selectedCategoryId == cat.typeId,
+                                                onClick = {
+                                                    selectedCategoryId = cat.typeId
+                                                    currentPage = 1
+                                                    scope.launch {
+                                                        isLoadingVod = true
+                                                        vodItems = if (activeSite?.isHttpDirectSupported == true) {
+                                                            repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
+                                                        } else {
+                                                            repo.fetchDoubanHot(cat.typeId)
+                                                        }
+                                                        isLoadingVod = false
+                                                    }
+                                                },
+                                                label = { Text(cat.typeName, maxLines = 1) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (isLoadingConfig || isLoadingVod || isLoadingDetail) {
+                                Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        Text(
+                                            text = when {
+                                                isLoadingConfig -> "正在拉取影视源配置..."
+                                                isLoadingDetail -> "正在获取影片详情与播放线路..."
+                                                else -> "正在加载片源..."
+                                            },
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            configError?.let { err ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "配置加载提示：$err",
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
+                            vodMessage?.let { msg ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = msg,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+
+                            LazyVerticalGrid(
+                                columns = if (isTablet) GridCells.Adaptive(minSize = 136.dp) else GridCells.Fixed(3),
+                                contentPadding = PaddingValues(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                items(vodItems, key = { "${it.siteKey}_${it.vodId}_${it.vodName}" }) { item ->
+                                    Card(
+                                        onClick = { openVodItem(item) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                    ) {
+                                        Column {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(0.72f)
+                                            ) {
+                                                TvBoxPosterImage(
+                                                    url = item.vodPic,
+                                                    contentDescription = item.vodName,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                if (item.vodRemarks.isNotBlank()) {
+                                                    Surface(
+                                                        color = Color.Black.copy(alpha = 0.68f),
+                                                        shape = RoundedCornerShape(topStart = 8.dp),
+                                                        modifier = Modifier.align(Alignment.BottomEnd)
+                                                    ) {
+                                                        Text(
+                                                            text = item.vodRemarks,
+                                                            color = Color.White,
+                                                            fontSize = 10.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = item.vodName,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ==================== 源与弹幕管理弹窗 ====================
+    if (showSettingsDialog) {
+        TvBoxSettingsDialog(
+            subscriptions = subscriptions,
+            activeSubId = activeSubId,
+            danmakuSources = danmakuSources,
+            activeDanmakuSourceId = activeDanmakuSourceId,
+            onDismiss = { showSettingsDialog = false },
+            onSelectSub = { sub ->
+                repo.setActiveSubscriptionId(sub.id)
+                activeSubId = sub.id
+                showSettingsDialog = false
+                loadSubscription(sub)
+            },
+            onAddSub = { name, url ->
+                val created = repo.addSubscription(name, url)
+                subscriptions = repo.getSubscriptions()
+                activeSubId = created.id
+                loadSubscription(created)
+            },
+            onDeleteSub = { id ->
+                repo.deleteSubscription(id)
+                subscriptions = repo.getSubscriptions()
+                activeSubId = repo.getActiveSubscriptionId()
+            },
+            onSelectDanmaku = { id ->
+                danmakuMgr.setActiveSourceId(id)
+                activeDanmakuSourceId = id
+            },
+            onAddDanmaku = { name, url ->
+                val added = danmakuMgr.addCustomSource(name, url)
+                danmakuSources = danmakuMgr.getSources()
+                activeDanmakuSourceId = added.id
+            },
+            onDeleteDanmaku = { id ->
+                danmakuMgr.deleteCustomSource(id)
+                danmakuSources = danmakuMgr.getSources()
+                activeDanmakuSourceId = danmakuMgr.getActiveSourceId()
+            }
+        )
+    }
+
+    // ==================== 观看历史弹窗 ====================
+    if (showHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showHistoryDialog = false },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("观看历史", fontWeight = FontWeight.Bold)
+                    if (watchHistory.isNotEmpty()) {
+                        TextButton(onClick = {
+                            repo.clearWatchHistory()
+                            watchHistory = emptyList()
+                        }) {
+                            Text("清空")
+                        }
+                    }
+                }
+            },
+            text = {
+                if (watchHistory.isEmpty()) {
+                    Text("暂无观看记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.height(320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(watchHistory) { h ->
+                            Surface(
+                                onClick = {
+                                    showHistoryDialog = false
+                                    openVodItem(
+                                        VodItem(
+                                            vodId = h.vodId,
+                                            vodName = h.vodName,
+                                            vodPic = h.vodPic,
+                                            siteKey = h.siteKey,
+                                            siteName = h.siteName
+                                        ),
+                                        resumeLine = h.lineIndex,
+                                        resumeEp = h.episodeIndex,
+                                        resumePosMs = h.positionMs
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(h.vodName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${h.siteName} · ${h.episodeName}",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHistoryDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+
+    // ==================== 手动搜索弹幕弹窗 ====================
+    if (showDanmakuSearchDialog) {
+        TvBoxDanmakuSearchDialog(
+            initialKeyword = selectedDetail?.item?.vodName.orEmpty(),
+            danmakuMgr = danmakuMgr,
+            onDismiss = { showDanmakuSearchDialog = false },
+            onPicked = { label, comments ->
+                danmakuLabel = label
+                danmakuComments = comments
+                showDanmakuSearchDialog = false
+                Toast.makeText(context, "已加载 ${comments.size} 条弹幕", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    // ==================== 弹幕外观设置弹窗 ====================
+    if (showDanmakuStyleDialog) {
+        TvBoxDanmakuStyleDialog(
+            settings = danmakuSettings,
+            onChange = { updated ->
+                danmakuSettings = updated
+                danmakuMgr.saveSettings(updated)
+            },
+            onDismiss = { showDanmakuStyleDialog = false }
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun TvBoxPlayerSection(
+    streamUrl: String,
+    isSniffing: Boolean,
+    initialSeekMs: Long,
+    title: String,
+    isFullscreen: Boolean,
+    danmakuComments: List<DanmakuComment>,
+    danmakuSettings: DanmakuSettings,
+    danmakuLabel: String,
+    isLoadingDanmaku: Boolean,
+    onToggleFullscreen: () -> Unit,
+    onToggleDanmaku: () -> Unit,
+    onOpenDanmakuSearch: () -> Unit,
+    onOpenDanmakuStyle: () -> Unit,
+    onNextEpisode: () -> Unit,
+    onPositionUpdate: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val exoPlayer = remember {
+        ExoPlayer.Builder(context).build().apply {
+            playWhenReady = true
+        }
+    }
+
+    var isPlaying by remember { mutableStateOf(true) }
+    var currentPosMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var playerError by remember { mutableStateOf<String?>(null) }
+    var showControls by remember { mutableStateOf(true) }
+
+    DisposableEffect(Unit) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                playerError = error.localizedMessage ?: "视频播放失败"
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    LaunchedEffect(streamUrl) {
+        playerError = null
+        if (streamUrl.isNotBlank()) {
+            exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl))
+            exoPlayer.prepare()
+            if (initialSeekMs > 0L) {
+                exoPlayer.seekTo(initialSeekMs)
+            }
+            exoPlayer.playWhenReady = true
+        }
+    }
+
+    LaunchedEffect(exoPlayer, streamUrl) {
+        var lastSaved = 0L
+        while (true) {
+            currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            isPlaying = exoPlayer.isPlaying
+            if (isPlaying && currentPosMs - lastSaved > 8_000L) {
+                lastSaved = currentPosMs
+                onPositionUpdate(currentPosMs)
+            }
+            delay(50L)
+        }
+    }
+
+    LaunchedEffect(showControls, isPlaying) {
+        if (showControls && isPlaying) {
+            delay(4_500L)
+            showControls = false
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { showControls = !showControls }
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+            },
+            update = { pv -> if (pv.player !== exoPlayer) pv.player = exoPlayer },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 弹幕渲染层
+        if (danmakuSettings.enabled && danmakuComments.isNotEmpty()) {
+            TvBoxDanmakuOverlay(
+                comments = danmakuComments,
+                currentPositionMs = currentPosMs,
+                settings = danmakuSettings,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (isSniffing || (streamUrl.isBlank() && playerError == null)) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                    Text("正在解析播放地址...", color = Color.White, fontSize = 12.sp)
+                }
+            }
+        }
+
+        playerError?.let { err ->
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.65f)), contentAlignment = Alignment.Center) {
+                Text("播放出错：$err", color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+            }
+        }
+
+        if (showControls) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.62f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+                    .then(if (isFullscreen) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
+            ) {
+                // 顶部栏
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = onOpenDanmakuSearch) {
+                            Text(
+                                text = when {
+                                    isLoadingDanmaku -> "匹配弹幕中..."
+                                    danmakuComments.isNotEmpty() -> "搜弹幕(${danmakuComments.size})"
+                                    else -> "搜弹幕"
+                                },
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                maxLines = 1
+                            )
+                        }
+                        IconButton(onClick = onToggleDanmaku, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Subtitles,
+                                contentDescription = "弹幕开关",
+                                tint = if (danmakuSettings.enabled) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.5f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(onClick = onOpenDanmakuStyle, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "弹幕设置", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                // 底部控制栏
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    if (durationMs > 0L) {
+                        Slider(
+                            value = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f),
+                            onValueChange = { frac ->
+                                exoPlayer.seekTo((frac * durationMs).toLong())
+                            },
+                            modifier = Modifier.fillMaxWidth().height(24.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = "播放/暂停",
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(onClick = onNextEpisode, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.SkipNext, contentDescription = "下一集", tint = Color.White)
+                            }
+                            Text(
+                                text = "${formatMs(currentPosMs)} / ${formatMs(durationMs)}",
+                                color = Color.White,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = {
+                                val next = when (playbackSpeed) {
+                                    1.0f -> 1.25f
+                                    1.25f -> 1.5f
+                                    1.5f -> 2.0f
+                                    else -> 1.0f
+                                }
+                                playbackSpeed = next
+                                exoPlayer.setPlaybackSpeed(next)
+                            }) {
+                                Text("${playbackSpeed}x", color = Color.White, fontSize = 11.5.sp, maxLines = 1)
+                            }
+                            IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                    contentDescription = "全屏切换",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvBoxDanmakuOverlay(
+    comments: List<DanmakuComment>,
+    currentPositionMs: Long,
+    settings: DanmakuSettings,
+    modifier: Modifier = Modifier
+) {
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
+    val curSec = currentPositionMs / 1000f + settings.offsetSec
+    val scrollDuration = 7.0f / settings.speedFactor
+    val fixedDuration = 4.0f
+
+    Box(
+        modifier = modifier
+            .clipToBounds()
+            .onSizeChanged { boxSize = it }
+    ) {
+        if (boxSize.width <= 0 || boxSize.height <= 0) return@Box
+
+        val lineHeightPx = with(density) { (settings.fontSizeSp + 8f).sp.toPx() }
+        val usableHeight = boxSize.height * settings.areaFraction
+        val maxTracks = (usableHeight / lineHeightPx).toInt().coerceAtLeast(2)
+
+        // 二分查找窗口内弹幕
+        val startIdx = remember(comments, (curSec * 4).toInt()) {
+            val minT = curSec - scrollDuration
+            var l = 0
+            var r = comments.size
+            while (l < r) {
+                val m = (l + r) ushr 1
+                if (comments[m].timeSec < minT) l = m + 1 else r = m
+            }
+            l
+        }
+
+        val visibleComments = ArrayList<Pair<Int, DanmakuComment>>(48)
+        var i = startIdx
+        while (i < comments.size && visibleComments.size < 45) {
+            val c = comments[i]
+            if (c.timeSec > curSec + 0.1f) break
+            val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
+            if (curSec - c.timeSec in 0f..maxAge) {
+                visibleComments.add(i to c)
+            }
+            i++
+        }
+
+        visibleComments.forEach { (idx, c) ->
+            val age = curSec - c.timeSec
+            val baseColor = Color(c.colorInt or (0xFF shl 24)).copy(alpha = settings.opacity)
+            val style = TextStyle(
+                color = baseColor,
+                fontSize = settings.fontSizeSp.sp,
+                fontWeight = FontWeight.SemiBold,
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.85f * settings.opacity),
+                    offset = Offset(1.5f, 1.5f),
+                    blurRadius = 3f
+                )
+            )
+            when (c.mode) {
+                5 -> { // 顶部居中
+                    val track = idx % (maxTracks / 2).coerceAtLeast(1)
+                    Text(
+                        text = c.text,
+                        style = style,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .offset { IntOffset(0, (track * lineHeightPx).roundToInt() + 8) }
+                    )
+                }
+                4 -> { // 底部居中
+                    val track = idx % (maxTracks / 2).coerceAtLeast(1)
+                    Text(
+                        text = c.text,
+                        style = style,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .offset { IntOffset(0, -((track * lineHeightPx).roundToInt() + 14)) }
+                    )
+                }
+                else -> { // 滚动弹幕
+                    val track = idx % maxTracks
+                    val progress = (age / scrollDuration).coerceIn(0f, 1f)
+                    val estWidthPx = c.text.length * with(density) { settings.fontSizeSp.sp.toPx() } + 40f
+                    val x = boxSize.width - progress * (boxSize.width + estWidthPx)
+                    val y = track * lineHeightPx + 8f
+                    Text(
+                        text = c.text,
+                        style = style,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvBoxVodMetaCard(detail: VodDetail) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(detail.item.vodName, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            val meta = listOf(detail.item.typeName, detail.item.vodYear, detail.item.vodArea, detail.item.vodRemarks)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Text(meta, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+            }
+            if (detail.item.vodActor.isNotBlank()) {
+                Text("主演：${detail.item.vodActor}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (detail.item.vodContent.isNotBlank()) {
+                Text(detail.item.vodContent, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvBoxEpisodeSelectorPane(
+    detail: VodDetail,
+    currentLineIndex: Int,
+    currentEpisodeIndex: Int,
+    onSelectLine: (Int) -> Unit,
+    onSelectEpisode: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("播放线路", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(detail.playLines) { idx, line ->
+                    FilterChip(
+                        selected = idx == currentLineIndex,
+                        onClick = { onSelectLine(idx) },
+                        label = { Text(line.flag, maxLines = 1) }
+                    )
+                }
+            }
+            val episodes = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
+            Text("选集（共 ${episodes.size} 集）", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val chunked = episodes.withIndex().chunked(4)
+                chunked.forEach { rowEps ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowEps.forEach { (eIdx, ep) ->
+                            val selected = eIdx == currentEpisodeIndex
+                            Surface(
+                                onClick = { onSelectEpisode(eIdx) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = ep.name,
+                                    fontSize = 12.sp,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                        repeat(4 - rowEps.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvBoxSettingsDialog(
+    subscriptions: List<TvBoxSubscription>,
+    activeSubId: String,
+    danmakuSources: List<com.jaben.tools.data.DanmakuSource>,
+    activeDanmakuSourceId: String,
+    onDismiss: () -> Unit,
+    onSelectSub: (TvBoxSubscription) -> Unit,
+    onAddSub: (String, String) -> Unit,
+    onDeleteSub: (String) -> Unit,
+    onSelectDanmaku: (String) -> Unit,
+    onAddDanmaku: (String, String) -> Unit,
+    onDeleteDanmaku: (String) -> Unit
+) {
+    var tab by remember { mutableIntStateOf(0) }
+    var newName by remember { mutableStateOf("") }
+    var newUrl by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("影视源与弹幕源管理", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TabRow(selectedTabIndex = tab) {
+                    Tab(selected = tab == 0, onClick = { tab = 0; newName = ""; newUrl = "" }, text = { Text("影视源", maxLines = 1) })
+                    Tab(selected = tab == 1, onClick = { tab = 1; newName = ""; newUrl = "" }, text = { Text("弹幕源", maxLines = 1) })
+                }
+
+                if (tab == 0) {
+                    LazyColumn(modifier = Modifier.height(190.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(subscriptions, key = { it.id }) { sub ->
+                            val selected = sub.id == activeSubId
+                            Surface(
+                                onClick = { onSelectSub(sub) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(sub.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+                                        Text(sub.url, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (!sub.isPreset) {
+                                        IconButton(onClick = { onDeleteSub(sub.id) }, modifier = Modifier.size(30.dp)) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("影视源名称（可选）", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newUrl,
+                        onValueChange = { newUrl = it },
+                        label = { Text("TVBox 配置接口 URL", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            if (newUrl.isNotBlank()) {
+                                onAddSub(newName, newUrl)
+                                newName = ""; newUrl = ""
+                            }
+                        },
+                        enabled = newUrl.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("添加并切换影视源", maxLines = 1)
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.height(190.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(danmakuSources, key = { it.id }) { src ->
+                            val selected = src.id == activeDanmakuSourceId
+                            Surface(
+                                onClick = { onSelectDanmaku(src.id) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (src.isBuiltinHidden) {
+                                                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                            Text(src.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+                                        }
+                                        Text(
+                                            text = if (src.isBuiltinHidden) "内置加密服务器（地址已隐藏保护）" else src.url,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (!src.isBuiltinHidden) {
+                                        IconButton(onClick = { onDeleteDanmaku(src.id) }, modifier = Modifier.size(30.dp)) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("弹幕源名称（可选）", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newUrl,
+                        onValueChange = { newUrl = it },
+                        label = { Text("LogVar / 弹弹Play API 地址", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            if (newUrl.isNotBlank()) {
+                                onAddDanmaku(newName, newUrl)
+                                newName = ""; newUrl = ""
+                            }
+                        },
+                        enabled = newUrl.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("添加并切换弹幕源", maxLines = 1)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        }
+    )
+}
+
+@Composable
+private fun TvBoxDanmakuSearchDialog(
+    initialKeyword: String,
+    danmakuMgr: TvBoxDanmakuManager,
+    onDismiss: () -> Unit,
+    onPicked: (String, List<DanmakuComment>) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var keyword by remember { mutableStateOf(initialKeyword) }
+    var animes by remember { mutableStateOf<List<DanmakuAnimeResult>>(emptyList()) }
+    var selectedAnime by remember { mutableStateOf<DanmakuAnimeResult?>(null) }
+    var episodes by remember { mutableStateOf<List<DanmakuEpisodeResult>>(emptyList()) }
+    var isBusy by remember { mutableStateOf(false) }
+    var errMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (keyword.isNotBlank()) {
+            isBusy = true
+            animes = runCatching { danmakuMgr.searchAnime(keyword) }.getOrDefault(emptyList())
+            isBusy = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手动搜索弹幕", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = keyword,
+                        onValueChange = { keyword = it },
+                        label = { Text("输入剧名", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(onClick = {
+                        scope.launch {
+                            isBusy = true; errMsg = null; selectedAnime = null; episodes = emptyList()
+                            val res = runCatching { danmakuMgr.searchAnime(keyword) }
+                            if (res.isSuccess) animes = res.getOrThrow() else errMsg = res.exceptionOrNull()?.message
+                            isBusy = false
+                        }
+                    }) { Text("搜索", maxLines = 1) }
+                }
+
+                if (isBusy) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    }
+                }
+                errMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+
+                if (selectedAnime != null) {
+                    TextButton(onClick = { selectedAnime = null; episodes = emptyList() }) {
+                        Text("← 返回剧集列表 (${selectedAnime!!.title})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    LazyColumn(modifier = Modifier.height(220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(episodes) { ep ->
+                            Surface(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        val res = runCatching { danmakuMgr.fetchCommentsByEpisodeId(ep.episodeId) }
+                                        isBusy = false
+                                        if (res.isSuccess) {
+                                            onPicked("${selectedAnime!!.title} · ${ep.episodeTitle}", res.getOrThrow())
+                                        } else {
+                                            errMsg = res.exceptionOrNull()?.message
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(ep.episodeTitle, fontSize = 13.sp, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.height(240.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(animes) { a ->
+                            Surface(
+                                onClick = {
+                                    selectedAnime = a
+                                    scope.launch {
+                                        isBusy = true
+                                        val res = runCatching { danmakuMgr.getEpisodes(a.animeId) }
+                                        isBusy = false
+                                        if (res.isSuccess) episodes = res.getOrThrow() else errMsg = res.exceptionOrNull()?.message
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(a.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (a.typeDesc.isNotBlank() || a.episodeCount > 0) {
+                                        Text("${a.typeDesc} · ${a.episodeCount} 集", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
+
+@Composable
+private fun TvBoxDanmakuStyleDialog(
+    settings: DanmakuSettings,
+    onChange: (DanmakuSettings) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("弹幕显示设置", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("开启弹幕")
+                    Switch(checked = settings.enabled, onCheckedChange = { onChange(settings.copy(enabled = it)) })
+                }
+                Text("透明度：${(settings.opacity * 100).roundToInt()}%", fontSize = 12.sp)
+                Slider(value = settings.opacity, onValueChange = { onChange(settings.copy(opacity = it)) }, valueRange = 0.2f..1.0f)
+
+                Text("字号：${settings.fontSizeSp.roundToInt()}sp", fontSize = 12.sp)
+                Slider(value = settings.fontSizeSp, onValueChange = { onChange(settings.copy(fontSizeSp = it)) }, valueRange = 12f..24f)
+
+                Text("显示区域：${(settings.areaFraction * 100).roundToInt()}%", fontSize = 12.sp)
+                Slider(value = settings.areaFraction, onValueChange = { onChange(settings.copy(areaFraction = it)) }, valueRange = 0.25f..1.0f)
+
+                Text("弹幕速度：${String.format(Locale.US, "%.1fx", settings.speedFactor)}", fontSize = 12.sp)
+                Slider(value = settings.speedFactor, onValueChange = { onChange(settings.copy(speedFactor = it)) }, valueRange = 0.6f..1.8f)
+
+                Text("时间偏移：${String.format(Locale.US, "%+.1fs", settings.offsetSec)}", fontSize = 12.sp)
+                Slider(value = settings.offsetSec, onValueChange = { onChange(settings.copy(offsetSec = it)) }, valueRange = -15f..15f)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        }
+    )
+}
+
+private fun formatMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    else String.format(Locale.US, "%02d:%02d", m, s)
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

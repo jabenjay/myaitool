@@ -460,6 +460,7 @@ fun PocketToolboxApp(
                                     when (toolId) {
                                         "base64" -> safeNavigate("tool/base64")
                                         "browser" -> safeNavigate("tool/browser")
+                                        "tvbox" -> safeNavigate("tool/tvbox")
                                         "novel_reader" -> safeNavigate("tool/novel_reader")
                                         "downloader" -> safeNavigate("tool/downloader")
                                         "qr" -> safeNavigate("tool/qr")
@@ -585,6 +586,9 @@ fun PocketToolboxApp(
                         initialFocusRunId = runId.takeIf { it > 0L },
                         onBack = { navController.popBackStack() }
                     )
+                }
+                composable("tool/tvbox") {
+                    TvBoxScreen(onBack = { navController.popBackStack() })
                 }
                 composable("tool/novel_reader") {
                     LegadoReaderScreen(onOpenBrowser = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") }, onBack = { navController.popBackStack() })

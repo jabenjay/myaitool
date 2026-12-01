@@ -1,0 +1,1274 @@
+import SwiftUI
+import AVKit
+import WebKit
+
+struct TvBoxView: View {
+    @ObservedObject var prefs: AppPreferences
+    @StateObject private var repo = TvBoxRepository.shared
+    @StateObject private var danmakuMgr = TvBoxDanmakuManager.shared
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+
+    @State private var parsedConfig: TvBoxParsedConfig? = nil
+    @State private var activeRepoEntry: TvBoxRepoEntry? = nil
+    @State private var activeSite: TvBoxSite? = nil
+    @State private var categories: [VodCategory] = []
+    @State private var selectedCategoryId: String = ""
+    @State private var vodItems: [VodItem] = []
+
+    @State private var isLoadingConfig = false
+    @State private var isLoadingVod = false
+    @State private var isLoadingDetail = false
+    @State private var configError: String? = nil
+    @State private var vodMessage: String? = nil
+    @State private var searchQuery: String = ""
+
+    @State private var selectedDetail: VodDetail? = nil
+    @State private var currentLineIndex: Int = 0
+    @State private var currentEpisodeIndex: Int = 0
+    @State private var resolvedStreamURL: String = ""
+    @State private var sniffingURL: String? = nil
+    @State private var initialSeekSec: Double = 0
+
+    @State private var player = AVPlayer()
+    @State private var isPlaying = false
+    @State private var currentTimeSec: Double = 0
+    @State private var durationSec: Double = 0
+    @State private var playbackRate: Float = 1.0
+    @State private var showPlayerControls = true
+    @State private var isFullscreen = false
+
+    @State private var danmakuComments: [DanmakuComment] = []
+    @State private var danmakuLabel: String = ""
+    @State private var isLoadingDanmaku = false
+
+    @State private var showSettingsSheet = false
+    @State private var showHistorySheet = false
+    @State private var showDanmakuSearchSheet = false
+    @State private var showDanmakuStyleSheet = false
+    @State private var alertMessage: String? = nil
+
+    private let progressTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        GeometryReader { geo in
+            let isIPadWide = hSizeClass == .regular || geo.size.width >= 720
+
+            ZStack {
+                if let detail = selectedDetail {
+                    detailAndPlayerView(detail: detail, isIPadWide: isIPadWide)
+                } else {
+                    browseView(isIPadWide: isIPadWide)
+                }
+
+                if let sniff = sniffingURL {
+                    TvBoxSnifferWebView(targetURL: sniff) { found in
+                        if sniffingURL == sniff {
+                            sniffingURL = nil
+                            loadStreamInPlayer(urlStr: found, seekSec: initialSeekSec)
+                        }
+                    }
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+                }
+            }
+        }
+        .navigationTitle(selectedDetail?.item.vodName ?? "影视仓")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if selectedDetail != null {
+                    Button {
+                        selectedDetail = nil
+                        player.pause()
+                        resolvedStreamURL = ""
+                        sniffingURL = nil
+                        danmakuComments = []
+                    } label: {
+                        Image(systemName: "chevron.backward.circle")
+                    }
+                } else {
+                    Button {
+                        if let sub = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) ?? repo.subscriptions.first {
+                            loadSubscription(sub, subRepo: activeRepoEntry)
+                        }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                Button { showHistorySheet = true } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                }
+                Button { showSettingsSheet = true } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+            }
+        }
+        .onAppear {
+            if parsedConfig == nil {
+                let active = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) ?? repo.subscriptions.first
+                if let active {
+                    if let cached = repo.cachedConfig(for: active.id), !cached.sites.isEmpty {
+                        applyConfig(cached)
+                    }
+                    loadSubscription(active)
+                }
+            }
+        }
+        .onDisappear {
+            player.pause()
+        }
+        .onReceive(progressTimer) { _ in
+            guard selectedDetail != nil else { return }
+            let t = player.currentTime().seconds
+            if t.isFinite && t >= 0 { currentTimeSec = t }
+            if let dur = player.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
+                durationSec = dur
+            }
+            isPlaying = player.timeControlStatus == .playing
+        }
+        .fullScreenCover(isPresented: $isFullscreen) {
+            if let detail = selectedDetail {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    playerBox(detail: detail, fullscreenMode: true)
+                }
+            }
+        }
+        .sheet(isPresented: $showSettingsSheet) {
+            TvBoxSettingsSheet(
+                repo: repo,
+                danmakuMgr: danmakuMgr,
+                onSelectSub: { sub in
+                    repo.selectSubscription(sub.id)
+                    showSettingsSheet = false
+                    loadSubscription(sub)
+                }
+            )
+        }
+        .sheet(isPresented: $showHistorySheet) {
+            historySheet
+        }
+        .sheet(isPresented: $showDanmakuSearchSheet) {
+            TvBoxDanmakuSearchSheet(
+                initialKeyword: selectedDetail?.item.vodName ?? "",
+                danmakuMgr: danmakuMgr
+            ) { label, comments in
+                danmakuLabel = label
+                danmakuComments = comments
+                showDanmakuSearchSheet = false
+            }
+        }
+        .sheet(isPresented: $showDanmakuStyleSheet) {
+            danmakuStyleSheet
+        }
+        .alert("提示", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text(alertMessage ?? "")
+        }
+    }
+
+    // MARK: - Browse View (iPad Sidebar + Adaptive Grid)
+
+    @ViewBuilder
+    private func browseView(isIPadWide: Bool) -> some View {
+        HStack(spacing: 0) {
+            if isIPadWide {
+                List {
+                    if let repos = parsedConfig?.repos, !repos.isEmpty {
+                        Section("多仓线路") {
+                            ForEach(repos) { r in
+                                Button {
+                                    if let sub = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) {
+                                        loadSubscription(sub, subRepo: r)
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text(r.name).lineLimit(1)
+                                        Spacer()
+                                        if activeRepoEntry?.url == r.url {
+                                            Image(systemName: "checkmark").foregroundColor(.accentColor)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Section("影视站点") {
+                        ForEach(parsedConfig?.sites ?? []) { site in
+                            Button {
+                                selectSite(site)
+                            } label: {
+                                HStack {
+                                    Text(site.name)
+                                        .font(.system(size: 13.5))
+                                        .lineLimit(1)
+                                        .foregroundColor(activeSite?.key == site.key ? .accentColor : .primary)
+                                    Spacer()
+                                    Text(site.isHttpDirectSupported ? "直连" : "插件")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundColor(site.isHttpDirectSupported ? .accentColor : .secondary)
+                                }
+                            }
+                        }
+                    }
+
+                    if !categories.isEmpty {
+                        Section("分类") {
+                            ForEach(categories) { cat in
+                                Button {
+                                    selectCategory(cat)
+                                } label: {
+                                    Text(cat.typeName)
+                                        .font(.system(size: 13.5))
+                                        .foregroundColor(selectedCategoryId == cat.typeId ? .accentColor : .primary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.sidebar)
+                .frame(width: 240)
+            }
+
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+                        TextField("搜索片名、剧集或演员...", text: $searchQuery)
+                            .submitLabel(.search)
+                            .onSubmit { performSearch() }
+                        if !searchQuery.isEmpty {
+                            Button { searchQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color(.secondarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                    Button("搜索") { performSearch() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+
+                if !isIPadWide {
+                    if let repos = parsedConfig?.repos, !repos.isEmpty {
+                        chipRow(items: repos.map { ($0.url, $0.name, activeRepoEntry?.url == $0.url) }) { url in
+                            if let r = repos.first(where: { $0.url == url }),
+                               let sub = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) {
+                                loadSubscription(sub, subRepo: r)
+                            }
+                        }
+                    }
+                    if let sites = parsedConfig?.sites, !sites.isEmpty {
+                        chipRow(items: sites.map { ($0.key, $0.isHttpDirectSupported ? $0.name : "\($0.name)·插件", activeSite?.key == $0.key) }) { key in
+                            if let s = sites.first(where: { $0.key == key }) { selectSite(s) }
+                        }
+                    }
+                    if !categories.isEmpty {
+                        chipRow(items: categories.map { ($0.typeId, $0.typeName, selectedCategoryId == $0.typeId) }) { cid in
+                            if let c = categories.first(where: { $0.typeId == cid }) { selectCategory(c) }
+                        }
+                    }
+                }
+
+                if isLoadingConfig || isLoadingVod || isLoadingDetail {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(isLoadingConfig ? "正在拉取影视源配置..." : (isLoadingDetail ? "正在获取详情..." : "正在加载片源..."))
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 6)
+                }
+
+                if let err = configError {
+                    Text("配置加载提示：\(err)")
+                        .font(.system(size: 12))
+                        .foregroundColor(.red)
+                        .padding(.horizontal, 14)
+                }
+
+                if let msg = vodMessage {
+                    Text(msg)
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 14)
+                }
+
+                ScrollView {
+                    let cols = isIPadWide
+                        ? [GridItem(.adaptive(minimum: 132, maximum: 176), spacing: 12)]
+                        : Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+                    LazyVGrid(columns: cols, spacing: 12) {
+                        ForEach(vodItems) { item in
+                            Button {
+                                openVodItem(item)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        AsyncImage(url: URL(string: item.vodPic)) { phase in
+                                            if case .success(let img) = phase {
+                                                img.resizable().scaledToFill()
+                                            } else {
+                                                Color(.secondarySystemBackground)
+                                                    .overlay(Image(systemName: "film").foregroundColor(.secondary))
+                                            }
+                                        }
+                                        .aspectRatio(0.72, contentMode: .fill)
+                                        .clipped()
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                                        if !item.vodRemarks.isEmpty {
+                                            Text(item.vodRemarks)
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundColor(.white)
+                                                .lineLimit(1)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.black.opacity(0.68))
+                                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                                .padding(4)
+                                        }
+                                    }
+                                    Text(item.vodName)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+        }
+    }
+
+    private func chipRow(items: [(String, String, Bool)], onTap: @escaping (String) -> Void) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(items, id: \.0) { id, title, selected in
+                    Button {
+                        onTap(id)
+                    } label: {
+                        Text(title)
+                            .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(selected ? Color.accentColor : Color(.secondarySystemBackground))
+                            .foregroundColor(selected ? .white : .primary)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    // MARK: - Detail & Player View (iPad Split-Screen)
+
+    @ViewBuilder
+    private func detailAndPlayerView(detail: VodDetail, isIPadWide: Bool) -> some View {
+        if isIPadWide {
+            HStack(alignment: .top, spacing: 16) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        playerBox(detail: detail, fullscreenMode: false)
+                            .aspectRatio(16/9, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                        vodMetaCard(detail: detail)
+                    }
+                    .padding(16)
+                }
+                .frame(maxWidth: .infinity)
+
+                ScrollView {
+                    episodePane(detail: detail)
+                        .padding(.vertical, 16)
+                        .padding(.trailing, 16)
+                }
+                .frame(width: 360)
+            }
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    playerBox(detail: detail, fullscreenMode: false)
+                        .aspectRatio(16/9, contentMode: .fit)
+                    VStack(alignment: .leading, spacing: 12) {
+                        vodMetaCard(detail: detail)
+                        episodePane(detail: detail)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 20)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func playerBox(detail: VodDetail, fullscreenMode: Bool) -> some View {
+        let epName = detail.playLines[safe: currentLineIndex]?.episodes[safe: currentEpisodeIndex]?.name ?? ""
+        ZStack {
+            Color.black
+            TvBoxAVPlayerSurface(player: player)
+
+            if danmakuMgr.settings.enabled && !danmakuComments.isEmpty {
+                TvBoxDanmakuCanvasView(
+                    comments: danmakuComments,
+                    currentTimeSec: currentTimeSec,
+                    settings: danmakuMgr.settings
+                )
+                .allowsHitTesting(false)
+            }
+
+            if sniffingURL != nil || resolvedStreamURL.isEmpty {
+                VStack(spacing: 8) {
+                    ProgressView().tint(.white)
+                    Text("正在解析播放地址...").font(.system(size: 12)).foregroundColor(.white)
+                }
+            }
+
+            if showPlayerControls {
+                VStack {
+                    HStack {
+                        Text("\(detail.item.vodName) · \(epName)")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            showDanmakuSearchSheet = true
+                        } label: {
+                            Text(isLoadingDanmaku ? "匹配中..." : (danmakuComments.isEmpty ? "搜弹幕" : "搜弹幕(\(danmakuComments.count))"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.white.opacity(0.18))
+                                .clipShape(Capsule())
+                        }
+                        Button {
+                            var s = danmakuMgr.settings
+                            s.enabled.toggle()
+                            danmakuMgr.saveSettings(s)
+                        } label: {
+                            Image(systemName: "captions.bubble.fill")
+                                .foregroundColor(danmakuMgr.settings.enabled ? .cyan : .white.opacity(0.5))
+                        }
+                        Button { showDanmakuStyleSheet = true } label: {
+                            Image(systemName: "gearshape.fill").foregroundColor(.white)
+                        }
+                    }
+                    .padding(10)
+                    .background(LinearGradient(colors: [Color.black.opacity(0.65), .clear], startPoint: .top, endPoint: .bottom))
+
+                    Spacer()
+
+                    VStack(spacing: 4) {
+                        if durationSec > 0 {
+                            Slider(
+                                value: Binding(
+                                    get: { min(max(currentTimeSec / durationSec, 0), 1) },
+                                    set: { frac in
+                                        let target = CMTime(seconds: frac * durationSec, preferredTimescale: 600)
+                                        player.seek(to: target)
+                                    }
+                                )
+                            )
+                            .tint(.cyan)
+                        }
+                        HStack(spacing: 14) {
+                            Button {
+                                if player.timeControlStatus == .playing { player.pause() }
+                                else { player.playImmediately(atRate: playbackRate) }
+                            } label: {
+                                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                    .foregroundColor(.white)
+                                    .font(.system(size: 17))
+                            }
+                            Button {
+                                let eps = detail.playLines[safe: currentLineIndex]?.episodes ?? []
+                                if currentEpisodeIndex + 1 < eps.count {
+                                    playEpisode(detail: detail, lineIdx: currentLineIndex, epIdx: currentEpisodeIndex + 1, seekSec: 0)
+                                }
+                            } label: {
+                                Image(systemName: "forward.end.fill").foregroundColor(.white)
+                            }
+                            Text("\(formatSec(currentTimeSec)) / \(formatSec(durationSec))")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(.white)
+                            Spacer()
+                            Button {
+                                playbackRate = playbackRate == 1.0 ? 1.25 : (playbackRate == 1.25 ? 1.5 : (playbackRate == 1.5 ? 2.0 : 1.0))
+                                if isPlaying { player.rate = playbackRate }
+                            } label: {
+                                Text("\(String(format: "%.2g", playbackRate))x")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.white)
+                            }
+                            Button {
+                                isFullscreen = !fullscreenMode
+                            } label: {
+                                Image(systemName: fullscreenMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                    .foregroundColor(.white)
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .background(LinearGradient(colors: [.clear, Color.black.opacity(0.72)], startPoint: .top, endPoint: .bottom))
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            showPlayerControls.toggle()
+        }
+    }
+
+    private func vodMetaCard(detail: VodDetail) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(detail.item.vodName).font(.system(size: 17, weight: .bold))
+            let meta = [detail.item.typeName, detail.item.vodYear, detail.item.vodArea, detail.item.vodRemarks]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+            if !meta.isEmpty {
+                Text(meta).font(.system(size: 12.5)).foregroundColor(.accentColor)
+            }
+            if !detail.item.vodActor.isEmpty {
+                Text("主演：\(detail.item.vodActor)").font(.system(size: 12)).foregroundColor(.secondary).lineLimit(2)
+            }
+            if !detail.item.vodContent.isEmpty {
+                Text(detail.item.vodContent).font(.system(size: 12)).foregroundColor(.secondary).lineLimit(4)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func episodePane(detail: VodDetail) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("播放线路").font(.system(size: 14, weight: .semibold))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(detail.playLines.enumerated()), id: \.offset) { idx, line in
+                        Button {
+                            playEpisode(detail: detail, lineIdx: idx, epIdx: 0, seekSec: 0)
+                        } label: {
+                            Text(line.flag)
+                                .font(.system(size: 12.5, weight: idx == currentLineIndex ? .semibold : .regular))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(idx == currentLineIndex ? Color.accentColor : Color(.tertiarySystemBackground))
+                                .foregroundColor(idx == currentLineIndex ? .white : .primary)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            let eps = detail.playLines[safe: currentLineIndex]?.episodes ?? []
+            Text("选集（共 \(eps.count) 集）").font(.system(size: 14, weight: .semibold))
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                ForEach(Array(eps.enumerated()), id: \.offset) { idx, ep in
+                    let sel = idx == currentEpisodeIndex
+                    Button {
+                        playEpisode(detail: detail, lineIdx: currentLineIndex, epIdx: idx, seekSec: 0)
+                    } label: {
+                        Text(ep.name)
+                            .font(.system(size: 12))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(sel ? Color.accentColor : Color(.systemBackground))
+                            .foregroundColor(sel ? .white : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    // MARK: - Sheets
+
+    private var historySheet: some View {
+        NavigationStack {
+            List {
+                if repo.watchHistory.isEmpty {
+                    Text("暂无观看记录").foregroundColor(.secondary)
+                } else {
+                    ForEach(repo.watchHistory) { h in
+                        Button {
+                            showHistorySheet = false
+                            openVodItem(
+                                VodItem(
+                                    vodId: h.vodId, vodName: h.vodName, vodPic: h.vodPic,
+                                    vodRemarks: "", vodYear: "", vodArea: "", vodActor: "",
+                                    vodContent: "", typeName: "", siteKey: h.siteKey, siteName: h.siteName
+                                ),
+                                resumeLine: h.lineIndex,
+                                resumeEp: h.episodeIndex,
+                                resumeSec: h.positionSec
+                            )
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(h.vodName).font(.system(size: 15, weight: .semibold))
+                                Text("\(h.siteName) · \(h.episodeName)").font(.system(size: 12)).foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("观看历史")
+            .toolbar {
+                if !repo.watchHistory.isEmpty {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button("清空") { repo.clearHistory() }
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { showHistorySheet = false }
+                }
+            }
+        }
+    }
+
+    private var danmakuStyleSheet: some View {
+        NavigationStack {
+            Form {
+                Toggle("开启弹幕", isOn: Binding(
+                    get: { danmakuMgr.settings.enabled },
+                    set: { var s = danmakuMgr.settings; s.enabled = $0; danmakuMgr.saveSettings(s) }
+                ))
+                VStack(alignment: .leading) {
+                    Text("透明度：\(Int(danmakuMgr.settings.opacity * 100))%")
+                    Slider(value: Binding(
+                        get: { danmakuMgr.settings.opacity },
+                        set: { var s = danmakuMgr.settings; s.opacity = $0; danmakuMgr.saveSettings(s) }
+                    ), in: 0.2...1.0)
+                }
+                VStack(alignment: .leading) {
+                    Text("字号：\(Int(danmakuMgr.settings.fontSize))pt")
+                    Slider(value: Binding(
+                        get: { danmakuMgr.settings.fontSize },
+                        set: { var s = danmakuMgr.settings; s.fontSize = $0; danmakuMgr.saveSettings(s) }
+                    ), in: 12...24)
+                }
+                VStack(alignment: .leading) {
+                    Text("显示区域：\(Int(danmakuMgr.settings.areaFraction * 100))%")
+                    Slider(value: Binding(
+                        get: { danmakuMgr.settings.areaFraction },
+                        set: { var s = danmakuMgr.settings; s.areaFraction = $0; danmakuMgr.saveSettings(s) }
+                    ), in: 0.25...1.0)
+                }
+                VStack(alignment: .leading) {
+                    Text("弹幕速度：\(String(format: "%.1fx", danmakuMgr.settings.speedFactor))")
+                    Slider(value: Binding(
+                        get: { danmakuMgr.settings.speedFactor },
+                        set: { var s = danmakuMgr.settings; s.speedFactor = $0; danmakuMgr.saveSettings(s) }
+                    ), in: 0.6...1.8)
+                }
+                VStack(alignment: .leading) {
+                    Text("时间偏移：\(String(format: "%+.1fs", danmakuMgr.settings.offsetSec))")
+                    Slider(value: Binding(
+                        get: { danmakuMgr.settings.offsetSec },
+                        set: { var s = danmakuMgr.settings; s.offsetSec = $0; danmakuMgr.saveSettings(s) }
+                    ), in: -15...15)
+                }
+            }
+            .navigationTitle("弹幕显示设置")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { showDanmakuStyleSheet = false }
+                }
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func loadSubscription(_ sub: TvBoxSubscription, subRepo: TvBoxRepoEntry? = nil) {
+        Task {
+            isLoadingConfig = true
+            configError = nil
+            do {
+                let cfg = try await repo.loadConfig(sub: sub, overrideURL: subRepo?.url)
+                if subRepo == nil && !cfg.repos.isEmpty && cfg.sites.isEmpty, let first = cfg.repos.first {
+                    activeRepoEntry = first
+                    let inner = try await repo.loadConfig(sub: sub, overrideURL: first.url)
+                    applyConfig(TvBoxParsedConfig(repos: cfg.repos, sites: inner.sites, parses: inner.parses))
+                } else {
+                    activeRepoEntry = subRepo
+                    applyConfig(cfg)
+                }
+            } catch {
+                configError = error.localizedDescription
+            }
+            isLoadingConfig = false
+        }
+    }
+
+    private func applyConfig(_ cfg: TvBoxParsedConfig) {
+        parsedConfig = cfg
+        let saved = repo.savedActiveSiteKey()
+        let preferred = cfg.sites.first(where: { $0.key == saved })
+            ?? cfg.sites.first(where: { $0.isHttpDirectSupported })
+            ?? cfg.sites.first
+        if let preferred { selectSite(preferred) }
+    }
+
+    private func selectSite(_ site: TvBoxSite) {
+        activeSite = site
+        repo.saveActiveSiteKey(site.key)
+        selectedCategoryId = ""
+        Task {
+            isLoadingVod = true
+            vodMessage = nil
+            if site.isHttpDirectSupported {
+                do {
+                    let (cats, items) = try await repo.fetchHomeAndCategories(site: site)
+                    categories = cats
+                    vodItems = items
+                    if items.isEmpty { vodMessage = "该站点暂无返回影片，可尝试搜索或切换站点" }
+                } catch {
+                    categories = []
+                    vodItems = []
+                    vodMessage = error.localizedDescription
+                }
+            } else {
+                categories = [VodCategory(typeId: "movie", typeName: "热门电影"), VodCategory(typeId: "tv", typeName: "热门剧集")]
+                selectedCategoryId = "movie"
+                vodItems = await repo.fetchDoubanHot(type: "movie")
+                vodMessage = "当前站点「\(site.name)」为插件扩展源；下方展示热门片单，点击影片可聚合搜索站内可直连片源。"
+            }
+            isLoadingVod = false
+        }
+    }
+
+    private func selectCategory(_ cat: VodCategory) {
+        selectedCategoryId = cat.typeId
+        Task {
+            isLoadingVod = true
+            if activeSite?.isHttpDirectSupported == true, let site = activeSite {
+                vodItems = await repo.fetchCategoryPage(site: site, typeId: cat.typeId, page: 1)
+            } else {
+                vodItems = await repo.fetchDoubanHot(type: cat.typeId)
+            }
+            isLoadingVod = false
+        }
+    }
+
+    private func performSearch() {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        Task {
+            isLoadingVod = true
+            vodMessage = nil
+            let httpSites = (parsedConfig?.sites ?? []).filter { $0.isHttpDirectSupported }
+            var results: [VodItem] = []
+            if let cur = activeSite, cur.isHttpDirectSupported {
+                results = await repo.searchSite(site: cur, keyword: q)
+            }
+            if results.isEmpty {
+                for s in httpSites.prefix(6) {
+                    let part = await repo.searchSite(site: s, keyword: q)
+                    results.append(contentsOf: part)
+                }
+            }
+            vodItems = results
+            if results.isEmpty {
+                vodMessage = httpSites.isEmpty
+                    ? "当前配置无 HTTP/CMS 直连站点，可在设置中添加自定义 JSON/CMS 源"
+                    : "未找到「\(q)」相关影片"
+            }
+            isLoadingVod = false
+        }
+    }
+
+    private func openVodItem(_ item: VodItem, resumeLine: Int = 0, resumeEp: Int = 0, resumeSec: Double = 0) {
+        Task {
+            isLoadingDetail = true
+            if item.siteKey == "__douban_hot__" {
+                let httpSites = (parsedConfig?.sites ?? []).filter { $0.isHttpDirectSupported }
+                var found: [VodItem] = []
+                for s in httpSites.prefix(6) {
+                    let res = await repo.searchSite(site: s, keyword: item.vodName)
+                    found.append(contentsOf: res)
+                }
+                guard let match = found.first(where: { $0.vodName.localizedCaseInsensitiveContains(item.vodName) }) ?? found.first,
+                      let matchSite = httpSites.first(where: { $0.key == match.siteKey }) else {
+                    isLoadingDetail = false
+                    alertMessage = "未在可直连站点中搜到《\(item.vodName)》，请在右上角设置中添加支持直连的影视源。"
+                    return
+                }
+                do {
+                    let detail = try await repo.fetchVodDetail(site: matchSite, vodId: match.vodId)
+                    isLoadingDetail = false
+                    selectedDetail = detail
+                    playEpisode(detail: detail, lineIdx: 0, epIdx: 0, seekSec: 0)
+                } catch {
+                    isLoadingDetail = false
+                    alertMessage = error.localizedDescription
+                }
+            } else {
+                guard let site = parsedConfig?.sites.first(where: { $0.key == item.siteKey }) ?? activeSite else {
+                    isLoadingDetail = false
+                    return
+                }
+                do {
+                    let detail = try await repo.fetchVodDetail(site: site, vodId: item.vodId)
+                    isLoadingDetail = false
+                    selectedDetail = detail
+                    playEpisode(detail: detail, lineIdx: resumeLine, epIdx: resumeEp, seekSec: resumeSec)
+                } catch {
+                    isLoadingDetail = false
+                    alertMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekSec: Double) {
+        guard !detail.playLines.isEmpty else { return }
+        let safeLine = min(max(0, lineIdx), detail.playLines.count - 1)
+        let eps = detail.playLines[safeLine].episodes
+        guard !eps.isEmpty else { return }
+        let safeEp = min(max(0, epIdx), eps.count - 1)
+        let ep = eps[safeEp]
+
+        currentLineIndex = safeLine
+        currentEpisodeIndex = safeEp
+        initialSeekSec = seekSec
+
+        let raw = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = raw.lowercased()
+        if lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv") || lower.hasSuffix(".ts") {
+            sniffingURL = nil
+            loadStreamInPlayer(urlStr: raw, seekSec: seekSec)
+        } else {
+            let prefix = parsedConfig?.parses.first(where: { $0.type == 0 || $0.type == 1 })?.url ?? activeSite?.playUrl ?? ""
+            let target = (!prefix.isEmpty && !raw.hasPrefix(prefix)) ? "\(prefix)\(raw)" : raw
+            resolvedStreamURL = ""
+            sniffingURL = target
+        }
+
+        repo.saveHistory(TvBoxWatchHistory(
+            siteKey: detail.item.siteKey, siteName: detail.item.siteName,
+            vodId: detail.item.vodId, vodName: detail.item.vodName, vodPic: detail.item.vodPic,
+            episodeName: ep.name, lineIndex: safeLine, episodeIndex: safeEp,
+            positionSec: seekSec, updatedAt: Date().timeIntervalSince1970
+        ))
+
+        Task {
+            isLoadingDanmaku = true
+            danmakuComments = []
+            danmakuLabel = ""
+            let (lbl, comments) = await danmakuMgr.autoFetchDanmaku(
+                vodTitle: detail.item.vodName,
+                episodeName: ep.name,
+                episodeIndex: safeEp
+            )
+            danmakuLabel = lbl
+            danmakuComments = comments
+            isLoadingDanmaku = false
+        }
+    }
+
+    private func loadStreamInPlayer(urlStr: String, seekSec: Double) {
+        resolvedStreamURL = urlStr
+        guard let url = URL(string: urlStr) else { return }
+        let item = AVPlayerItem(url: url)
+        player.replaceCurrentItem(with: item)
+        if seekSec > 0 {
+            player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
+        }
+        player.playImmediately(atRate: playbackRate)
+    }
+
+    private func formatSec(_ sec: Double) -> String {
+        guard sec.isFinite && sec >= 0 else { return "00:00" }
+        let total = Int(sec)
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
+    }
+}
+
+private struct TvBoxAVPlayerSurface: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerContainerView {
+        let view = PlayerContainerView()
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspect
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerContainerView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+
+    final class PlayerContainerView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+}
+
+private struct TvBoxDanmakuCanvasView: View {
+    let comments: [DanmakuComment]
+    let currentTimeSec: Double
+    let settings: DanmakuSettings
+
+    var body: some View {
+        GeometryReader { geo in
+            let curSec = currentTimeSec + settings.offsetSec
+            let scrollDuration = 7.0 / settings.speedFactor
+            let fixedDuration = 4.0
+            let lineHeight = settings.fontSize + 8
+            let usableHeight = geo.size.height * settings.areaFraction
+            let maxTracks = max(2, Int(usableHeight / lineHeight))
+            let visible = activeWindow(curSec: curSec, scrollDuration: scrollDuration, fixedDuration: fixedDuration)
+
+            ZStack(alignment: .topLeading) {
+                ForEach(visible, id: \.0) { idx, c in
+                    let age = curSec - c.timeSec
+                    let color = Color(
+                        red: Double((c.colorInt >> 16) & 0xFF) / 255.0,
+                        green: Double((c.colorInt >> 8) & 0xFF) / 255.0,
+                        blue: Double(c.colorInt & 0xFF) / 255.0
+                    ).opacity(settings.opacity)
+
+                    if c.mode == 5 {
+                        let track = idx % max(1, maxTracks / 2)
+                        Text(c.text)
+                            .font(.system(size: settings.fontSize, weight: .semibold))
+                            .foregroundColor(color)
+                            .shadow(color: .black.opacity(0.85), radius: 2, x: 1, y: 1)
+                            .frame(width: geo.size.width, alignment: .center)
+                            .offset(y: CGFloat(track) * lineHeight + 8)
+                    } else if c.mode == 4 {
+                        let track = idx % max(1, maxTracks / 2)
+                        Text(c.text)
+                            .font(.system(size: settings.fontSize, weight: .semibold))
+                            .foregroundColor(color)
+                            .shadow(color: .black.opacity(0.85), radius: 2, x: 1, y: 1)
+                            .frame(width: geo.size.width, alignment: .center)
+                            .offset(y: geo.size.height - CGFloat(track + 1) * lineHeight - 12)
+                    } else {
+                        let track = idx % maxTracks
+                        let progress = min(max(age / scrollDuration, 0), 1)
+                        let estWidth = CGFloat(c.text.count) * settings.fontSize + 40
+                        let x = geo.size.width - CGFloat(progress) * (geo.size.width + estWidth)
+                        let y = CGFloat(track) * lineHeight + 8
+                        Text(c.text)
+                            .font(.system(size: settings.fontSize, weight: .semibold))
+                            .foregroundColor(color)
+                            .shadow(color: .black.opacity(0.85), radius: 2, x: 1, y: 1)
+                            .fixedSize()
+                            .offset(x: x, y: y)
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .clipped()
+        }
+    }
+
+    private func activeWindow(curSec: Double, scrollDuration: Double, fixedDuration: Double) -> [(Int, DanmakuComment)] {
+        let minT = curSec - scrollDuration
+        var l = 0
+        var r = comments.count
+        while l < r {
+            let m = (l + r) / 2
+            if comments[m].timeSec < minT { l = m + 1 } else { r = m }
+        }
+        var out: [(Int, DanmakuComment)] = []
+        var i = l
+        while i < comments.count && out.count < 45 {
+            let c = comments[i]
+            if c.timeSec > curSec + 0.1 { break }
+            let maxAge = (c.mode == 4 || c.mode == 5) ? fixedDuration : scrollDuration
+            let age = curSec - c.timeSec
+            if age >= 0 && age <= maxAge {
+                out.append((i, c))
+            }
+            i += 1
+        }
+        return out
+    }
+}
+
+private struct TvBoxSnifferWebView: UIViewRepresentable {
+    let targetURL: String
+    let onMediaFound: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onMediaFound: onMediaFound) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.navigationDelegate = context.coordinator
+        if let u = URL(string: targetURL) { wv.load(URLRequest(url: u)) }
+        return wv
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let onMediaFound: (String) -> Void
+        init(onMediaFound: @escaping (String) -> Void) { self.onMediaFound = onMediaFound }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let u = navigationAction.request.url?.absoluteString {
+                let lower = u.lowercased()
+                if lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv") {
+                    onMediaFound(u)
+                }
+            }
+            decisionHandler(.allow)
+        }
+    }
+}
+
+private struct TvBoxSettingsSheet: View {
+    @ObservedObject var repo: TvBoxRepository
+    @ObservedObject var danmakuMgr: TvBoxDanmakuManager
+    let onSelectSub: (TvBoxSubscription) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var tab = 0
+    @State private var newName = ""
+    @State private var newURL = ""
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                Picker("", selection: $tab) {
+                    Text("影视源").tag(0)
+                    Text("弹幕源").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+
+                if tab == 0 {
+                    List {
+                        Section("已配置影视源") {
+                            ForEach(repo.subscriptions) { sub in
+                                Button {
+                                    onSelectSub(sub)
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(sub.name).font(.system(size: 14, weight: .semibold)).foregroundColor(.primary)
+                                            Text(sub.url).font(.system(size: 11.5)).foregroundColor(.secondary).lineLimit(1)
+                                        }
+                                        Spacer()
+                                        if sub.id == repo.activeSubscriptionId {
+                                            Image(systemName: "checkmark.circle.fill").foregroundColor(.accentColor)
+                                        }
+                                    }
+                                }
+                                .swipeActions(edge: .trailing) {
+                                    if !sub.isPreset {
+                                        Button("删除", role: .destructive) { repo.deleteSubscription(sub.id) }
+                                    }
+                                }
+                            }
+                        }
+                        Section("添加自定义影视源") {
+                            TextField("名称（可选）", text: $newName)
+                            TextField("TVBox 配置接口 URL", text: $newURL)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                            Button("添加并切换") {
+                                let sub = repo.addSubscription(name: newName, url: newURL)
+                                newName = ""; newURL = ""
+                                onSelectSub(sub)
+                            }
+                            .disabled(newURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                } else {
+                    List {
+                        Section("已配置弹幕源") {
+                            ForEach(danmakuMgr.sources) { src in
+                                Button {
+                                    danmakuMgr.selectSource(src.id)
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 4) {
+                                                if src.isBuiltinHidden {
+                                                    Image(systemName: "lock.fill").font(.system(size: 11)).foregroundColor(.accentColor)
+                                                }
+                                                Text(src.name).font(.system(size: 14, weight: .semibold)).foregroundColor(.primary)
+                                            }
+                                            Text(src.isBuiltinHidden ? "内置加密服务器（地址已隐藏保护）" : src.url)
+                                                .font(.system(size: 11.5))
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        if src.id == danmakuMgr.activeSourceId {
+                                            Image(systemName: "checkmark.circle.fill").foregroundColor(.accentColor)
+                                        }
+                                    }
+                                }
+                                .swipeActions(edge: .trailing) {
+                                    if !src.isBuiltinHidden {
+                                        Button("删除", role: .destructive) { danmakuMgr.deleteCustomSource(src.id) }
+                                    }
+                                }
+                            }
+                        }
+                        Section("添加自定义弹幕源") {
+                            TextField("弹幕源名称（可选）", text: $newName)
+                            TextField("LogVar / 弹弹Play API 地址", text: $newURL)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                            Button("添加并切换") {
+                                danmakuMgr.addCustomSource(name: newName, url: newURL)
+                                newName = ""; newURL = ""
+                            }
+                            .disabled(newURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("源与弹幕管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct TvBoxDanmakuSearchSheet: View {
+    let initialKeyword: String
+    @ObservedObject var danmakuMgr: TvBoxDanmakuManager
+    let onPicked: (String, [DanmakuComment]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var keyword: String = ""
+    @State private var animes: [DanmakuAnimeResult] = []
+    @State private var selectedAnime: DanmakuAnimeResult? = nil
+    @State private var episodes: [DanmakuEpisodeResult] = []
+    @State private var isBusy = false
+    @State private var errMsg: String? = nil
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                HStack {
+                    TextField("输入剧名搜索弹幕", text: $keyword)
+                        .textFieldStyle(.roundedBorder)
+                    Button("搜索") { runSearch() }
+                        .buttonStyle(.borderedProminent)
+                }
+                .padding(.horizontal)
+
+                if isBusy { ProgressView() }
+                if let err = errMsg {
+                    Text(err).font(.system(size: 12)).foregroundColor(.red).padding(.horizontal)
+                }
+
+                if let anime = selectedAnime {
+                    Button("← 返回剧集列表（\(anime.title)）") {
+                        selectedAnime = nil
+                        episodes = []
+                    }
+                    .padding(.horizontal)
+
+                    List(episodes) { ep in
+                        Button(ep.episodeTitle) {
+                            Task {
+                                isBusy = true
+                                do {
+                                    let comments = try await danmakuMgr.fetchComments(episodeId: ep.episodeId)
+                                    onPicked("\(anime.title) · \(ep.episodeTitle)", comments)
+                                } catch {
+                                    errMsg = error.localizedDescription
+                                }
+                                isBusy = false
+                            }
+                        }
+                    }
+                } else {
+                    List(animes) { a in
+                        Button {
+                            selectedAnime = a
+                            Task {
+                                isBusy = true
+                                do {
+                                    episodes = try await danmakuMgr.getEpisodes(animeId: a.animeId)
+                                } catch {
+                                    errMsg = error.localizedDescription
+                                }
+                                isBusy = false
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(a.title).font(.system(size: 14, weight: .semibold))
+                                if !a.typeDesc.isEmpty || a.episodeCount > 0 {
+                                    Text("\(a.typeDesc) · \(a.episodeCount) 集").font(.system(size: 11.5)).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("手动搜索弹幕")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear {
+                keyword = initialKeyword
+                if !keyword.isEmpty { runSearch() }
+            }
+        }
+    }
+
+    private func runSearch() {
+        Task {
+            isBusy = true; errMsg = nil; selectedAnime = nil; episodes = []
+            do {
+                animes = try await danmakuMgr.searchAnime(keyword: keyword)
+            } catch {
+                errMsg = error.localizedDescription
+            }
+            isBusy = false
+        }
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}

@@ -1,0 +1,362 @@
+package com.jaben.tools.data
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
+
+/**
+ * 管理 LogVar (danmu_api) 弹幕源与弹幕匹配/拉取。
+ * 内置默认弹幕源地址采用字节混淆存储，不在 UI、本地存储、日志或错误提示中暴露真实地址。
+ */
+class TvBoxDanmakuManager(context: Context) {
+
+    private val prefs = context.getSharedPreferences("jools_tvbox_danmaku", Context.MODE_PRIVATE)
+
+    companion object {
+        const val BUILTIN_SOURCE_ID = "builtin_default_danmaku"
+        private const val KEY_CUSTOM_SOURCES = "custom_danmaku_sources"
+        private const val KEY_ACTIVE_SOURCE_ID = "active_danmaku_source_id"
+        private const val KEY_SETTINGS = "danmaku_settings"
+
+        // XOR-obfuscated bytes so the real default endpoint is never stored or displayed in plaintext
+        private const val SECRET_KEY = 0x5A
+        private val SECRET_BYTES = intArrayOf(
+            50, 46, 46, 42, 96, 117, 117, 107, 110, 108, 116, 111, 108, 116, 107, 111,
+            105, 116, 107, 108, 104, 96, 99, 105, 104, 107, 117, 108, 106, 105, 111, 98,
+            99, 110, 98, 107
+        )
+
+        private fun decodeBuiltinUrl(): String {
+            val sb = StringBuilder(SECRET_BYTES.size)
+            for (b in SECRET_BYTES) {
+                sb.append((b xor SECRET_KEY).toChar())
+            }
+            return sb.toString()
+        }
+    }
+
+    fun getSources(): List<DanmakuSource> {
+        val builtin = DanmakuSource(
+            id = BUILTIN_SOURCE_ID,
+            name = "默认弹幕源",
+            url = "", // 故意留空，界面永远不展示真实地址
+            isBuiltinHidden = true
+        )
+        val raw = prefs.getString(KEY_CUSTOM_SOURCES, null).orEmpty()
+        if (raw.isBlank()) return listOf(builtin)
+        val customs = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id")
+                    val name = obj.optString("name")
+                    val url = obj.optString("url")
+                    if (id.isNotBlank() && url.isNotBlank()) {
+                        add(DanmakuSource(id = id, name = name.ifBlank { "自定义弹幕源" }, url = url, isBuiltinHidden = false))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+        return listOf(builtin) + customs
+    }
+
+    fun getActiveSourceId(): String {
+        val saved = prefs.getString(KEY_ACTIVE_SOURCE_ID, BUILTIN_SOURCE_ID).orEmpty()
+        val all = getSources()
+        return if (all.any { it.id == saved }) saved else BUILTIN_SOURCE_ID
+    }
+
+    fun setActiveSourceId(id: String) {
+        prefs.edit().putString(KEY_ACTIVE_SOURCE_ID, id).apply()
+    }
+
+    fun addCustomSource(name: String, url: String): DanmakuSource {
+        val cleanUrl = url.trim().trimEnd('/')
+        val cleanName = name.trim().ifBlank { "自定义弹幕源" }
+        val item = DanmakuSource(
+            id = "dm_${UUID.randomUUID()}",
+            name = cleanName,
+            url = cleanUrl,
+            isBuiltinHidden = false
+        )
+        val current = getSources().filter { !it.isBuiltinHidden } + item
+        saveCustomSources(current)
+        setActiveSourceId(item.id)
+        return item
+    }
+
+    fun deleteCustomSource(id: String) {
+        if (id == BUILTIN_SOURCE_ID) return
+        val remaining = getSources().filter { !it.isBuiltinHidden && it.id != id }
+        saveCustomSources(remaining)
+        if (getActiveSourceId() == id) {
+            setActiveSourceId(BUILTIN_SOURCE_ID)
+        }
+    }
+
+    private fun saveCustomSources(list: List<DanmakuSource>) {
+        val arr = JSONArray()
+        list.forEach { src ->
+            arr.put(JSONObject().apply {
+                put("id", src.id)
+                put("name", src.name)
+                put("url", src.url)
+            })
+        }
+        prefs.edit().putString(KEY_CUSTOM_SOURCES, arr.toString()).apply()
+    }
+
+    fun getSettings(): DanmakuSettings {
+        val raw = prefs.getString(KEY_SETTINGS, null) ?: return DanmakuSettings()
+        return runCatching {
+            val obj = JSONObject(raw)
+            DanmakuSettings(
+                enabled = obj.optBoolean("enabled", true),
+                opacity = obj.optDouble("opacity", 0.85).toFloat().coerceIn(0.2f, 1.0f),
+                fontSizeSp = obj.optDouble("fontSizeSp", 16.0).toFloat().coerceIn(12f, 26f),
+                areaFraction = obj.optDouble("areaFraction", 0.5).toFloat().coerceIn(0.25f, 1.0f),
+                speedFactor = obj.optDouble("speedFactor", 1.0).toFloat().coerceIn(0.6f, 1.8f),
+                offsetSec = obj.optDouble("offsetSec", 0.0).toFloat().coerceIn(-30f, 30f)
+            )
+        }.getOrDefault(DanmakuSettings())
+    }
+
+    fun saveSettings(s: DanmakuSettings) {
+        val obj = JSONObject().apply {
+            put("enabled", s.enabled)
+            put("opacity", s.opacity.toDouble())
+            put("fontSizeSp", s.fontSizeSp.toDouble())
+            put("areaFraction", s.areaFraction.toDouble())
+            put("speedFactor", s.speedFactor.toDouble())
+            put("offsetSec", s.offsetSec.toDouble())
+        }
+        prefs.edit().putString(KEY_SETTINGS, obj.toString()).apply()
+    }
+
+    private fun resolveActiveBaseUrl(): Pair<String, Boolean> {
+        val activeId = getActiveSourceId()
+        if (activeId == BUILTIN_SOURCE_ID) {
+            return decodeBuiltinUrl().trimEnd('/') to true
+        }
+        val custom = getSources().firstOrNull { it.id == activeId && !it.isBuiltinHidden }
+        return if (custom != null && custom.url.isNotBlank()) {
+            custom.url.trimEnd('/') to false
+        } else {
+            decodeBuiltinUrl().trimEnd('/') to true
+        }
+    }
+
+    private fun buildEndpoint(baseUrl: String, path: String): String {
+        val cleanBase = baseUrl.trimEnd('/')
+        val cleanPath = if (path.startsWith("/")) path else "/$path"
+        return if (cleanBase.endsWith("/api/v2") && cleanPath.startsWith("/api/v2")) {
+            cleanBase.removeSuffix("/api/v2") + cleanPath
+        } else {
+            cleanBase + cleanPath
+        }
+    }
+
+    private suspend fun httpGet(fullUrl: String, isHidden: Boolean): String = withContext(Dispatchers.IO) {
+        val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 12_000
+            readTimeout = 20_000
+            setRequestProperty("User-Agent", "Jools-TVBox/1.0")
+            setRequestProperty("Accept", "application/json, text/plain, */*")
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException(if (isHidden) "默认弹幕服务返回 HTTP $code" else "弹幕接口返回 HTTP $code")
+            }
+            body
+        } catch (e: Exception) {
+            if (isHidden) {
+                throw IllegalStateException("默认弹幕服务连接失败，请检查网络或切换自定义弹幕源")
+            }
+            throw e
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun httpPostJson(fullUrl: String, jsonBody: String, isHidden: Boolean): String = withContext(Dispatchers.IO) {
+        val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 12_000
+            readTimeout = 20_000
+            setRequestProperty("User-Agent", "Jools-TVBox/1.0")
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            conn.outputStream.use { os ->
+                os.write(jsonBody.toByteArray(Charsets.UTF_8))
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException(if (isHidden) "默认弹幕服务返回 HTTP $code" else "弹幕接口返回 HTTP $code")
+            }
+            body
+        } catch (e: Exception) {
+            if (isHidden) {
+                throw IllegalStateException("默认弹幕服务连接失败")
+            }
+            throw e
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * 自动匹配并加载弹幕：优先 /api/v2/match，未命中再回退 search/anime -> bangumi
+     */
+    suspend fun autoFetchDanmaku(
+        vodTitle: String,
+        episodeName: String,
+        episodeIndex: Int
+    ): Pair<String, List<DanmakuComment>> {
+        val (baseUrl, isHidden) = resolveActiveBaseUrl()
+        val cleanTitle = vodTitle
+            .replace(Regex("[（(\\[【].*?[）)\\]】]"), "")
+            .trim()
+            .ifBlank { vodTitle.trim() }
+        val epNum = extractEpisodeNumber(episodeName) ?: (episodeIndex + 1)
+        val fileName = if (epNum > 0) {
+            "$cleanTitle S01E${epNum.toString().padStart(2, '0')}"
+        } else {
+            cleanTitle
+        }
+
+        // 1. 尝试 /api/v2/match
+        val matchResp = runCatching {
+            val payload = JSONObject().apply { put("fileName", fileName) }.toString()
+            httpPostJson(buildEndpoint(baseUrl, "/api/v2/match"), payload, isHidden)
+        }.getOrNull()
+
+        if (!matchResp.isNullOrBlank()) {
+            val matchObj = runCatching { JSONObject(matchResp) }.getOrNull()
+            val matches = matchObj?.optJSONArray("matches")
+            if (matches != null && matches.length() > 0) {
+                val first = matches.optJSONObject(0)
+                val epId = first?.opt("episodeId")?.toString().orEmpty()
+                val matchedLabel = buildString {
+                    append(first?.optString("animeTitle").orEmpty())
+                    val et = first?.optString("episodeTitle").orEmpty()
+                    if (et.isNotBlank()) append(" · $et")
+                }.ifBlank { fileName }
+                if (epId.isNotBlank() && epId != "0" && epId != "null") {
+                    val comments = fetchCommentsByEpisodeId(epId)
+                    if (comments.isNotEmpty()) {
+                        return matchedLabel to comments
+                    }
+                }
+            }
+        }
+
+        // 2. 回退：搜索动漫 -> 获取剧集 -> 拉取弹幕
+        val animes = searchAnime(cleanTitle)
+        val targetAnime = animes.firstOrNull() ?: return "" to emptyList()
+        val episodes = getEpisodes(targetAnime.animeId)
+        val targetEp = episodes.firstOrNull { it.episodeNumber == epNum }
+            ?: episodes.getOrNull(episodeIndex)
+            ?: episodes.firstOrNull()
+            ?: return "" to emptyList()
+        val comments = fetchCommentsByEpisodeId(targetEp.episodeId)
+        val label = "${targetAnime.title} · ${targetEp.episodeTitle}"
+        return label to comments
+    }
+
+    suspend fun searchAnime(keyword: String): List<DanmakuAnimeResult> {
+        val q = keyword.trim()
+        if (q.isEmpty()) return emptyList()
+        val (baseUrl, isHidden) = resolveActiveBaseUrl()
+        val encoded = URLEncoder.encode(q, "UTF-8")
+        val raw = httpGet(buildEndpoint(baseUrl, "/api/v2/search/anime?keyword=$encoded"), isHidden)
+        val obj = JSONObject(raw)
+        val arr = obj.optJSONArray("animes") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val id = item.opt("animeId")?.toString().orEmpty()
+                val title = item.optString("animeTitle")
+                if (id.isNotBlank() && title.isNotBlank()) {
+                    add(
+                        DanmakuAnimeResult(
+                            animeId = id,
+                            title = title,
+                            typeDesc = item.optString("typeDescription"),
+                            episodeCount = item.optInt("episodeCount", 0)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun getEpisodes(animeId: String): List<DanmakuEpisodeResult> {
+        val (baseUrl, isHidden) = resolveActiveBaseUrl()
+        val raw = httpGet(buildEndpoint(baseUrl, "/api/v2/bangumi/${URLEncoder.encode(animeId, "UTF-8")}"), isHidden)
+        val obj = JSONObject(raw)
+        val bangumi = obj.optJSONObject("bangumi") ?: obj
+        val arr = bangumi.optJSONArray("episodes") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val epId = item.opt("episodeId")?.toString().orEmpty()
+                val epTitle = item.optString("episodeTitle").ifBlank { "第${i + 1}集" }
+                val epNum = item.optInt("episodeNumber", i + 1)
+                if (epId.isNotBlank()) {
+                    add(DanmakuEpisodeResult(episodeId = epId, episodeTitle = epTitle, episodeNumber = epNum))
+                }
+            }
+        }
+    }
+
+    suspend fun fetchCommentsByEpisodeId(episodeId: String): List<DanmakuComment> {
+        val (baseUrl, isHidden) = resolveActiveBaseUrl()
+        val raw = httpGet(
+            buildEndpoint(baseUrl, "/api/v2/comment/${URLEncoder.encode(episodeId, "UTF-8")}?format=json"),
+            isHidden
+        )
+        val obj = JSONObject(raw)
+        val arr = obj.optJSONArray("comments") ?: return emptyList()
+        val result = ArrayList<DanmakuComment>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val text = item.optString("m").trim()
+            if (text.isEmpty()) continue
+            val pParts = item.optString("p").split(',')
+            val timeSec = pParts.getOrNull(0)?.toFloatOrNull() ?: continue
+            val mode = pParts.getOrNull(1)?.toIntOrNull() ?: 1
+            val colorInt = pParts.getOrNull(2)?.toIntOrNull() ?: 16777215
+            result.add(
+                DanmakuComment(
+                    timeSec = timeSec,
+                    mode = mode,
+                    colorInt = colorInt,
+                    text = text
+                )
+            )
+        }
+        result.sortBy { it.timeSec }
+        return result
+    }
+
+    private fun extractEpisodeNumber(name: String): Int? {
+        val m = Regex("(\\d+)").find(name) ?: return null
+        return m.groupValues[1].toIntOrNull()
+    }
+}
