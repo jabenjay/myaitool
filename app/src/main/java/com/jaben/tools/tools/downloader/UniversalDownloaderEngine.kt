@@ -320,11 +320,32 @@ class UniversalDownloaderEngine(
         launchHttpTask(updated)
     }
 
-    fun removeTask(id: String) {
-        activeJobs[id]?.cancel()
-        activeJobs.remove(id)
-        runCatching { File(context.cacheDir, "udl_$id").deleteRecursively() }
-        updateList { it.filterNot { t -> t.id == id } }
+    fun removeTask(id: String, deleteLocalFile: Boolean = false) {
+        removeTasks(setOf(id), deleteLocalFile)
+    }
+
+    fun removeTasks(ids: Set<String>, deleteLocalFile: Boolean = false) {
+        val current = _tasks.value
+        for (id in ids) {
+            if (deleteLocalFile) {
+                val target = current.firstOrNull { it.id == id }
+                val uriStr = target?.savedUri
+                if (!uriStr.isNullOrBlank()) {
+                    runCatching {
+                        val uri = Uri.parse(uriStr)
+                        if (uri.scheme == "file") {
+                            uri.path?.let { File(it).delete() }
+                        } else {
+                            context.contentResolver.delete(uri, null, null)
+                        }
+                    }
+                }
+            }
+            activeJobs[id]?.cancel()
+            activeJobs.remove(id)
+            runCatching { File(context.cacheDir, "udl_$id").deleteRecursively() }
+        }
+        updateList { it.filterNot { t -> t.id in ids } }
     }
 
     private fun launchHttpTask(task: MultiDownloadTask) {

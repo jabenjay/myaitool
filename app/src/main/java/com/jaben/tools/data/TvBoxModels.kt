@@ -31,12 +31,16 @@ data class TvBoxSite(
             else -> api
         }
 
+    val isAppYsV2: Boolean
+        get() = api.contains("appysv2", ignoreCase = true) &&
+            (ext.trim().startsWith("http://", ignoreCase = true) || ext.trim().startsWith("https://", ignoreCase = true))
+
     val isHttpDirectSupported: Boolean
-        get() = (type == 0 || type == 1 || type == 4 ||
+        get() = isAppYsV2 || ((type == 0 || type == 1 || type == 4 ||
             api.startsWith("http://", ignoreCase = true) ||
             api.startsWith("https://", ignoreCase = true) ||
             ext.contains("provide/vod", ignoreCase = true)) &&
-            effectiveApi.startsWith("http", ignoreCase = true)
+            effectiveApi.startsWith("http", ignoreCase = true))
 }
 
 data class TvBoxParse(

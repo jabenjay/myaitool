@@ -24,6 +24,11 @@ struct DownloaderView: View {
     @State private var aria2SecretInput = ""
     @State private var shareFileURL: URL? = nil
     @State private var toastMsg: String? = nil
+    @State private var isSelectionMode = false
+    @State private var selectedTaskIds: Set<String> = []
+    @State private var pendingDeleteIds: Set<String> = []
+    @State private var showDeleteConfirm = false
+    @State private var deleteLocalFile = false
 
     private var filteredTasks: [MultiDownloadTask] {
         switch filterTab {
@@ -109,6 +114,40 @@ struct DownloaderView: View {
         }
         .alert(toastMsg ?? "", isPresented: Binding(get: { toastMsg != nil }, set: { if !$0 { toastMsg = nil } })) {
             Button("确定", role: .cancel) {}
+        }
+        .sheet(isPresented: $showDeleteConfirm) {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(pendingDeleteIds.count > 1 ? "确定要删除选中的 \(pendingDeleteIds.count) 条下载记录吗？" : "确定要删除这条下载记录吗？")
+                        .font(.system(size: 15))
+                    Toggle("同时删除本地文件", isOn: $deleteLocalFile)
+                        .font(.system(size: 14))
+                    Spacer()
+                }
+                .padding()
+                .navigationTitle("确认删除")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") {
+                            showDeleteConfirm = false
+                            pendingDeleteIds = []
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("删除", role: .destructive) {
+                            engine.removeTasks(ids: pendingDeleteIds, deleteLocalFile: deleteLocalFile)
+                            selectedTaskIds.subtract(pendingDeleteIds)
+                            if selectedTaskIds.isEmpty && isSelectionMode && filteredTasks.isEmpty {
+                                isSelectionMode = false
+                            }
+                            showDeleteConfirm = false
+                            pendingDeleteIds = []
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.height(210)])
         }
     }
 
@@ -304,13 +343,68 @@ struct DownloaderView: View {
     private var filterTabBar: some View {
         let activeCount = engine.tasks.filter { $0.status == .downloading || $0.status == .paused }.count
         let doneCount = engine.tasks.filter { $0.status == .completed }.count
-        return Picker("", selection: $filterTab) {
-            Text("全部 (\(engine.tasks.count))").tag(0)
-            Text("进行中 (\(activeCount))").tag(1)
-            Text("已完成 (\(doneCount))").tag(2)
+        return VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Picker("", selection: $filterTab) {
+                    Text("全部 (\(engine.tasks.count))").tag(0)
+                    Text("进行中 (\(activeCount))").tag(1)
+                    Text("已完成 (\(doneCount))").tag(2)
+                }
+                .pickerStyle(.segmented)
+
+                Button {
+                    isSelectionMode.toggle()
+                    if !isSelectionMode {
+                        selectedTaskIds.removeAll()
+                    }
+                } label: {
+                    Text(isSelectionMode ? "完成" : "勾选")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(isSelectionMode ? Color.accentColor : Color.secondary.opacity(0.16))
+                        .foregroundColor(isSelectionMode ? .white : .primary)
+                        .cornerRadius(8)
+                }
+            }
+            .padding(.horizontal, 14)
+
+            if isSelectionMode {
+                HStack(spacing: 8) {
+                    Button("全选") {
+                        selectedTaskIds = Set(filteredTasks.map { $0.id })
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .lineLimit(1)
+
+                    Button("反选") {
+                        let visibleIds = Set(filteredTasks.map { $0.id })
+                        selectedTaskIds = visibleIds.subtracting(selectedTaskIds)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .lineLimit(1)
+
+                    Spacer()
+
+                    Button(role: .destructive) {
+                        pendingDeleteIds = selectedTaskIds
+                        deleteLocalFile = false
+                        showDeleteConfirm = true
+                    } label: {
+                        Text("删除(\(selectedTaskIds.count))")
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .disabled(selectedTaskIds.isEmpty)
+                }
+                .padding(.horizontal, 14)
+            }
         }
-        .pickerStyle(.segmented)
-        .padding(.horizontal, 14)
     }
 
     private var taskListSection: some View {
@@ -342,8 +436,14 @@ struct DownloaderView: View {
             ? (task.totalBytes > 0 ? totalStr : "P2P 链接")
             : (totalStr.isEmpty ? dlStr : "\(dlStr) / \(totalStr)")
 
+        let isSelected = selectedTaskIds.contains(task.id)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
+                if isSelectionMode {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20))
+                        .foregroundColor(isSelected ? .accentColor : .secondary)
+                }
                 Image(systemName: task.status == .completed ? "checkmark.circle.fill" : (task.status == .failed ? "exclamationmark.circle.fill" : (isP2p ? "link.circle.fill" : "arrow.down.circle.fill")))
                     .font(.system(size: 24))
                     .foregroundColor(task.status == .completed ? .green : (task.status == .failed ? .red : .accentColor))
@@ -379,7 +479,11 @@ struct DownloaderView: View {
                         .buttonStyle(.borderless)
                     }
                 }
-                Button(role: .destructive) { engine.removeTask(id: task.id) } label: {
+                Button(role: .destructive) {
+                    pendingDeleteIds = [task.id]
+                    deleteLocalFile = false
+                    showDeleteConfirm = true
+                } label: {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(.borderless)
@@ -442,6 +546,16 @@ struct DownloaderView: View {
             }
         }
         .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isSelectionMode {
+                if selectedTaskIds.contains(task.id) {
+                    selectedTaskIds.remove(task.id)
+                } else {
+                    selectedTaskIds.insert(task.id)
+                }
+            }
+        }
     }
 
     private var onlineParsersList: some View {

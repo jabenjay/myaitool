@@ -13,6 +13,7 @@ struct TvBoxView: View {
     @State private var activeRepoEntry: TvBoxRepoEntry? = nil
     @State private var activeSite: TvBoxSite? = nil
     @State private var categories: [VodCategory] = []
+    @State private var knownSitesByKey: [String: TvBoxSite] = [:]
     @State private var selectedCategoryId: String = ""
     @State private var vodItems: [VodItem] = []
 
@@ -855,6 +856,7 @@ struct TvBoxView: View {
 
     private func applyConfig(_ cfg: TvBoxParsedConfig) {
         parsedConfig = cfg
+        for s in cfg.sites { knownSitesByKey[s.key] = s }
         let saved = repo.savedActiveSiteKey()
         let preferred = cfg.sites.first(where: { $0.key == saved })
             ?? cfg.sites.first(where: { $0.isHttpDirectSupported })
@@ -910,15 +912,13 @@ struct TvBoxView: View {
             isLoadingVod = true
             vodMessage = nil
             let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
+            for s in httpSites { knownSitesByKey[s.key] = s }
             var results: [VodItem] = []
             if let cur = activeSite, cur.isHttpDirectSupported {
                 results = await repo.searchSite(site: cur, keyword: q)
             }
             if results.isEmpty {
-                for s in httpSites.prefix(20) {
-                    let part = await repo.searchSite(site: s, keyword: q)
-                    results.append(contentsOf: part)
-                }
+                results = await repo.searchSitesConcurrently(sites: httpSites, keyword: q)
             }
             if results.isEmpty {
                 results = await repo.searchDoubanSuggest(query: q)
@@ -936,13 +936,10 @@ struct TvBoxView: View {
             isLoadingDetail = true
             if item.siteKey == "__douban_hot__" {
                 let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
-                var found: [VodItem] = []
-                for s in httpSites.prefix(20) {
-                    let res = await repo.searchSite(site: s, keyword: item.vodName)
-                    found.append(contentsOf: res)
-                }
+                for s in httpSites { knownSitesByKey[s.key] = s }
+                let found = await repo.searchSitesConcurrently(sites: httpSites, keyword: item.vodName)
                 guard let match = found.first(where: { $0.vodName.localizedCaseInsensitiveContains(item.vodName) }) ?? found.first,
-                      let matchSite = httpSites.first(where: { $0.key == match.siteKey }) else {
+                      let matchSite = httpSites.first(where: { $0.key == match.siteKey }) ?? knownSitesByKey[match.siteKey] else {
                     isLoadingDetail = false
                     browserFallbackItem = item
                     return
@@ -957,7 +954,10 @@ struct TvBoxView: View {
                     alertMessage = error.localizedDescription
                 }
             } else {
-                guard let site = parsedConfig?.sites.first(where: { $0.key == item.siteKey }) ?? activeSite else {
+                guard let site = parsedConfig?.sites.first(where: { $0.key == item.siteKey })
+                    ?? knownSitesByKey[item.siteKey]
+                    ?? TvBoxRepository.builtinDirectCmsSites.first(where: { $0.key == item.siteKey })
+                    ?? activeSite else {
                     isLoadingDetail = false
                     return
                 }
@@ -1063,7 +1063,7 @@ private struct TvBoxAVPlayerSurface: UIViewRepresentable {
     }
 }
 
-private struct TvBoxDanmakuCanvasView: View {
+struct TvBoxDanmakuCanvasView: View {
     let comments: [DanmakuComment]
     let currentTimeSec: Double
     let settings: DanmakuSettings
@@ -1156,6 +1156,44 @@ private struct TvBoxSnifferWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        let js = """
+        (function() {
+            if (window.__joolsTvSniffed) return;
+            window.__joolsTvSniffed = true;
+            function checkUrl(u) {
+                if (!u || typeof u !== 'string') return;
+                var l = u.toLowerCase();
+                if (l.indexOf('.m3u8') !== -1 || l.indexOf('.mp4') !== -1 || l.indexOf('.flv') !== -1) {
+                    try { window.webkit.messageHandlers.joolsSniff.postMessage(u); } catch(e) {}
+                }
+            }
+            var origOpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = function(m, u) {
+                checkUrl(u);
+                return origOpen.apply(this, arguments);
+            };
+            var origFetch = window.fetch;
+            if (origFetch) {
+                window.fetch = function(input) {
+                    var u = typeof input === 'string' ? input : (input && input.url);
+                    checkUrl(u);
+                    return origFetch.apply(this, arguments);
+                };
+            }
+            setInterval(function() {
+                document.querySelectorAll('video, source').forEach(function(el) {
+                    checkUrl(el.currentSrc || el.src);
+                });
+                if (performance && performance.getEntriesByType) {
+                    performance.getEntriesByType('resource').forEach(function(r) { checkUrl(r.name); });
+                }
+            }, 700);
+        })();
+        """
+        let script = WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        config.userContentController.addUserScript(script)
+        config.userContentController.add(context.coordinator, name: "joolsSniff")
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = context.coordinator
         if let u = URL(string: targetURL) { wv.load(URLRequest(url: u)) }
@@ -1164,17 +1202,26 @@ private struct TvBoxSnifferWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         let onMediaFound: (String) -> Void
+        private var reported = false
         init(onMediaFound: @escaping (String) -> Void) { self.onMediaFound = onMediaFound }
 
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            if let u = navigationAction.request.url?.absoluteString {
-                let lower = u.lowercased()
-                if lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv") {
-                    onMediaFound(u)
-                }
+        private func emit(_ u: String) {
+            guard !reported else { return }
+            let lower = u.lowercased()
+            if lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv") {
+                reported = true
+                DispatchQueue.main.async { self.onMediaFound(u) }
             }
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let s = message.body as? String { emit(s) }
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let u = navigationAction.request.url?.absoluteString { emit(u) }
             decisionHandler(.allow)
         }
     }
@@ -1380,7 +1427,7 @@ private struct TvBoxSettingsSheet: View {
     }
 }
 
-private struct TvBoxDanmakuSearchSheet: View {
+struct TvBoxDanmakuSearchSheet: View {
     let initialKeyword: String
     @ObservedObject var danmakuMgr: TvBoxDanmakuManager
     let onPicked: (String, [DanmakuComment]) -> Void

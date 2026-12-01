@@ -16,8 +16,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -102,6 +105,11 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.jaben.tools.data.DanmakuComment
+import com.jaben.tools.data.DanmakuSettings
+import com.jaben.tools.data.TvBoxDanmakuManager
+import com.jaben.tools.ui.screens.TvBoxDanmakuOverlay
+import com.jaben.tools.ui.screens.TvBoxDanmakuSearchDialog
 import com.jaben.tools.service.VideoPlaybackService
 import com.jaben.tools.service.VideoPipState
 import kotlinx.coroutines.delay
@@ -116,7 +124,40 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.roundToInt
 
-@OptIn(UnstableApi::class)
+private enum class BrowserVideoAspectMode(val label: String) {
+    FIT("默认"),
+    FILL("填充"),
+    STRETCH("拉伸"),
+    RATIO_16_9("16:9"),
+    RATIO_4_3("4:3")
+}
+
+private fun extractBrowserTitleAndEp(raw: String): Triple<String, String, Int> {
+    var s = raw.trim()
+    for (sep in listOf(" - ", "_", "|", "｜", "—")) {
+        val idx = s.indexOf(sep)
+        if (idx >= 2) {
+            s = s.substring(0, idx).trim()
+            break
+        }
+    }
+    var epNum = 1
+    var epHint = ""
+    val regex = Regex("(?:第\\s*(\\d+)\\s*[集话]|EP\\s*(\\d+)|E(\\d+))", RegexOption.IGNORE_CASE)
+    val match = regex.find(s)
+    if (match != null) {
+        epHint = match.value
+        val numStr = match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
+        if (numStr != null) epNum = numStr.toIntOrNull() ?: 1
+        s = s.removeRange(match.range)
+    }
+    val cleaned = s
+        .replace(Regex("在线观看|高清完整版|免费观看|全集|BD|HD|1080P|720P", RegexOption.IGNORE_CASE), "")
+        .trim()
+    return Triple(cleaned, epHint, epNum)
+}
+
+@kotlin.OptIn(UnstableApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun BuiltInVideoPlayerOverlay(
     videoUrl: String,
@@ -153,6 +194,13 @@ fun BuiltInVideoPlayerOverlay(
     var isSeeking by remember { mutableStateOf(false) }
     var sliderPosition by remember { mutableFloatStateOf(0f) }
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var aspectMode by remember { mutableStateOf(BrowserVideoAspectMode.FIT) }
+    var longPressSeekMode by remember { mutableIntStateOf(0) } // -1 rewind 3x, 1 forward 3x, 0 none
+    var wasPlayingBeforeLongPress by remember { mutableStateOf(true) }
+    val danmakuMgr = remember(context) { TvBoxDanmakuManager.getInstance(context) }
+    var danmakuEnabled by remember { mutableStateOf(true) }
+    var danmakuComments by remember { mutableStateOf<List<DanmakuComment>>(emptyList()) }
+    var showDanmakuSearchDialog by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
@@ -255,6 +303,32 @@ fun BuiltInVideoPlayerOverlay(
 
     LaunchedEffect(isFullscreen, isFullscreenLandscape) {
         applyFullscreenSystemUi(isFullscreen, isFullscreenLandscape)
+    }
+
+    LaunchedEffect(videoUrl, pageTitle) {
+        val (cleanTitle, epHint, epNum) = extractBrowserTitleAndEp(pageTitle)
+        if (cleanTitle.isNotBlank()) {
+            val res = runCatching {
+                danmakuMgr.autoFetchDanmaku(cleanTitle, epHint, (epNum - 1).coerceAtLeast(0))
+            }.getOrNull()
+            if (res != null) {
+                danmakuComments = res.second
+            }
+        }
+    }
+
+    LaunchedEffect(longPressSeekMode) {
+        if (longPressSeekMode == -1) {
+            while (longPressSeekMode == -1) {
+                val c = mediaController
+                if (c != null) {
+                    val target = (c.currentPosition - 300L).coerceAtLeast(0L)
+                    c.seekTo(target)
+                    currentPositionMs = target
+                }
+                kotlinx.coroutines.delay(100L)
+            }
+        }
     }
 
     DisposableEffect(videoUrl) {
@@ -436,26 +510,73 @@ fun BuiltInVideoPlayerOverlay(
                     .fillMaxSize()
                     .background(Color.Black)
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = mediaController
-                            useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            playerViewRef = this
-                        }
-                    },
-                    update = { view ->
-                        if (view.player !== mediaController) {
-                            view.player = mediaController
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val videoRatioModifier = when (aspectMode) {
+                        BrowserVideoAspectMode.RATIO_16_9 -> Modifier.aspectRatio(16f / 9f)
+                        BrowserVideoAspectMode.RATIO_4_3 -> Modifier.aspectRatio(4f / 3f)
+                        else -> Modifier.fillMaxSize()
+                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = mediaController
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                playerViewRef = this
+                            }
+                        },
+                        update = { view ->
+                            if (view.player !== mediaController) {
+                                view.player = mediaController
+                            }
+                            val targetResize = when (aspectMode) {
+                                BrowserVideoAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                BrowserVideoAspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                BrowserVideoAspectMode.STRETCH,
+                                BrowserVideoAspectMode.RATIO_16_9,
+                                BrowserVideoAspectMode.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                            }
+                            if (view.resizeMode != targetResize) {
+                                view.resizeMode = targetResize
+                            }
+                        },
+                        modifier = videoRatioModifier
+                    )
+                }
+
+                if (danmakuEnabled && danmakuComments.isNotEmpty()) {
+                    TvBoxDanmakuOverlay(
+                        comments = danmakuComments,
+                        currentPositionMs = currentPositionMs,
+                        settings = danmakuMgr.getSettings(),
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                if (longPressSeekMode != 0) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = if (isFullscreen) 48.dp else 16.dp)
+                    ) {
+                        Text(
+                            text = if (longPressSeekMode < 0) "◀◀ 3x 快退中" else "▶▶ 3x 快进中",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
             }
         } else if (isMinimized && !isFullscreen) {
             val snapX = if (minimizedOnLeft) 0 else (screenWidthPx - minimizedWidthPx).roundToInt()
@@ -529,8 +650,38 @@ fun BuiltInVideoPlayerOverlay(
                     .fillMaxSize()
                     .background(Color.Black)
                     .pointerInput(screenWidthPx) {
-                        detectTapGestures { offset ->
-                            handleVideoTap(offset.x, size.width.toFloat().coerceAtLeast(1f))
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val boxW = size.width.toFloat().coerceAtLeast(1f)
+                            val side = if (down.position.x < boxW / 2f) -1 else 1
+                            var longPressed = false
+                            val lpJob = scope.launch {
+                                delay(350L)
+                                longPressed = true
+                                val c = mediaController
+                                wasPlayingBeforeLongPress = c?.isPlaying == true
+                                longPressSeekMode = side
+                                if (side > 0 && c != null) {
+                                    c.play()
+                                    c.setPlaybackSpeed(3.0f)
+                                } else if (side < 0) {
+                                    c?.pause()
+                                }
+                            }
+                            do {
+                                val event = awaitPointerEvent()
+                            } while (event.changes.any { it.pressed })
+                            lpJob.cancel()
+                            if (longPressed) {
+                                longPressSeekMode = 0
+                                val c = mediaController
+                                if (c != null) {
+                                    c.setPlaybackSpeed(playbackSpeed)
+                                    if (wasPlayingBeforeLongPress) c.play() else c.pause()
+                                }
+                            } else {
+                                handleVideoTap(down.position.x, boxW)
+                            }
                         }
                     }
             } else {
@@ -803,6 +954,26 @@ fun BuiltInVideoPlayerOverlay(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
+                                        val entries = BrowserVideoAspectMode.entries
+                                        aspectMode = entries[(entries.indexOf(aspectMode) + 1) % entries.size]
+                                    }
+                            ) {
+                                Text(
+                                    text = aspectMode.label,
+                                    color = if (aspectMode == BrowserVideoAspectMode.FIT) Color.White else Color.Cyan,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White.copy(alpha = 0.2f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
                                         val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
                                         val nextSpeed = speeds[nextIdx]
                                         playbackSpeed = nextSpeed
@@ -842,24 +1013,53 @@ fun BuiltInVideoPlayerOverlay(
                             }
                         }
 
-                        // Middle-Right: Download current video (Icon only)
+                        // Middle-Right: Download + Danmaku ("弹") buttons
                         if (errorMessage == null) {
-                            Box(
-                                contentAlignment = Alignment.Center,
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(if (isFullscreen) 12.dp else 6.dp),
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
                                     .padding(end = if (isFullscreen) 28.dp else 6.dp)
-                                    .size(if (isFullscreen) 40.dp else 24.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.45f))
-                                    .clickable { onDownloadVideo(videoUrl) }
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = "下载视频",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(if (isFullscreen) 20.dp else 13.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(if (isFullscreen) 40.dp else 24.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.45f))
+                                        .clickable { onDownloadVideo(videoUrl) }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = "下载视频",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(if (isFullscreen) 20.dp else 13.dp)
+                                    )
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(if (isFullscreen) 40.dp else 24.dp)
+                                        .clip(CircleShape)
+                                        .background(if (danmakuEnabled) Color(0xFF00BCD4) else Color.Black.copy(alpha = 0.45f))
+                                        .then(
+                                            if (danmakuEnabled) Modifier.border(1.2.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                                            else Modifier
+                                        )
+                                        .combinedClickable(
+                                            onClick = { danmakuEnabled = !danmakuEnabled },
+                                            onLongClick = { showDanmakuSearchDialog = true }
+                                        )
+                                ) {
+                                    Text(
+                                        text = "弹",
+                                        color = Color.White,
+                                        fontSize = if (isFullscreen) 14.sp else 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
 
@@ -939,6 +1139,20 @@ fun BuiltInVideoPlayerOverlay(
                     }
                 }
             }
+        }
+
+        if (showDanmakuSearchDialog) {
+            val (cleanTitle, _, _) = extractBrowserTitleAndEp(pageTitle)
+            TvBoxDanmakuSearchDialog(
+                initialKeyword = cleanTitle,
+                danmakuMgr = danmakuMgr,
+                onDismiss = { showDanmakuSearchDialog = false },
+                onPicked = { _, comments ->
+                    danmakuComments = comments
+                    danmakuEnabled = true
+                    showDanmakuSearchDialog = false
+                }
+            )
         }
     }
 }

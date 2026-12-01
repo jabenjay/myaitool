@@ -492,7 +492,9 @@ fun TvBoxScreen(
                     Toast.makeText(context, detailRes.exceptionOrNull()?.message ?: "获取详情失败", Toast.LENGTH_SHORT).show()
                 }
             } else {
-                val site = parsedConfig?.sites?.firstOrNull { it.key == item.siteKey } ?: activeSite
+                val site = parsedConfig?.sites?.firstOrNull { it.key == item.siteKey }
+                    ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == item.siteKey }
+                    ?: activeSite
                 if (site == null) {
                     isLoadingDetail = false
                     return@launch
@@ -1707,7 +1709,7 @@ private fun TvBoxPlayerSection(
 }
 
 @Composable
-private fun TvBoxDanmakuOverlay(
+fun TvBoxDanmakuOverlay(
     comments: List<DanmakuComment>,
     currentPositionMs: Long,
     settings: DanmakuSettings,
@@ -2151,7 +2153,7 @@ private fun TvBoxSettingsDialog(
 }
 
 @Composable
-private fun TvBoxDanmakuSearchDialog(
+fun TvBoxDanmakuSearchDialog(
     initialKeyword: String,
     danmakuMgr: TvBoxDanmakuManager,
     onDismiss: () -> Unit,

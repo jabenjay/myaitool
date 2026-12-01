@@ -3,8 +3,33 @@ import AVFoundation
 import AVKit
 import MediaPlayer
 
+enum VideoAspectMode: String, CaseIterable {
+    case fit = "默认"
+    case fill = "填充"
+    case stretch = "拉伸"
+    case ratio16_9 = "16:9"
+    case ratio4_3 = "4:3"
+
+    var gravity: AVLayerVideoGravity {
+        switch self {
+        case .fit: return .resizeAspect
+        case .fill: return .resizeAspectFill
+        case .stretch, .ratio16_9, .ratio4_3: return .resize
+        }
+    }
+
+    var fixedAspect: CGFloat? {
+        switch self {
+        case .ratio16_9: return 16.0 / 9.0
+        case .ratio4_3: return 4.0 / 3.0
+        default: return nil
+        }
+    }
+}
+
 struct AVPlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
+    var videoGravity: AVLayerVideoGravity = .resizeAspect
 
     final class PlayerUIView: UIView {
         override static var layerClass: AnyClass { AVPlayerLayer.self }
@@ -15,12 +40,61 @@ struct AVPlayerLayerView: UIViewRepresentable {
         let v = PlayerUIView()
         v.backgroundColor = .black
         v.playerLayer.player = player
-        v.playerLayer.videoGravity = .resizeAspect
+        v.playerLayer.videoGravity = videoGravity
         return v
     }
 
     func updateUIView(_ uiView: PlayerUIView, context: Context) {
         uiView.playerLayer.player = player
+        if uiView.playerLayer.videoGravity != videoGravity {
+            uiView.playerLayer.videoGravity = videoGravity
+        }
+    }
+}
+
+private struct FullscreenLongPressOverlay: UIViewRepresentable {
+    let onLongPressBegin: (CGFloat, CGFloat) -> Void
+    let onLongPressEnd: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onBegin: onLongPressBegin, onEnd: onLongPressEnd)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.backgroundColor = .clear
+        let lp = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        lp.minimumPressDuration = 0.35
+        lp.cancelsTouchesInView = false
+        v.addGestureRecognizer(lp)
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onBegin = onLongPressBegin
+        context.coordinator.onEnd = onLongPressEnd
+    }
+
+    final class Coordinator: NSObject {
+        var onBegin: (CGFloat, CGFloat) -> Void
+        var onEnd: () -> Void
+        init(onBegin: @escaping (CGFloat, CGFloat) -> Void, onEnd: @escaping () -> Void) {
+            self.onBegin = onBegin
+            self.onEnd = onEnd
+        }
+
+        @objc func handleLongPress(_ gr: UILongPressGestureRecognizer) {
+            guard let view = gr.view else { return }
+            switch gr.state {
+            case .began:
+                let x = gr.location(in: view).x
+                onBegin(x, max(1, view.bounds.width))
+            case .ended, .cancelled, .failed:
+                onEnd()
+            default:
+                break
+            }
+        }
     }
 }
 
@@ -38,6 +112,8 @@ struct BuiltInVideoPlayerView: View {
     let onClose: () -> Void
     let onDownload: (String) -> Void
 
+    @StateObject private var danmakuMgr = TvBoxDanmakuManager.shared
+
     @State private var player: AVPlayer?
     @State private var isPlaying = true
     @State private var isFullscreen = false
@@ -46,6 +122,7 @@ struct BuiltInVideoPlayerView: View {
     @State private var durationSec: Double = 0
     @State private var isSeeking = false
     @State private var playbackSpeed: Float = 1.0
+    @State private var aspectMode: VideoAspectMode = .fit
 
     @State private var videoSize: CGSize = .zero
     @State private var isFullscreenLandscape = true
@@ -62,6 +139,17 @@ struct BuiltInVideoPlayerView: View {
     @State private var seekOverlayAccumSec: Int = 0
     @State private var seekOverlayDismissWork: DispatchWorkItem?
 
+    // Fullscreen long-press 3x seek
+    @State private var longPressSeekMode: Int = 0 // -1 rewind 3x, 1 forward 3x, 0 none
+    @State private var wasPlayingBeforeLongPress: Bool = true
+    @State private var rewindTimer: Timer? = nil
+
+    // Danmaku state
+    @State private var danmakuEnabled: Bool = true
+    @State private var danmakuComments: [DanmakuComment] = []
+    @State private var danmakuLabel: String = ""
+    @State private var showDanmakuSearchSheet: Bool = false
+
     private let speeds: [Float] = [1.0, 1.25, 1.5, 2.0]
 
     private var isPortraitVideo: Bool {
@@ -75,18 +163,72 @@ struct BuiltInVideoPlayerView: View {
 
             ZStack {
                 if let p = player {
-                    AVPlayerLayerView(player: p)
-                        .frame(width: w, height: h)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            SpatialTapGesture()
-                                .onEnded { value in
-                                    handleVideoTap(tapX: value.location.x, width: max(1, w))
+                    ZStack {
+                        Color.black
+                        if let fixed = aspectMode.fixedAspect {
+                            AVPlayerLayerView(player: p, videoGravity: aspectMode.gravity)
+                                .aspectRatio(fixed, contentMode: .fit)
+                                .frame(maxWidth: w, maxHeight: h)
+                                .clipped()
+                        } else {
+                            AVPlayerLayerView(player: p, videoGravity: aspectMode.gravity)
+                                .frame(width: w, height: h)
+                                .clipped()
+                        }
+                    }
+                    .frame(width: w, height: h)
+                    .contentShape(Rectangle())
+                    .overlay {
+                        if isFullscreen {
+                            FullscreenLongPressOverlay(
+                                onLongPressBegin: { x, width in
+                                    startLongPressSeek(side: x < width / 2.0 ? -1 : 1)
+                                },
+                                onLongPressEnd: {
+                                    stopLongPressSeek()
                                 }
-                        )
+                            )
+                        }
+                    }
+                    .gesture(
+                        SpatialTapGesture()
+                            .onEnded { value in
+                                handleVideoTap(tapX: value.location.x, width: max(1, w))
+                            }
+                    )
                 } else {
                     Color.black.frame(width: w, height: h)
                     ProgressView().tint(.white)
+                }
+
+                if danmakuEnabled && !danmakuComments.isEmpty {
+                    TvBoxDanmakuCanvasView(
+                        comments: danmakuComments,
+                        currentTimeSec: currentSec,
+                        settings: danmakuMgr.settings
+                    )
+                    .frame(width: w, height: h)
+                    .allowsHitTesting(false)
+                }
+
+                if longPressSeekMode != 0 {
+                    VStack {
+                        HStack(spacing: 6) {
+                            Image(systemName: longPressSeekMode < 0 ? "backward.fill" : "forward.fill")
+                                .font(.system(size: 13, weight: .bold))
+                            Text(longPressSeekMode < 0 ? "3x 快退中" : "3x 快进中")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Color.black.opacity(0.72))
+                        .clipShape(Capsule())
+                        .padding(.top, isFullscreen ? 54 : 16)
+                        Spacer()
+                    }
+                    .frame(width: w, height: h)
+                    .allowsHitTesting(false)
                 }
 
                 if seekOverlaySide != 0 {
@@ -110,7 +252,7 @@ struct BuiltInVideoPlayerView: View {
                     ZStack {
                         // Top bar
                         VStack {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 Button {
                                     if isFullscreen {
                                         applyFullscreenOrientation(fullscreen: false, landscape: false)
@@ -141,6 +283,21 @@ struct BuiltInVideoPlayerView: View {
                                             .clipShape(Circle())
                                     }
                                 }
+                                // 画幅 (Aspect Ratio) button to the left of speed
+                                Button {
+                                    let all = VideoAspectMode.allCases
+                                    let idx = ((all.firstIndex(of: aspectMode) ?? 0) + 1) % all.count
+                                    aspectMode = all[idx]
+                                } label: {
+                                    Text(aspectMode.rawValue)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .lineLimit(1)
+                                        .foregroundColor(aspectMode == .fit ? .white : .cyan)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.white.opacity(0.2))
+                                        .clipShape(Capsule())
+                                }
                                 Button {
                                     let idx = ((speeds.firstIndex(of: playbackSpeed) ?? 0) + 1) % speeds.count
                                     playbackSpeed = speeds[idx]
@@ -148,6 +305,7 @@ struct BuiltInVideoPlayerView: View {
                                 } label: {
                                     Text(playbackSpeed == 1.0 ? "1x" : "\(playbackSpeed)x")
                                         .font(.system(size: 11, weight: .semibold))
+                                        .lineLimit(1)
                                         .foregroundColor(.white)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
@@ -182,18 +340,37 @@ struct BuiltInVideoPlayerView: View {
                                 .clipShape(Circle())
                         }
 
-                        // Middle-Right Download icon (compact 24pt in floating mode)
+                        // Middle-Right Download + Danmaku ("弹") icons
                         HStack {
                             Spacer()
-                            Button {
-                                onDownload(videoUrl)
-                            } label: {
-                                Image(systemName: "arrow.down.to.line")
-                                    .font(.system(size: isFullscreen ? 16 : 11, weight: .semibold))
+                            VStack(spacing: isFullscreen ? 12 : 6) {
+                                Button {
+                                    onDownload(videoUrl)
+                                } label: {
+                                    Image(systemName: "arrow.down.to.line")
+                                        .font(.system(size: isFullscreen ? 16 : 11, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .frame(width: isFullscreen ? 40 : 24, height: isFullscreen ? 40 : 24)
+                                        .background(Color.black.opacity(0.45))
+                                        .clipShape(Circle())
+                                }
+
+                                Text("弹")
+                                    .font(.system(size: isFullscreen ? 14 : 10, weight: .bold))
                                     .foregroundColor(.white)
                                     .frame(width: isFullscreen ? 40 : 24, height: isFullscreen ? 40 : 24)
-                                    .background(Color.black.opacity(0.45))
+                                    .background(danmakuEnabled ? Color.cyan : Color.black.opacity(0.45))
+                                    .overlay(
+                                        Circle().stroke(danmakuEnabled ? Color.white.opacity(0.85) : Color.clear, lineWidth: 1.2)
+                                    )
                                     .clipShape(Circle())
+                                    .contentShape(Circle())
+                                    .onTapGesture {
+                                        danmakuEnabled.toggle()
+                                    }
+                                    .onLongPressGesture(minimumDuration: 0.4) {
+                                        showDanmakuSearchSheet = true
+                                    }
                             }
                             .padding(.trailing, isFullscreen ? 28 : 6)
                         }
@@ -231,6 +408,7 @@ struct BuiltInVideoPlayerView: View {
                                         withAnimation(.spring()) { isFullscreen = true }
                                         applyFullscreenOrientation(fullscreen: true, landscape: shouldLandscape)
                                     } else {
+                                        stopLongPressSeek()
                                         withAnimation(.spring()) { isFullscreen = false }
                                         applyFullscreenOrientation(fullscreen: false, landscape: false)
                                     }
@@ -297,12 +475,103 @@ struct BuiltInVideoPlayerView: View {
         }
         .background((isFullscreen ? Color.black : Color.clear).ignoresSafeArea())
         .statusBarHidden(isFullscreen)
-        .onAppear { startPlayer() }
+        .sheet(isPresented: $showDanmakuSearchSheet) {
+            TvBoxDanmakuSearchSheet(
+                initialKeyword: Self.extractCleanTitleAndEp(pageTitle).title,
+                danmakuMgr: danmakuMgr
+            ) { label, comments in
+                danmakuLabel = label
+                danmakuComments = comments
+                danmakuEnabled = true
+                showDanmakuSearchSheet = false
+            }
+        }
+        .onAppear {
+            startPlayer()
+            autoLoadDanmaku()
+        }
         .onDisappear {
+            stopLongPressSeek()
             player?.pause()
             player = nil
             applyFullscreenOrientation(fullscreen: false, landscape: false)
         }
+    }
+
+    private func startLongPressSeek(side: Int) {
+        guard isFullscreen, longPressSeekMode == 0, let p = player else { return }
+        wasPlayingBeforeLongPress = isPlaying
+        longPressSeekMode = side
+        if side > 0 {
+            p.play()
+            p.rate = 3.0
+            isPlaying = true
+        } else {
+            p.pause()
+            rewindTimer?.invalidate()
+            rewindTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+                Task { @MainActor in
+                    guard let p = self.player else { return }
+                    let cur = p.currentTime().seconds.isFinite ? p.currentTime().seconds : self.currentSec
+                    let target = max(0.0, cur - 0.3)
+                    p.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                    self.currentSec = target
+                }
+            }
+        }
+    }
+
+    private func stopLongPressSeek() {
+        guard longPressSeekMode != 0 else { return }
+        rewindTimer?.invalidate()
+        rewindTimer = nil
+        longPressSeekMode = 0
+        guard let p = player else { return }
+        if wasPlayingBeforeLongPress {
+            p.play()
+            p.rate = playbackSpeed
+            isPlaying = true
+        } else {
+            p.pause()
+            isPlaying = false
+        }
+    }
+
+    private func autoLoadDanmaku() {
+        let parsed = Self.extractCleanTitleAndEp(pageTitle)
+        guard !parsed.title.isEmpty else { return }
+        Task {
+            let (lbl, comments) = await danmakuMgr.autoFetchDanmaku(
+                vodTitle: parsed.title,
+                episodeName: parsed.epHint,
+                episodeIndex: max(0, parsed.epNum - 1)
+            )
+            danmakuLabel = lbl
+            danmakuComments = comments
+        }
+    }
+
+    static func extractCleanTitleAndEp(_ raw: String) -> (title: String, epHint: String, epNum: Int) {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for sep in [" - ", "_", "|", "｜", "—"] {
+            if let r = s.range(of: sep) {
+                let left = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if left.count >= 2 { s = left; break }
+            }
+        }
+        var epNum = 1
+        var epHint = ""
+        if let m = s.range(of: "(?:第\s*(\d+)\s*[集话]|EP\s*(\d+)|E(\d+))", options: [.regularExpression, .caseInsensitive]) {
+            epHint = String(s[m])
+            if let numRange = epHint.range(of: "\d+", options: .regularExpression), let n = Int(epHint[numRange]) {
+                epNum = n
+            }
+            s.removeSubrange(m)
+        }
+        let cleaned = s
+            .replacingOccurrences(of: "在线观看|高清完整版|免费观看|全集|BD|HD|1080P|720P", with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (cleaned, epHint, epNum)
     }
 
     private func handleVideoTap(tapX: CGFloat, width: CGFloat) {

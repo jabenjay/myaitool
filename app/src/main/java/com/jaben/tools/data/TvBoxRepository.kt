@@ -36,14 +36,30 @@ class TvBoxRepository(context: Context) {
         )
 
         private const val KEY_SUBSCRIPTIONS = "tvbox_subscriptions"
-        private const val KEY_SEEDED_V2 = "tvbox_seeded_v2"
+        private const val KEY_SEEDED_V2 = "tvbox_seeded_v3"
         private const val KEY_ACTIVE_SUB_ID = "tvbox_active_sub_id"
         private const val KEY_CACHED_CONFIG_PREFIX = "tvbox_cached_cfg_"
         private const val KEY_HISTORY = "tvbox_watch_history"
         private const val KEY_ACTIVE_SITE_KEY = "tvbox_active_site_key"
+        const val BUILTIN_CMS_DIRECT_ID = "builtin_cms_direct"
+
+        val BUILTIN_DIRECT_CMS_SITES = listOf(
+            TvBoxSite(key = "builtin_dytt", name = "电影天堂资源", type = 1, api = "http://caiji.dyttzyapi.com/api.php/provide/vod/"),
+            TvBoxSite(key = "builtin_lz", name = "量子资源", type = 1, api = "https://cj.lziapi.com/api.php/provide/vod/"),
+            TvBoxSite(key = "builtin_ff", name = "非凡资源", type = 1, api = "https://cj.ffzyapi.com/api.php/provide/vod/"),
+            TvBoxSite(key = "builtin_sn", name = "索尼资源", type = 1, api = "https://suoniapi.com/api.php/provide/vod/"),
+            TvBoxSite(key = "builtin_bf", name = "暴风资源", type = 1, api = "https://bfzyapi.com/api.php/provide/vod/"),
+            TvBoxSite(key = "builtin_wl", name = "卧龙资源", type = 1, api = "https://collect.wolongzy.cc/api.php/provide/vod/"),
+            TvBoxSite(key = "builtin_js", name = "极速资源", type = 1, api = "https://jszyapi.com/api.php/provide/vod/"),
+            TvBoxSite(key = "builtin_hn", name = "红牛资源", type = 1, api = "https://www.hongniuzy2.com/api.php/provide/vod/"),
+            TvBoxSite(key = "builtin_gs", name = "光速资源", type = 1, api = "https://api.guangsuapi.com/api.php/provide/vod/"),
+            TvBoxSite(key = "builtin_mt", name = "茅台资源", type = 1, api = "https://mtzy.me/api.php/provide/vod/")
+        )
 
         private val DEFAULT_BUILTIN_SOURCES = listOf(
+            TvBoxSubscription(BUILTIN_CMS_DIRECT_ID, "精选直连片源", "builtin://cms_direct", isPreset = false),
             TvBoxSubscription(PRESET_FANTAIYING_ID, "饭太硬", PRESET_FANTAIYING_URL, isPreset = false),
+            TvBoxSubscription("builtin_feimao", "肥猫多仓", "http://肥猫.com", isPreset = false),
             TvBoxSubscription("builtin_xc", "采集直连源 (XC)", "https://raw.githubusercontent.com/hy5528/tvbox/main/XC.json", isPreset = false),
             TvBoxSubscription("builtin_dianshi", "Qist 电视直连源", "https://raw.githubusercontent.com/qist/tvbox/master/dianshi.json", isPreset = false),
             TvBoxSubscription("builtin_zy", "采集接口大全 (zy)", "https://raw.githubusercontent.com/hd9211/Tvbox1/main/zy.json", isPreset = false),
@@ -144,7 +160,9 @@ class TvBoxRepository(context: Context) {
         val seenKeys = result.map { it.effectiveApi }.toMutableSet()
         for (sub in getSubscriptions()) {
             val cached = getCachedConfig(sub.id)
-            val cfg = cached ?: if (sub.id.startsWith("builtin_")) {
+            val cfg = cached ?: if (sub.id == BUILTIN_CMS_DIRECT_ID || sub.url == "builtin://cms_direct") {
+                TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
+            } else if (sub.id.startsWith("builtin_") && result.size < 10) {
                 runCatching { loadConfig(sub) }.getOrNull()
             } else null
             cfg?.sites?.filter { it.isHttpDirectSupported }?.forEach { s ->
@@ -152,7 +170,10 @@ class TvBoxRepository(context: Context) {
                     result.add(s)
                 }
             }
-            if (result.size >= 20) break
+            if (result.size >= 24) break
+        }
+        BUILTIN_DIRECT_CMS_SITES.forEach { s ->
+            if (seenKeys.add(s.effectiveApi)) result.add(s)
         }
         return result
     }
@@ -164,6 +185,9 @@ class TvBoxRepository(context: Context) {
 
     suspend fun loadConfig(sub: TvBoxSubscription, overrideUrl: String? = null): TvBoxParsedConfig {
         val targetUrl = overrideUrl?.trim()?.takeIf { it.isNotBlank() } ?: sub.url
+        if (targetUrl == "builtin://cms_direct" || (overrideUrl == null && sub.id == BUILTIN_CMS_DIRECT_ID && sub.url == "builtin://cms_direct")) {
+            return TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
+        }
         val candidates = if (overrideUrl == null && sub.id == PRESET_FANTAIYING_ID && sub.url == PRESET_FANTAIYING_URL) {
             FANTAIYING_FALLBACK_URLS
         } else {
@@ -212,8 +236,8 @@ class TvBoxRepository(context: Context) {
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 25_000
+                connectTimeout = 8_000
+                readTimeout = 12_000
                 setRequestProperty("User-Agent", "okhttp/3.12.11")
                 setRequestProperty("Accept", "*/*")
             }
@@ -480,9 +504,17 @@ class TvBoxRepository(context: Context) {
     suspend fun searchSite(site: TvBoxSite, keyword: String, page: Int = 1): List<VodItem> {
         if (!site.isHttpDirectSupported) return emptyList()
         val wd = URLEncoder.encode(keyword.trim(), "UTF-8")
+        if (site.isAppYsV2) {
+            val base = if (site.effectiveApi.endsWith("/")) site.effectiveApi else "${site.effectiveApi}/"
+            val raw = runCatching { httpGetText("${base}search?text=$wd&pg=$page") }.getOrNull().orEmpty()
+            return parseVodList(raw, site)
+        }
         val raw = runCatching { httpGetText(appendQuery(site.effectiveApi, "ac=detail&wd=$wd&pg=$page")) }.getOrNull().orEmpty()
         val items = parseVodList(raw, site)
         if (items.isNotEmpty()) return items
+        val vlRaw = runCatching { httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page")) }.getOrNull().orEmpty()
+        val vlItems = parseVodList(vlRaw, site)
+        if (vlItems.isNotEmpty()) return vlItems
         val fallbackRaw = runCatching { httpGetText(appendQuery(site.effectiveApi, "ac=list&wd=$wd&pg=$page")) }.getOrNull().orEmpty()
         return parseVodList(fallbackRaw, site)
     }
@@ -490,6 +522,28 @@ class TvBoxRepository(context: Context) {
     suspend fun fetchVodDetail(site: TvBoxSite, vodId: String): VodDetail {
         if (!site.isHttpDirectSupported) {
             throw IllegalStateException("该站点不支持 HTTP 直连详情")
+        }
+        if (site.isAppYsV2) {
+            val base = if (site.effectiveApi.endsWith("/")) site.effectiveApi else "${site.effectiveApi}/"
+            val raw = httpGetText("${base}video_detail?id=${URLEncoder.encode(vodId, "UTF-8")}")
+            val dataObj = JSONObject(raw).optJSONObject("data")
+            if (dataObj != null) {
+                val item = jsonToVodItem(dataObj, site)
+                val lines = mutableListOf<VodPlayLine>()
+                val urlArr = dataObj.optJSONArray("vod_url_with_player")
+                if (urlArr != null) {
+                    for (i in 0 until urlArr.length()) {
+                        val uo = urlArr.optJSONObject(i) ?: continue
+                        val flag = uo.optString("name").ifBlank { uo.optString("code") }.ifBlank { "线路 ${i + 1}" }
+                        val eps = parseEpisodeList(uo.optString("url"))
+                        if (eps.isNotEmpty()) lines.add(VodPlayLine(flag, eps))
+                    }
+                }
+                if (lines.isEmpty()) {
+                    lines.addAll(parsePlayLines(dataObj.optString("vod_play_from"), dataObj.optString("vod_play_url")))
+                }
+                return VodDetail(item = item, playLines = lines)
+            }
         }
         val raw = httpGetText(appendQuery(site.effectiveApi, "ac=detail&ids=${URLEncoder.encode(vodId, "UTF-8")}"))
         val trimmed = raw.trim()

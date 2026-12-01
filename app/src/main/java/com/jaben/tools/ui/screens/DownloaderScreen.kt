@@ -48,6 +48,8 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -153,6 +155,11 @@ fun DownloaderScreen(
     var isParsing by remember { mutableStateOf(false) }
     var parseError by remember { mutableStateOf<String?>(null) }
     var parsedMedia by remember { mutableStateOf<List<ParsedMediaCandidate>>(emptyList()) }
+
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedTaskIds by remember { mutableStateOf(setOf<String>()) }
+    var pendingDeleteIds by remember { mutableStateOf(setOf<String>()) }
+    var deleteLocalFile by remember { mutableStateOf(false) }
 
     var showAria2Dialog by remember { mutableStateOf(false) }
     val initialAria2 = remember { engine.loadAria2Config() }
@@ -561,25 +568,85 @@ fun DownloaderScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // 1DM-style Status Tabs
+            // 1DM-style Status Tabs + 勾选管理按钮
             val activeCount = tasks.count { it.status == MultiDownloadStatus.DOWNLOADING || it.status == MultiDownloadStatus.PAUSED }
             val doneCount = tasks.count { it.status == MultiDownloadStatus.COMPLETED }
-            TabRow(selectedTabIndex = filterTab) {
-                Tab(
-                    selected = filterTab == 0,
-                    onClick = { filterTab = 0 },
-                    text = { Text("全部 (${tasks.size})", fontSize = 12.5.sp, maxLines = 1) }
-                )
-                Tab(
-                    selected = filterTab == 1,
-                    onClick = { filterTab = 1 },
-                    text = { Text("进行中 ($activeCount)", fontSize = 12.5.sp, maxLines = 1) }
-                )
-                Tab(
-                    selected = filterTab == 2,
-                    onClick = { filterTab = 2 },
-                    text = { Text("已完成 ($doneCount)", fontSize = 12.5.sp, maxLines = 1) }
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TabRow(
+                    selectedTabIndex = filterTab,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Tab(
+                        selected = filterTab == 0,
+                        onClick = { filterTab = 0 },
+                        text = { Text("全部 (${tasks.size})", fontSize = 12.sp, maxLines = 1) }
+                    )
+                    Tab(
+                        selected = filterTab == 1,
+                        onClick = { filterTab = 1 },
+                        text = { Text("进行中 ($activeCount)", fontSize = 12.sp, maxLines = 1) }
+                    )
+                    Tab(
+                        selected = filterTab == 2,
+                        onClick = { filterTab = 2 },
+                        text = { Text("已完成 ($doneCount)", fontSize = 12.sp, maxLines = 1) }
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        isSelectionMode = !isSelectionMode
+                        if (!isSelectionMode) selectedTaskIds = emptySet()
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (isSelectionMode) "完成" else "勾选",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (isSelectionMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { selectedTaskIds = filteredTasks.map { it.id }.toSet() },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("全选", fontSize = 12.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val visibleIds = filteredTasks.map { it.id }.toSet()
+                            selectedTaskIds = visibleIds - selectedTaskIds
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("反选", fontSize = 12.sp, maxLines = 1)
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            pendingDeleteIds = selectedTaskIds
+                            deleteLocalFile = false
+                        },
+                        enabled = selectedTaskIds.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text("删除(${selectedTaskIds.count()})", fontSize = 12.sp, maxLines = 1)
+                    }
+                }
             }
 
             if (filteredTasks.isEmpty()) {
@@ -606,9 +673,21 @@ fun DownloaderScreen(
                     items(filteredTasks, key = { it.id }) { task ->
                         DownloaderTaskCard(
                             task = task,
+                            isSelectionMode = isSelectionMode,
+                            isSelected = task.id in selectedTaskIds,
+                            onToggleSelect = {
+                                selectedTaskIds = if (task.id in selectedTaskIds) {
+                                    selectedTaskIds - task.id
+                                } else {
+                                    selectedTaskIds + task.id
+                                }
+                            },
                             onPause = { engine.pauseTask(task.id) },
                             onResume = { ensureNotifPermission(); engine.resumeTask(task.id) },
-                            onDelete = { engine.removeTask(task.id) },
+                            onDelete = {
+                                pendingDeleteIds = setOf(task.id)
+                                deleteLocalFile = false
+                            },
                             onCopy = {
                                 clipboard.setText(AnnotatedString(task.url))
                                 Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
@@ -645,6 +724,50 @@ fun DownloaderScreen(
                 }
             }
         }
+    }
+
+    if (pendingDeleteIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteIds = emptySet() },
+            title = { Text("确认删除", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (pendingDeleteIds.size > 1) "确定要删除选中的 ${pendingDeleteIds.size} 条下载记录吗？" else "确定要删除这条下载记录吗？",
+                        fontSize = 14.sp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { deleteLocalFile = !deleteLocalFile }
+                    ) {
+                        Checkbox(
+                            checked = deleteLocalFile,
+                            onCheckedChange = { deleteLocalFile = it }
+                        )
+                        Text("同时删除本地文件", fontSize = 13.5.sp, maxLines = 1)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        engine.removeTasks(pendingDeleteIds, deleteLocalFile)
+                        selectedTaskIds = selectedTaskIds - pendingDeleteIds
+                        pendingDeleteIds = emptySet()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("删除", maxLines = 1)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteIds = emptySet() }) {
+                    Text("取消", maxLines = 1)
+                }
+            }
+        )
     }
 
     if (showAria2Dialog) {
@@ -698,6 +821,9 @@ fun DownloaderScreen(
 @Composable
 private fun DownloaderTaskCard(
     task: MultiDownloadTask,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
@@ -737,7 +863,11 @@ private fun DownloaderTaskCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .liquidGlassSurface(14.dp)
-            .then(if (canOpenFile) Modifier.clickable { onOpenFile() } else Modifier)
+            .then(
+                if (isSelectionMode) Modifier.clickable { onToggleSelect() }
+                else if (canOpenFile) Modifier.clickable { onOpenFile() }
+                else Modifier
+            )
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -747,6 +877,12 @@ private fun DownloaderTaskCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (isSelectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect() }
+                    )
+                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = when (task.status) {

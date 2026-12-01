@@ -240,12 +240,31 @@ final class UniversalDownloaderEngine: ObservableObject {
         launchHttpTask(t, customDirURL: nil)
     }
 
-    func removeTask(id: String) {
+    func removeTask(id: String, deleteLocalFile: Bool = false) {
+        if deleteLocalFile, let target = tasks.first(where: { $0.id == id }),
+           let path = target.savedPath, !path.isEmpty {
+            try? fm.removeItem(atPath: path)
+        }
         activeTasks[id]?.cancel()
         activeTasks.removeValue(forKey: id)
         let partDir = fm.temporaryDirectory.appendingPathComponent("udl_\(id)", isDirectory: true)
         try? fm.removeItem(at: partDir)
         tasks.removeAll { $0.id == id }
+        saveTasks()
+    }
+
+    func removeTasks(ids: Set<String>, deleteLocalFile: Bool = false) {
+        for id in ids {
+            if deleteLocalFile, let target = tasks.first(where: { $0.id == id }),
+               let path = target.savedPath, !path.isEmpty {
+                try? fm.removeItem(atPath: path)
+            }
+            activeTasks[id]?.cancel()
+            activeTasks.removeValue(forKey: id)
+            let partDir = fm.temporaryDirectory.appendingPathComponent("udl_\(id)", isDirectory: true)
+            try? fm.removeItem(at: partDir)
+        }
+        tasks.removeAll { ids.contains($0.id) }
         saveTasks()
     }
 

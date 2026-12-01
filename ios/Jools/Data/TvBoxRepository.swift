@@ -21,8 +21,14 @@ struct TvBoxSite: Identifiable, Equatable {
     let type: Int
     let api: String
     let searchable: Bool
-    let ext: String = ""
+    var ext: String = ""
     let playUrl: String
+
+    var isAppYsV2: Bool {
+        let a = api.lowercased()
+        let e = ext.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return a.contains("appysv2") && (e.hasPrefix("http://") || e.hasPrefix("https://"))
+    }
 
     var effectiveApi: String {
         let a = api.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -33,6 +39,7 @@ struct TvBoxSite: Identifiable, Equatable {
     }
 
     var isHttpDirectSupported: Bool {
+        if isAppYsV2 { return true }
         let eff = effectiveApi.lowercased()
         guard eff.hasPrefix("http://") || eff.hasPrefix("https://") else { return false }
         return type == 0 || type == 1 || type == 4 ||
@@ -127,14 +134,31 @@ final class TvBoxRepository: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private let subKey = "jools_tvbox_subscriptions"
-    private let seededV2Key = "jools_tvbox_seeded_v2"
+    private let seededV2Key = "jools_tvbox_seeded_v3"
     private let activeSubKey = "jools_tvbox_active_sub"
     private let historyKey = "jools_tvbox_history"
     private let cachePrefix = "jools_tvbox_cfg_"
     private let activeSiteKey = "jools_tvbox_active_site"
 
+    static let builtinCmsDirectId = "builtin_cms_direct"
+
+    static let builtinDirectCmsSites: [TvBoxSite] = [
+        TvBoxSite(key: "builtin_dytt", name: "电影天堂资源", type: 1, api: "http://caiji.dyttzyapi.com/api.php/provide/vod/", searchable: true, ext: "", playUrl: ""),
+        TvBoxSite(key: "builtin_lz", name: "量子资源", type: 1, api: "https://cj.lziapi.com/api.php/provide/vod/", searchable: true, ext: "", playUrl: ""),
+        TvBoxSite(key: "builtin_ff", name: "非凡资源", type: 1, api: "https://cj.ffzyapi.com/api.php/provide/vod/", searchable: true, ext: "", playUrl: ""),
+        TvBoxSite(key: "builtin_sn", name: "索尼资源", type: 1, api: "https://suoniapi.com/api.php/provide/vod/", searchable: true, ext: "", playUrl: ""),
+        TvBoxSite(key: "builtin_bf", name: "暴风资源", type: 1, api: "https://bfzyapi.com/api.php/provide/vod/", searchable: true, ext: "", playUrl: ""),
+        TvBoxSite(key: "builtin_wl", name: "卧龙资源", type: 1, api: "https://collect.wolongzy.cc/api.php/provide/vod/", searchable: true, ext: "", playUrl: ""),
+        TvBoxSite(key: "builtin_js", name: "极速资源", type: 1, api: "https://jszyapi.com/api.php/provide/vod/", searchable: true, ext: "", playUrl: ""),
+        TvBoxSite(key: "builtin_hn", name: "红牛资源", type: 1, api: "https://www.hongniuzy2.com/api.php/provide/vod/", searchable: true, ext: "", playUrl: ""),
+        TvBoxSite(key: "builtin_gs", name: "光速资源", type: 1, api: "https://api.guangsuapi.com/api.php/provide/vod/", searchable: true, ext: "", playUrl: ""),
+        TvBoxSite(key: "builtin_mt", name: "茅台资源", type: 1, api: "https://mtzy.me/api.php/provide/vod/", searchable: true, ext: "", playUrl: "")
+    ]
+
     private static let defaultBuiltinSources: [TvBoxSubscription] = [
+        TvBoxSubscription(id: builtinCmsDirectId, name: "精选直连片源", url: "builtin://cms_direct", isPreset: false),
         TvBoxSubscription(id: presetFanTaiYingId, name: "饭太硬", url: presetFanTaiYingURL, isPreset: false),
+        TvBoxSubscription(id: "builtin_feimao", name: "肥猫多仓", url: "http://肥猫.com", isPreset: false),
         TvBoxSubscription(id: "builtin_xc", name: "采集直连源 (XC)", url: "https://raw.githubusercontent.com/hy5528/tvbox/main/XC.json", isPreset: false),
         TvBoxSubscription(id: "builtin_dianshi", name: "Qist 电视直连源", url: "https://raw.githubusercontent.com/qist/tvbox/master/dianshi.json", isPreset: false),
         TvBoxSubscription(id: "builtin_zy", name: "采集接口大全 (zy)", url: "https://raw.githubusercontent.com/hd9211/Tvbox1/main/zy.json", isPreset: false),
@@ -236,7 +260,9 @@ final class TvBoxRepository: ObservableObject {
             let cfg: TvBoxParsedConfig?
             if let c = cachedConfig(for: sub.id) {
                 cfg = c
-            } else if sub.id.hasPrefix("builtin_") {
+            } else if sub.id == Self.builtinCmsDirectId || sub.url == "builtin://cms_direct" {
+                cfg = TvBoxParsedConfig(repos: [], sites: Self.builtinDirectCmsSites, parses: [])
+            } else if sub.id.hasPrefix("builtin_") && result.count < 10 {
                 cfg = try? await loadConfig(sub: sub)
             } else {
                 cfg = nil
@@ -248,9 +274,31 @@ final class TvBoxRepository: ObservableObject {
                     }
                 }
             }
-            if result.count >= 20 { break }
+            if result.count >= 24 { break }
+        }
+        for s in Self.builtinDirectCmsSites {
+            if seen.insert(s.effectiveApi).inserted {
+                result.append(s)
+            }
         }
         return result
+    }
+
+    func searchSitesConcurrently(sites: [TvBoxSite], keyword: String) async -> [VodItem] {
+        let targets = Array(sites.filter { $0.isHttpDirectSupported }.prefix(18))
+        guard !targets.isEmpty else { return [] }
+        return await withTaskGroup(of: [VodItem].self) { group in
+            for site in targets {
+                group.addTask {
+                    await self.searchSite(site: site, keyword: keyword)
+                }
+            }
+            var combined: [VodItem] = []
+            for await part in group {
+                combined.append(contentsOf: part)
+            }
+            return combined
+        }
     }
 
     func savedActiveSiteKey() -> String {
@@ -283,6 +331,9 @@ final class TvBoxRepository: ObservableObject {
 
     func loadConfig(sub: TvBoxSubscription, overrideURL: String? = nil) async throws -> TvBoxParsedConfig {
         let target = (overrideURL?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? sub.url
+        if target == "builtin://cms_direct" || (overrideURL == nil && sub.id == Self.builtinCmsDirectId && sub.url == "builtin://cms_direct") {
+            return TvBoxParsedConfig(repos: [], sites: Self.builtinDirectCmsSites, parses: [])
+        }
         let candidates: [String]
         if overrideURL == nil && sub.id == Self.presetFanTaiYingId && sub.url == Self.presetFanTaiYingURL {
             candidates = Self.fanTaiYingFallbacks
@@ -326,11 +377,11 @@ final class TvBoxRepository: ObservableObject {
         return comps?.url
     }
 
-    private func httpGetData(urlStr: String) async throws -> Data {
+    private func httpGetData(urlStr: String, timeout: TimeInterval = 12) async throws -> Data {
         guard let url = makeURL(urlStr) else {
             throw NSError(domain: "TvBox", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效接口地址"])
         }
-        var req = URLRequest(url: url, timeoutInterval: 20)
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         req.setValue("okhttp/3.12.11", forHTTPHeaderField: "User-Agent")
         req.setValue("*/*", forHTTPHeaderField: "Accept")
         let (data, resp) = try await URLSession.shared.data(for: req)
@@ -340,8 +391,8 @@ final class TvBoxRepository: ObservableObject {
         return data
     }
 
-    private func httpGetText(urlStr: String) async throws -> String {
-        let data = try await httpGetData(urlStr: urlStr)
+    private func httpGetText(urlStr: String, timeout: TimeInterval = 10) async throws -> String {
+        let data = try await httpGetData(urlStr: urlStr, timeout: timeout)
         let str = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         return str.replacingOccurrences(of: "\u{FEFF}", with: "")
     }
@@ -495,7 +546,16 @@ final class TvBoxRepository: ObservableObject {
             let name = ((so["name"] as? String) ?? key).trimmingCharacters(in: .whitespacesAndNewlines)
             let type = (so["type"] as? Int) ?? 0
             let searchable = ((so["searchable"] as? Int) ?? 1) != 0
-            let ext = ((so["ext"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let ext: String
+            if let extStr = so["ext"] as? String {
+                ext = extStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if let extObj = so["ext"], JSONSerialization.isValidJSONObject(extObj),
+                      let d = try? JSONSerialization.data(withJSONObject: extObj),
+                      let s = String(data: d, encoding: .utf8) {
+                ext = s
+            } else {
+                ext = ""
+            }
             let playUrl = ((so["playUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return TvBoxSite(
                 key: key.isEmpty ? "site_\(idx)" : key,
@@ -525,9 +585,17 @@ final class TvBoxRepository: ObservableObject {
         guard site.isHttpDirectSupported else {
             throw NSError(domain: "TvBox", code: -3, userInfo: [NSLocalizedDescriptionKey: "站点「\(site.name)」为插件扩展源"])
         }
-        let listRaw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list"))) ?? ""
+        if site.isAppYsV2 {
+            let base = site.effectiveApi.hasSuffix("/") ? site.effectiveApi : site.effectiveApi + "/"
+            let navRaw = (try? await httpGetText(urlStr: base + "nav", timeout: 8)) ?? ""
+            let cats = parseAppYsV2Categories(raw: navRaw)
+            let tid = cats.first?.typeId ?? ""
+            let vRaw = (try? await httpGetText(urlStr: base + "video?tid=\(tid)&pg=1", timeout: 8)) ?? ""
+            return (cats, parseVodList(raw: vRaw, site: site))
+        }
+        let listRaw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list"), timeout: 8)) ?? ""
         let cats = parseCategories(raw: listRaw)
-        let detailRaw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&pg=1"))) ?? ""
+        let detailRaw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&pg=1"), timeout: 8)) ?? ""
         var items = parseVodList(raw: detailRaw, site: site)
         if items.isEmpty {
             items = parseVodList(raw: listRaw, site: site)
@@ -538,27 +606,64 @@ final class TvBoxRepository: ObservableObject {
     func fetchCategoryPage(site: TvBoxSite, typeId: String, page: Int = 1) async -> [VodItem] {
         guard site.isHttpDirectSupported else { return [] }
         let enc = typeId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? typeId
+        if site.isAppYsV2 {
+            let base = site.effectiveApi.hasSuffix("/") ? site.effectiveApi : site.effectiveApi + "/"
+            let raw = (try? await httpGetText(urlStr: base + "video?tid=\(enc)&pg=\(page)", timeout: 8)) ?? ""
+            return parseVodList(raw: raw, site: site)
+        }
         let q = typeId.isEmpty ? "ac=detail&pg=\(page)" : "ac=detail&t=\(enc)&pg=\(page)"
-        let raw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, q))) ?? ""
+        let raw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, q), timeout: 8)) ?? ""
         let items = parseVodList(raw: raw, site: site)
         if !items.isEmpty { return items }
         let fbQ = typeId.isEmpty ? "ac=videolist&pg=\(page)" : "ac=videolist&t=\(enc)&pg=\(page)"
-        let fbRaw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, fbQ))) ?? ""
+        let fbRaw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, fbQ), timeout: 8)) ?? ""
         return parseVodList(raw: fbRaw, site: site)
     }
 
     func searchSite(site: TvBoxSite, keyword: String, page: Int = 1) async -> [VodItem] {
         guard site.isHttpDirectSupported else { return [] }
         let wd = keyword.trimmingCharacters(in: .whitespacesAndNewlines).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
-        let raw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&wd=\(wd)&pg=\(page)"))) ?? ""
+        if site.isAppYsV2 {
+            let base = site.effectiveApi.hasSuffix("/") ? site.effectiveApi : site.effectiveApi + "/"
+            let raw = (try? await httpGetText(urlStr: base + "search?text=\(wd)&pg=\(page)", timeout: 6)) ?? ""
+            return parseVodList(raw: raw, site: site)
+        }
+        let raw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&wd=\(wd)&pg=\(page)"), timeout: 6)) ?? ""
         let items = parseVodList(raw: raw, site: site)
         if !items.isEmpty { return items }
-        let fb = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list&wd=\(wd)&pg=\(page)"))) ?? ""
+        let vl = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=videolist&wd=\(wd)&pg=\(page)"), timeout: 6)) ?? ""
+        let vlItems = parseVodList(raw: vl, site: site)
+        if !vlItems.isEmpty { return vlItems }
+        let fb = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list&wd=\(wd)&pg=\(page)"), timeout: 6)) ?? ""
         return parseVodList(raw: fb, site: site)
     }
 
     func fetchVodDetail(site: TvBoxSite, vodId: String) async throws -> VodDetail {
         let enc = vodId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? vodId
+        if site.isAppYsV2 {
+            let base = site.effectiveApi.hasSuffix("/") ? site.effectiveApi : site.effectiveApi + "/"
+            let raw = try await httpGetText(urlStr: base + "video_detail?id=\(enc)", timeout: 10)
+            if let d = raw.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let dataObj = obj["data"] as? [String: Any] {
+                let item = dictToVodItem(dataObj, site: site)
+                var lines: [VodPlayLine] = []
+                if let urlInfo = dataObj["vod_url_with_player"] as? [[String: Any]] {
+                    for (idx, uo) in urlInfo.enumerated() {
+                        let flag = (uo["name"] as? String) ?? (uo["code"] as? String) ?? "线路 \(idx + 1)"
+                        let uStr = (uo["url"] as? String) ?? ""
+                        let eps = TvBoxXMLParser.parseEpisodeList(rawGroup: uStr)
+                        if !eps.isEmpty { lines.append(VodPlayLine(flag: flag, episodes: eps)) }
+                    }
+                }
+                if lines.isEmpty {
+                    let playFrom = (dataObj["vod_play_from"] as? String) ?? ""
+                    let playUrl = (dataObj["vod_play_url"] as? String) ?? ""
+                    lines = parsePlayLines(playFrom: playFrom, playUrl: playUrl)
+                }
+                return VodDetail(item: item, playLines: lines)
+            }
+        }
         let raw = try await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&ids=\(enc)"))
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("{"), let d = trimmed.data(using: .utf8),
@@ -638,6 +743,17 @@ final class TvBoxRepository: ObservableObject {
     private func appendQuery(_ base: String, _ q: String) -> String {
         let sep = base.contains("?") ? "&" : "?"
         return "\(base)\(sep)\(q)"
+    }
+
+    private func parseAppYsV2Categories(raw: String) -> [VodCategory] {
+        guard let d = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let arr = (obj["list"] as? [[String: Any]]) ?? (obj["data"] as? [[String: Any]]) else { return [] }
+        return arr.compactMap { o in
+            let id = "\(o["type_id"] ?? "")"
+            let name = ((o["type_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (!id.isEmpty && !name.isEmpty) ? VodCategory(typeId: id, typeName: name) : nil
+        }
     }
 
     private func parseCategories(raw: String) -> [VodCategory] {
