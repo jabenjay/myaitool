@@ -93,6 +93,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -111,6 +113,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -304,6 +307,7 @@ fun TvBoxScreen(
     var subscriptions by remember { mutableStateOf(repo.getSubscriptions()) }
     var activeSubId by remember { mutableStateOf(repo.getActiveSubscriptionId()) }
     var parsedConfig by remember { mutableStateOf<TvBoxParsedConfig?>(repo.getCachedConfig(activeSubId)) }
+    val knownSitesByKey = remember { mutableStateMapOf<String, TvBoxSite>() }
     var activeRepoEntry by remember { mutableStateOf<TvBoxRepoEntry?>(null) }
     var isLoadingConfig by remember { mutableStateOf(false) }
     var configError by remember { mutableStateOf<String?>(null) }
@@ -383,6 +387,7 @@ fun TvBoxScreen(
 
     fun applyLoadedConfig(cfg: TvBoxParsedConfig, preferFirstSite: Boolean = true) {
         parsedConfig = cfg
+        cfg.sites.forEach { knownSitesByKey[it.key] = it }
         val savedKey = if (preferFirstSite) "" else repo.getSavedActiveSiteKey()
         val preferred = (if (savedKey.isNotEmpty()) cfg.sites.firstOrNull { it.key == savedKey } else null)
             ?: cfg.sites.firstOrNull()
@@ -580,6 +585,7 @@ fun TvBoxScreen(
             if (item.siteKey == "__douban_hot__") {
                 // 豆瓣热门片单：自动跨站聚合搜索可直连站点
                 val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+                httpSites.forEach { knownSitesByKey[it.key] = it }
                 if (httpSites.isEmpty()) {
                     isLoadingDetail = false
                     browserFallbackItem = item
@@ -608,9 +614,17 @@ fun TvBoxScreen(
                     Toast.makeText(context, detailRes.exceptionOrNull()?.message ?: "获取详情失败", Toast.LENGTH_SHORT).show()
                 }
             } else {
-                val site = parsedConfig?.sites?.firstOrNull { it.key == item.siteKey }
+                var site = parsedConfig?.sites?.firstOrNull { it.key == item.siteKey }
+                    ?: knownSitesByKey[item.siteKey]
                     ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == item.siteKey }
-                    ?: activeSite
+                if (site == null) {
+                    val collected = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+                    collected.forEach { knownSitesByKey[it.key] = it }
+                    site = collected.firstOrNull { it.key == item.siteKey }
+                }
+                if (site == null) {
+                    site = activeSite
+                }
                 if (site == null) {
                     isLoadingDetail = false
                     return@launch
@@ -639,6 +653,7 @@ fun TvBoxScreen(
         scope.launch {
             isSearching = true
             val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+            httpSites.forEach { knownSitesByKey[it.key] = it }
             val cur = activeSite
             val orderedSites = if (cur != null && cur.isHttpDirectSupported) {
                 listOf(cur) + httpSites.filterNot { it.key == cur.key }
@@ -1883,77 +1898,7 @@ private fun TvBoxPlayerSection(
     }
 
     Box(
-        modifier = modifier
-            .background(Color.Black)
-            .pointerInput(durationMs, isFullscreen) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val boxW = size.width.toFloat().coerceAtLeast(1f)
-                    val side = if (down.position.x < boxW / 2f) -1 else 1
-                    var longPressed = false
-                    var movedHorizontally = false
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    val startPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-
-                    val lpJob = scope.launch {
-                        delay(350L)
-                        if (!movedHorizontally) {
-                            longPressed = true
-                            wasPlayingBeforeLongPress = exoPlayer.isPlaying
-                            longPressSeekMode = side
-                            if (side > 0) {
-                                exoPlayer.play()
-                                exoPlayer.setPlaybackSpeed(3.0f)
-                            } else {
-                                exoPlayer.pause()
-                            }
-                        }
-                    }
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                        if (change == null || !change.pressed) break
-                        val delta = change.position - change.previousPosition
-                        totalDx += delta.x
-                        totalDy += delta.y
-                        if (!longPressed && !movedHorizontally) {
-                            if (kotlin.math.abs(totalDx) > 18f && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)) {
-                                movedHorizontally = true
-                                lpJob.cancel()
-                                isHorizontalDragging = true
-                            } else if (kotlin.math.abs(totalDy) > 22f) {
-                                lpJob.cancel()
-                            }
-                        }
-                        if (movedHorizontally) {
-                            change.consume()
-                            val spanMs = if (durationMs > 0L) durationMs else 120_000L
-                            val deltaMs = ((totalDx / boxW) * spanMs * 0.65f).toLong()
-                            val maxPos = if (durationMs > 0L) durationMs else (startPosMs + 120_000L)
-                            dragSeekTargetMs = (startPosMs + deltaMs).coerceIn(0L, maxPos)
-                            currentPosMs = dragSeekTargetMs
-                            if (durationMs > 0L) {
-                                barSliderRatio = (dragSeekTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                            }
-                        }
-                    }
-
-                    lpJob.cancel()
-                    if (longPressed) {
-                        longPressSeekMode = 0
-                        exoPlayer.setPlaybackSpeed(playbackSpeed)
-                        if (wasPlayingBeforeLongPress) exoPlayer.play() else exoPlayer.pause()
-                    } else if (movedHorizontally) {
-                        exoPlayer.seekTo(dragSeekTargetMs)
-                        currentPosMs = dragSeekTargetMs
-                        isHorizontalDragging = false
-                    } else {
-                        handleTapGesture(down.position.x, boxW)
-                    }
-                }
-            }
+        modifier = modifier.background(Color.Black)
     ) {
         AndroidView(
             factory = { ctx ->
@@ -2063,6 +2008,80 @@ private fun TvBoxPlayerSection(
             }
         }
 
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(durationMs, isFullscreen) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val boxW = size.width.toFloat().coerceAtLeast(1f)
+                        val side = if (down.position.x < boxW / 2f) -1 else 1
+                        var longPressed = false
+                        var movedHorizontally = false
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        val startPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+
+                        val lpJob = scope.launch {
+                            delay(350L)
+                            if (!movedHorizontally) {
+                                longPressed = true
+                                wasPlayingBeforeLongPress = exoPlayer.isPlaying
+                                longPressSeekMode = side
+                                if (side > 0) {
+                                    exoPlayer.play()
+                                    exoPlayer.setPlaybackSpeed(3.0f)
+                                } else {
+                                    exoPlayer.pause()
+                                }
+                            }
+                        }
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                            if (change == null || !change.pressed) break
+                            val delta = change.position - change.previousPosition
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (!longPressed && !movedHorizontally) {
+                                if (kotlin.math.abs(totalDx) > 18f && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)) {
+                                    movedHorizontally = true
+                                    lpJob.cancel()
+                                    isHorizontalDragging = true
+                                } else if (kotlin.math.abs(totalDy) > 22f) {
+                                    lpJob.cancel()
+                                }
+                            }
+                            if (movedHorizontally) {
+                                change.consume()
+                                val spanMs = if (durationMs > 0L) durationMs else 120_000L
+                                val deltaMs = ((totalDx / boxW) * spanMs * 0.65f).toLong()
+                                val maxPos = if (durationMs > 0L) durationMs else (startPosMs + 120_000L)
+                                dragSeekTargetMs = (startPosMs + deltaMs).coerceIn(0L, maxPos)
+                                currentPosMs = dragSeekTargetMs
+                                if (durationMs > 0L) {
+                                    barSliderRatio = (dragSeekTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                                }
+                            }
+                        }
+
+                        lpJob.cancel()
+                        if (longPressed) {
+                            longPressSeekMode = 0
+                            exoPlayer.setPlaybackSpeed(playbackSpeed)
+                            if (wasPlayingBeforeLongPress) exoPlayer.play() else exoPlayer.pause()
+                        } else if (movedHorizontally) {
+                            exoPlayer.seekTo(dragSeekTargetMs)
+                            currentPosMs = dragSeekTargetMs
+                            isHorizontalDragging = false
+                        } else {
+                            handleTapGesture(down.position.x, boxW)
+                        }
+                    }
+                }
+        )
+
         if (showControls) {
             Box(
                 modifier = Modifier
@@ -2082,6 +2101,10 @@ private fun TvBoxPlayerSection(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { controlTick++ }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -2144,10 +2167,39 @@ private fun TvBoxPlayerSection(
                     }
                 }
 
+                if (!isSniffing && streamUrl.isNotBlank() && playerError == null && !isHorizontalDragging && centerToastText == null) {
+                    IconButton(
+                        onClick = {
+                            controlTick++
+                            if (exoPlayer.isPlaying) {
+                                exoPlayer.pause()
+                            } else {
+                                exoPlayer.play()
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(if (isFullscreen) 56.dp else 42.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.5f))
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "暂停" else "播放",
+                            tint = Color.White,
+                            modifier = Modifier.size(if (isFullscreen) 32.dp else 24.dp)
+                        )
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { controlTick++ }
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     if (durationMs > 0L) {
@@ -2513,6 +2565,7 @@ private fun TvBoxEpisodeSelectorPane(
     }
 }
 
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TvBoxSettingsDialog(
     subscriptions: List<TvBoxSubscription>,
@@ -2539,25 +2592,19 @@ private fun TvBoxSettingsDialog(
     var draftName by remember { mutableStateOf("") }
     var draftUrl by remember { mutableStateOf("") }
 
-    Dialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            shadowElevation = 10.dp,
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.93f)
-                .heightIn(min = 420.dp, max = 640.dp)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp)
+                .heightIn(min = 380.dp, max = 560.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -2919,10 +2966,11 @@ private fun TvBoxSettingsDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (tab != 2) {
                     FilledTonalButton(
                         onClick = {
                             editingId = null
@@ -2936,12 +2984,12 @@ private fun TvBoxSettingsDialog(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(if (tab == 0) "添加影视源" else "添加弹幕源", maxLines = 1)
                     }
-                    Button(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(0.7f)
-                    ) {
-                        Text("完成", maxLines = 1)
-                    }
+                }
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(if (tab == 2) 1f else 0.7f)
+                ) {
+                    Text("完成", maxLines = 1)
                 }
             }
         }

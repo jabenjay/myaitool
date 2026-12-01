@@ -346,6 +346,7 @@ struct TvBoxView: View {
                         loadSubscription(sub)
                     }
                 )
+                .presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $showHistorySheet) {
                 historySheet
@@ -893,6 +894,26 @@ struct TvBoxView: View {
             }
 
             if showPlayerControls {
+                ZStack {
+                    if sniffingURL == nil && !resolvedStreamURL.isEmpty && !isHorizontalDragging && centerToastText == nil {
+                        Button {
+                            if player.timeControlStatus == .playing {
+                                player.pause()
+                                isPlaying = false
+                            } else {
+                                player.playImmediately(atRate: playbackRate)
+                                isPlaying = true
+                            }
+                        } label: {
+                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: fullscreenMode ? 26 : 18))
+                                .foregroundColor(.white)
+                                .frame(width: fullscreenMode ? 54 : 40, height: fullscreenMode ? 54 : 40)
+                                .background(Color.black.opacity(0.5))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 VStack {
                     HStack(spacing: 6) {
                         if fullscreenMode {
@@ -937,6 +958,8 @@ struct TvBoxView: View {
                     .padding(.top, fullscreenMode ? 12 : 8)
                     .padding(.bottom, 6)
                     .background(LinearGradient(colors: [Color.black.opacity(0.65), .clear], startPoint: .top, endPoint: .bottom))
+                    .contentShape(Rectangle())
+                    .onTapGesture { }
 
                     Spacer()
 
@@ -1020,6 +1043,9 @@ struct TvBoxView: View {
                     .padding(.bottom, fullscreenMode ? 12 : 6)
                     .padding(.top, 4)
                     .background(LinearGradient(colors: [.clear, Color.black.opacity(0.72)], startPoint: .top, endPoint: .bottom))
+                    .contentShape(Rectangle())
+                    .onTapGesture { }
+                }
                 }
             }
         }
@@ -1609,10 +1635,15 @@ struct TvBoxView: View {
                     alertMessage = error.localizedDescription
                 }
             } else {
-                guard let site = parsedConfig?.sites.first(where: { $0.key == item.siteKey })
+                var resolvedSite = parsedConfig?.sites.first(where: { $0.key == item.siteKey })
                     ?? knownSitesByKey[item.siteKey]
                     ?? TvBoxRepository.builtinDirectCmsSites.first(where: { $0.key == item.siteKey })
-                    ?? activeSite else {
+                if resolvedSite == nil {
+                    let collected = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
+                    for s in collected { knownSitesByKey[s.key] = s }
+                    resolvedSite = collected.first(where: { $0.key == item.siteKey })
+                }
+                guard let site = resolvedSite ?? activeSite else {
                     isLoadingDetail = false
                     return
                 }
@@ -2085,13 +2116,15 @@ private struct TvBoxSettingsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button {
-                        editingId = nil
-                        draftName = ""
-                        draftURL = ""
-                        showEditor = true
-                    } label: {
-                        Label(tab == 0 ? "添加影视源" : "添加弹幕源", systemImage: "plus")
+                    if tab != 2 {
+                        Button {
+                            editingId = nil
+                            draftName = ""
+                            draftURL = ""
+                            showEditor = true
+                        } label: {
+                            Label(tab == 0 ? "添加影视源" : "添加弹幕源", systemImage: "plus")
+                        }
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {

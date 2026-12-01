@@ -207,7 +207,9 @@ final class TvBoxRepository: ObservableObject {
 
     func moveSubscriptions(fromOffsets: IndexSet, toOffset: Int) {
         subscriptions.move(fromOffsets: fromOffsets, toOffset: toOffset)
-        saveSubscriptions(subscriptions)
+        if let data = try? JSONEncoder().encode(subscriptions) {
+            defaults.set(data, forKey: subKey)
+        }
     }
 
     func selectSubscription(_ id: String) {

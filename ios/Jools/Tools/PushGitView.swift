@@ -20,7 +20,13 @@ final class IosBuildMonitorManager {
               ActivityAuthorizationInfo().areActivitiesEnabled else {
             if let act = currentActivity {
                 currentActivity = nil
-                Task { await act.end(nil, dismissalPolicy: .immediate) }
+                Task {
+                    if #available(iOS 16.2, *) {
+                        await act.end(nil, dismissalPolicy: .immediate)
+                    } else {
+                        await act.end(dismissalPolicy: .immediate)
+                    }
+                }
             }
             return
         }
@@ -65,16 +71,29 @@ final class IosBuildMonitorManager {
             currentActivity = act
             Task {
                 if state.isCompleted {
-                    await act.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(20)))
+                    if #available(iOS 16.2, *) {
+                        await act.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(20)))
+                    } else {
+                        await act.end(using: state, dismissalPolicy: .after(Date().addingTimeInterval(20)))
+                    }
                     await MainActor.run { self.currentActivity = nil }
                 } else {
-                    await act.update(ActivityContent(state: state, staleDate: nil))
+                    if #available(iOS 16.2, *) {
+                        await act.update(ActivityContent(state: state, staleDate: nil))
+                    } else {
+                        await act.update(using: state)
+                    }
                 }
             }
         } else if !state.isCompleted {
             let attrs = JoolsBuildActivityAttributes(repo: repo)
             do {
-                let created = try Activity.request(attributes: attrs, content: ActivityContent(state: state, staleDate: nil), pushType: nil)
+                let created: Activity<JoolsBuildActivityAttributes>
+                if #available(iOS 16.2, *) {
+                    created = try Activity.request(attributes: attrs, content: ActivityContent(state: state, staleDate: nil), pushType: nil)
+                } else {
+                    created = try Activity.request(attributes: attrs, contentState: state, pushType: nil)
+                }
                 currentActivity = created
             } catch {
                 AppLogManager.shared.log("LiveActivity", "启动实时活动失败: \(error.localizedDescription)")
@@ -156,15 +175,30 @@ final class IosBuildMonitorManager {
         )
         if let act = currentActivity ?? Activity<JoolsBuildActivityAttributes>.activities.first {
             currentActivity = act
-            Task { await act.update(ActivityContent(state: state, staleDate: nil)) }
+            Task {
+                if #available(iOS 16.2, *) {
+                    await act.update(ActivityContent(state: state, staleDate: nil))
+                } else {
+                    await act.update(using: state)
+                }
+            }
             return "已更新测试实时活动"
         }
         do {
-            let created = try Activity.request(
-                attributes: JoolsBuildActivityAttributes(repo: "jabenjay/myaitool"),
-                content: ActivityContent(state: state, staleDate: nil),
-                pushType: nil
-            )
+            let created: Activity<JoolsBuildActivityAttributes>
+            if #available(iOS 16.2, *) {
+                created = try Activity.request(
+                    attributes: JoolsBuildActivityAttributes(repo: "jabenjay/myaitool"),
+                    content: ActivityContent(state: state, staleDate: nil),
+                    pushType: nil
+                )
+            } else {
+                created = try Activity.request(
+                    attributes: JoolsBuildActivityAttributes(repo: "jabenjay/myaitool"),
+                    contentState: state,
+                    pushType: nil
+                )
+            }
             currentActivity = created
             return "已触发灵动岛实时活动（请查看灵动岛或锁屏）"
         } catch {
