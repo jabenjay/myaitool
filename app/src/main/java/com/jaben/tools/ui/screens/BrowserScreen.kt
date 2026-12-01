@@ -132,6 +132,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -316,6 +322,23 @@ fun BrowserScreen(
     var activeTabId by remember { mutableStateOf(tabs.first().id) }
     val currentActiveTabId by rememberUpdatedState(activeTabId)
     var urlInput by remember { mutableStateOf(startUrl) }
+    val addressTextState = rememberTextFieldState(initialText = startUrl)
+    val addressScrollState = rememberScrollState()
+    LaunchedEffect(urlInput) {
+        if (addressTextState.text.toString() != urlInput) {
+            addressTextState.setTextAndPlaceCursorAtEnd(urlInput)
+        }
+    }
+    LaunchedEffect(addressTextState) {
+        snapshotFlow { addressTextState.text.toString() }
+            .collect { newText ->
+                if (urlInput != newText) {
+                    urlInput = newText
+                    hasTypedInAddress = true
+                    if (newText.isNotBlank()) showBookmarks = false
+                }
+            }
+    }
     var showBookmarks by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     var pageTitle by remember { mutableStateOf("") }
@@ -690,27 +713,14 @@ fun BrowserScreen(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(24.dp),
+                                    .height(24.dp)
+                                    .clipToBounds(),
                                 contentAlignment = Alignment.CenterStart
                             ) {
-                                if (urlInput.isEmpty()) {
-                                    Text(
-                                        text = "输入网址或搜索...",
-                                        fontSize = 13.5.sp,
-                                        color = barFg.copy(alpha = 0.5f),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                                 BasicTextField(
-                                    value = urlInput,
-                                    onValueChange = {
-                                        urlInput = it
-                                        hasTypedInAddress = true
-                                        if (it.isNotBlank()) showBookmarks = false
-                                    },
-                                    singleLine = true,
+                                    state = addressTextState,
+                                    lineLimits = TextFieldLineLimits.SingleLine,
+                                    scrollState = addressScrollState,
                                     textStyle = TextStyle(
                                         color = barFg,
                                         fontSize = 13.5.sp
@@ -720,9 +730,27 @@ fun BrowserScreen(
                                         keyboardType = KeyboardType.Uri,
                                         imeAction = ImeAction.Go
                                     ),
-                                    keyboardActions = KeyboardActions(
-                                        onGo = { navigateTo(urlInput) }
-                                    ),
+                                    onKeyboardAction = { _ ->
+                                        navigateTo(addressTextState.text.toString())
+                                    },
+                                    decorator = TextFieldDecorator { innerTextField ->
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            if (addressTextState.text.isEmpty()) {
+                                                Text(
+                                                    text = "输入网址或搜索...",
+                                                    fontSize = 13.5.sp,
+                                                    color = barFg.copy(alpha = 0.5f),
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .onFocusChanged { focusState ->
@@ -736,7 +764,10 @@ fun BrowserScreen(
                             }
                             if (urlInput.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { urlInput = "" },
+                                    onClick = {
+                                        urlInput = ""
+                                        addressTextState.clearText()
+                                    },
                                     modifier = Modifier.size(26.dp)
                                 ) {
                                     Icon(
