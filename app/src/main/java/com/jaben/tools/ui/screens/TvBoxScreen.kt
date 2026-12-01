@@ -326,31 +326,40 @@ fun TvBoxScreen(
             if (res.isSuccess) {
                 val cfg = res.getOrThrow()
                 if (subRepo == null && cfg.repos.isNotEmpty() && cfg.sites.isEmpty()) {
-                    val firstRepo = cfg.repos.first()
-                    activeRepoEntry = firstRepo
-                    val inner = runCatching { repo.loadConfig(sub, overrideUrl = firstRepo.url) }
-                    if (inner.isSuccess) {
-                        val innerCfg = inner.getOrThrow()
-                        if (innerCfg.sites.isEmpty() && innerCfg.repos.isNotEmpty()) {
-                            val nestedFirst = innerCfg.repos.first()
-                            activeRepoEntry = nestedFirst
-                            val deep = runCatching { repo.loadConfig(sub, overrideUrl = nestedFirst.url) }
-                            if (deep.isSuccess) {
-                                applyLoadedConfig(deep.getOrThrow().copy(repos = innerCfg.repos))
-                            } else {
-                                parsedConfig = innerCfg
-                                configError = deep.exceptionOrNull()?.message ?: "子仓库加载失败"
+                    // 多仓模式：先保留全部集成源到左上角下拉菜单，再依次尝试加载默认子仓
+                    parsedConfig = cfg
+                    var loadedInner: TvBoxParsedConfig? = null
+                    var chosenEntry: TvBoxRepoEntry? = null
+                    for (candidate in cfg.repos.take(5)) {
+                        val inner = runCatching { repo.loadConfig(sub, overrideUrl = candidate.url) }.getOrNull()
+                        if (inner != null) {
+                            if (inner.sites.isNotEmpty()) {
+                                loadedInner = inner
+                                chosenEntry = candidate
+                                break
+                            } else if (inner.repos.isNotEmpty()) {
+                                val nestedFirst = inner.repos.first()
+                                val deep = runCatching { repo.loadConfig(sub, overrideUrl = nestedFirst.url) }.getOrNull()
+                                if (deep != null && deep.sites.isNotEmpty()) {
+                                    loadedInner = deep.copy(repos = inner.repos)
+                                    chosenEntry = nestedFirst
+                                    break
+                                }
                             }
-                        } else {
-                            applyLoadedConfig(innerCfg.copy(repos = cfg.repos))
                         }
+                    }
+                    if (loadedInner != null && chosenEntry != null) {
+                        activeRepoEntry = chosenEntry
+                        val finalRepos = if (loadedInner.repos.isEmpty()) cfg.repos else loadedInner.repos
+                        applyLoadedConfig(loadedInner.copy(repos = finalRepos))
                     } else {
-                        parsedConfig = cfg
-                        configError = inner.exceptionOrNull()?.message ?: "子仓库加载失败"
+                        activeRepoEntry = cfg.repos.first()
+                        configError = "多仓已加载（共 ${cfg.repos.size} 个源），请点击左上角切换其他集成源"
                     }
                 } else {
-                    if (subRepo != null) activeRepoEntry = subRepo else activeRepoEntry = null
-                    applyLoadedConfig(cfg)
+                    activeRepoEntry = subRepo
+                    val preservedRepos = if (cfg.repos.isEmpty()) parsedConfig?.repos.orEmpty() else cfg.repos
+                    applyLoadedConfig(cfg.copy(repos = preservedRepos))
                 }
             } else {
                 configError = res.exceptionOrNull()?.message ?: "配置加载失败"
@@ -362,8 +371,12 @@ fun TvBoxScreen(
     LaunchedEffect(Unit) {
         val activeSub = subscriptions.firstOrNull { it.id == activeSubId } ?: subscriptions.first()
         val cached = parsedConfig
-        if (cached != null && cached.sites.isNotEmpty()) {
-            applyLoadedConfig(cached)
+        if (cached != null) {
+            if (cached.sites.isNotEmpty()) {
+                applyLoadedConfig(cached)
+            } else if (cached.repos.isNotEmpty()) {
+                parsedConfig = cached
+            }
         }
         loadSubscription(activeSub)
     }

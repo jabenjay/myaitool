@@ -108,8 +108,12 @@ struct TvBoxView: View {
             if parsedConfig == nil {
                 let active = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) ?? repo.subscriptions.first
                 if let active {
-                    if let cached = repo.cachedConfig(for: active.id), !cached.sites.isEmpty {
-                        applyConfig(cached)
+                    if let cached = repo.cachedConfig(for: active.id) {
+                        if !cached.sites.isEmpty {
+                            applyConfig(cached)
+                        } else if !cached.repos.isEmpty {
+                            parsedConfig = cached
+                        }
                     }
                     loadSubscription(active)
                 }
@@ -765,19 +769,38 @@ struct TvBoxView: View {
             configError = nil
             do {
                 let cfg = try await repo.loadConfig(sub: sub, overrideURL: subRepo?.url)
-                if subRepo == nil && !cfg.repos.isEmpty && cfg.sites.isEmpty, let first = cfg.repos.first {
-                    activeRepoEntry = first
-                    let inner = try await repo.loadConfig(sub: sub, overrideURL: first.url)
-                    if inner.sites.isEmpty && !inner.repos.isEmpty, let nestedFirst = inner.repos.first {
-                        activeRepoEntry = nestedFirst
-                        let deep = try await repo.loadConfig(sub: sub, overrideURL: nestedFirst.url)
-                        applyConfig(TvBoxParsedConfig(repos: inner.repos, sites: deep.sites, parses: deep.parses))
+                if subRepo == nil && !cfg.repos.isEmpty && cfg.sites.isEmpty {
+                    // 多仓模式：先保留全部集成源到左上角下拉菜单，再依次尝试加载默认子仓
+                    parsedConfig = cfg
+                    var loadedInner: TvBoxParsedConfig? = nil
+                    var chosenEntry: TvBoxRepoEntry? = nil
+                    for candidate in cfg.repos.prefix(5) {
+                        if let inner = try? await repo.loadConfig(sub: sub, overrideURL: candidate.url) {
+                            if !inner.sites.isEmpty {
+                                loadedInner = inner
+                                chosenEntry = candidate
+                                break
+                            } else if !inner.repos.isEmpty, let nestedFirst = inner.repos.first,
+                                      let deep = try? await repo.loadConfig(sub: sub, overrideURL: nestedFirst.url),
+                                      !deep.sites.isEmpty {
+                                loadedInner = TvBoxParsedConfig(repos: inner.repos, sites: deep.sites, parses: deep.parses)
+                                chosenEntry = nestedFirst
+                                break
+                            }
+                        }
+                    }
+                    if let loadedInner, let chosenEntry {
+                        activeRepoEntry = chosenEntry
+                        let finalRepos = loadedInner.repos.isEmpty ? cfg.repos : loadedInner.repos
+                        applyConfig(TvBoxParsedConfig(repos: finalRepos, sites: loadedInner.sites, parses: loadedInner.parses))
                     } else {
-                        applyConfig(TvBoxParsedConfig(repos: cfg.repos, sites: inner.sites, parses: inner.parses))
+                        activeRepoEntry = cfg.repos.first
+                        configError = "多仓已加载（共 \(cfg.repos.count) 个源），请点击左上角切换其他集成源"
                     }
                 } else {
                     activeRepoEntry = subRepo
-                    applyConfig(cfg)
+                    let preservedRepos = cfg.repos.isEmpty ? (parsedConfig?.repos ?? []) : cfg.repos
+                    applyConfig(TvBoxParsedConfig(repos: preservedRepos, sites: cfg.sites, parses: cfg.parses))
                 }
             } catch {
                 configError = error.localizedDescription

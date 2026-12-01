@@ -27,8 +27,11 @@ class TvBoxRepository(context: Context) {
         const val PRESET_FANTAIYING_ID = "preset_fantaiying"
         const val PRESET_FANTAIYING_URL = "http://www.饭太硬.com/tv"
         private val FANTAIYING_FALLBACK_URLS = listOf(
+            "http://www.xn--z7x900a.com/tv",
             "http://www.饭太硬.com/tv",
+            "http://xn--z7x900a.top/tv",
             "http://饭太硬.top/tv",
+            "https://www.xn--z7x900a.com/tv",
             "https://www.饭太硬.com/tv"
         )
 
