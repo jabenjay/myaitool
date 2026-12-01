@@ -482,6 +482,7 @@ fun PocketToolboxApp(
                                 onOpenNotificationSettings = { safeNavigate("settings/notifications") },
                                 onOpenRootInstallSettings = { safeNavigate("settings/root_install") },
                                 onOpenAbout = { safeNavigate("settings/about") },
+                                onOpenDownloader = { safeNavigate("tool/downloader") },
                                 onOpenUpdateUrl = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") },
                                 activeJavaProxy = { proxyManager.activeJavaProxy() }
                             )
@@ -791,7 +792,8 @@ fun PocketToolboxApp(
             startupUpdateInfo?.let { info ->
                 UpdateBottomSheet(
                     updateInfo = info,
-                    onDismiss = { startupUpdateInfo = null }
+                    onDismiss = { startupUpdateInfo = null },
+                    onOpenDownloader = { safeNavigate("tool/downloader") }
                 )
             }
         }

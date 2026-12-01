@@ -498,7 +498,7 @@ final class LegadoBookSourceManager {
     }
 
     func updateSavedImportConfig(id: String, newName: String, newJsonText: String) async throws -> [LegadoBookSource] {
-        let parsed = try await Task.detached(priority: .userInitiated) {
+        let parsed = await Task.detached(priority: .userInitiated) {
             Self.parseSourcesJsonStatic(newJsonText)
         }.value
         guard !parsed.isEmpty else {
@@ -770,7 +770,7 @@ final class LegadoBookSourceManager {
         )
         var updatedImports = existingImports
         updatedImports.insert(newImport, at: 0)
-        try await Task.detached(priority: .userInitiated) {
+        await Task.detached(priority: .userInitiated) {
             if let sData = try? JSONEncoder().encode(parsed) {
                 try? sData.write(to: sURL, options: .atomic)
             }

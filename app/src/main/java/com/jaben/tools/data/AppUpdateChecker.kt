@@ -10,6 +10,10 @@ import android.os.Environment
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
+import com.jaben.tools.tools.downloader.MultiDownloadStatus
+import com.jaben.tools.tools.downloader.UniversalDownloaderEngine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -193,6 +197,53 @@ object AppUpdateChecker {
             }
         }
         return collected.joinToString("\n").trim()
+    }
+
+    fun startBuiltinDownload(context: Context, downloadUrl: String, latestVersion: String): Boolean {
+        return runCatching {
+            if (!downloadUrl.substringBefore("?").endsWith(".apk", ignoreCase = true)) {
+                return false
+            }
+            val appCtx = context.applicationContext
+            val cleanVer = latestVersion.removePrefix("v").removePrefix("V").ifBlank { "update" }
+            val fileName = "Jools-$cleanVer.apk"
+            val targetUrl = GitHubMirrorHelper.accelerateUrl(appCtx, downloadUrl)
+            val gfw = GfwRuleManager(appCtx)
+            val proxyManager = ProxyManager(appCtx, gfw)
+            val engine = UniversalDownloaderEngine.getInstance(appCtx, proxyManager)
+            val task = engine.startOrEnqueueLink(
+                rawInput = targetUrl,
+                threads = 8,
+                customFileName = fileName
+            )
+            CoroutineScope(Dispatchers.IO).launch {
+                val finished = engine.tasks
+                    .mapNotNull { list -> list.firstOrNull { it.id == task.id } }
+                    .first {
+                        it.status == MultiDownloadStatus.COMPLETED ||
+                            it.status == MultiDownloadStatus.FAILED ||
+                            it.status == MultiDownloadStatus.CANCELED
+                    }
+                if (finished.status == MultiDownloadStatus.COMPLETED) {
+                    val uriStr = finished.savedUri ?: return@launch
+                    val uri = Uri.parse(uriStr)
+                    val silent = RootHelper.isSilentInstallEnabled(appCtx)
+                    val autoDel = RootHelper.isAutoDeleteApkEnabled(appCtx)
+                    val apkFile = uri.path?.takeIf { uri.scheme == "file" }?.let { File(it) }
+                    if (silent && apkFile != null && apkFile.exists()) {
+                        val (ok, msg) = RootHelper.silentInstallApk(apkFile, deleteAfterInstall = autoDel)
+                        AppLogManager.log("Update", "Silent install: ok=$ok msg=$msg")
+                        if (ok) return@launch
+                    }
+                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runCatching { appCtx.startActivity(installIntent) }
+                }
+            }
+            true
+        }.getOrDefault(false)
     }
 
     fun startSystemDownload(context: Context, downloadUrl: String, latestVersion: String): Boolean {

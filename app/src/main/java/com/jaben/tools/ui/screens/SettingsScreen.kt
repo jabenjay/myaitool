@@ -80,6 +80,7 @@ fun SettingsScreen(
     onOpenNotificationSettings: () -> Unit,
     onOpenRootInstallSettings: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenDownloader: () -> Unit = {},
     onOpenUpdateUrl: (String) -> Unit,
     activeJavaProxy: () -> Proxy? = { null },
     modifier: Modifier = Modifier
@@ -282,7 +283,8 @@ fun SettingsScreen(
         if (res is UpdateCheckResult.UpdateAvailable) {
             UpdateBottomSheet(
                 updateInfo = res,
-                onDismiss = { updateResult = null }
+                onDismiss = { updateResult = null },
+                onOpenDownloader = onOpenDownloader
             )
         } else {
             AlertDialog(

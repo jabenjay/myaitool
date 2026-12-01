@@ -48,7 +48,12 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -884,7 +889,7 @@ fun ToolboxHomeScreen(
         }
     }
 
-    // 文件夹展开弹窗（编辑模式下里面图标仍晃动，拖到弹窗边缘即可移出文件夹）
+    // 文件夹展开弹窗（编辑模式下里面图标仍晃动，拖到弹窗外即可移出并自动关闭文件夹）
     val activeFolder = effectiveItems.firstOrNull { it.id == openedFolderId && it.isFolder }
     if (activeFolder != null) {
         var folderBoxSize by remember { mutableStateOf(IntSize.Zero) }
@@ -892,8 +897,32 @@ fun ToolboxHomeScreen(
         var folderDragOffset by remember { mutableStateOf(Offset.Zero) }
         val folderCustom = toolCustomizations[activeFolder.id]
         val folderDisplayTitle = folderCustom?.customName?.ifBlank { activeFolder.folderName } ?: activeFolder.folderName
+        var isRenamingFolder by remember(activeFolder.id) { mutableStateOf(false) }
+        var folderRenameDraft by remember(activeFolder.id) { mutableStateOf(folderDisplayTitle) }
+        val folderTitleFocusRequester = remember { FocusRequester() }
 
-        Dialog(onDismissRequest = { openedFolderId = null }) {
+        fun commitFolderRename() {
+            if (isRenamingFolder) {
+                onUpdateCustomization(
+                    activeFolder.id,
+                    folderRenameDraft,
+                    folderCustom?.iconType ?: "default",
+                    folderCustom?.iconValue ?: ""
+                )
+                isRenamingFolder = false
+            }
+        }
+
+        LaunchedEffect(isRenamingFolder) {
+            if (isRenamingFolder) {
+                folderTitleFocusRequester.requestFocus()
+            }
+        }
+
+        Dialog(onDismissRequest = {
+            commitFolderRename()
+            openedFolderId = null
+        }) {
             Surface(
                 shape = RoundedCornerShape(26.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -910,25 +939,66 @@ fun ToolboxHomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = folderDisplayTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (isEditMode) {
+                        if (isRenamingFolder) {
+                            OutlinedTextField(
+                                value = folderRenameDraft,
+                                onValueChange = { folderRenameDraft = it },
+                                singleLine = true,
+                                placeholder = { Text("文件夹名称") },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { commitFolderRename() }),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(folderTitleFocusRequester)
+                            )
+                            IconButton(onClick = { commitFolderRename() }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Check, contentDescription = "保存名称", modifier = Modifier.size(18.dp))
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        folderRenameDraft = folderDisplayTitle
+                                        isRenamingFolder = true
+                                    }
+                            ) {
+                                Text(
+                                    text = folderDisplayTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    Icons.Rounded.Edit,
+                                    contentDescription = "重命名文件夹",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                        if (isEditMode && !isRenamingFolder) {
                             TextButton(onClick = { openCustomizeFor(activeFolder.id, folderDisplayTitle) }) {
                                 Text("改名/图标", maxLines = 1)
                             }
                         }
-                        IconButton(onClick = { openedFolderId = null }, modifier = Modifier.size(30.dp)) {
+                        IconButton(
+                            onClick = {
+                                commitFolderRename()
+                                openedFolderId = null
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
                             Icon(Icons.Rounded.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
                         }
                     }
 
                     if (isEditMode) {
                         Text(
-                            text = "拖动图标至窗口边缘即可移出文件夹",
+                            text = "拖动图标至文件夹外即可移出并关闭文件夹",
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -976,9 +1046,7 @@ fun ToolboxHomeScreen(
                                                             if (dist >= edgeThreshold) {
                                                                 onRemoveFromFolder(activeFolder.id, tid)
                                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                if (activeFolder.toolIds.size <= 2) {
-                                                                    openedFolderId = null
-                                                                }
+                                                                openedFolderId = null
                                                             }
                                                             folderDraggedTool = null
                                                             folderDragOffset = Offset.Zero
@@ -994,12 +1062,25 @@ fun ToolboxHomeScreen(
                                                     )
                                                 }
                                                 .clickable {
+                                                    commitFolderRename()
                                                     openCustomizeFor(tKey, tTitle)
                                                 }
                                         } else {
-                                            Modifier.clickable {
-                                                openedFolderId = null
-                                                onOpenTool(tid)
+                                            Modifier.pointerInput(tid, activeFolder.id) {
+                                                detectTapGestures(
+                                                    onTap = {
+                                                        if (isRenamingFolder) {
+                                                            commitFolderRename()
+                                                        } else {
+                                                            openedFolderId = null
+                                                            onOpenTool(tid)
+                                                        }
+                                                    },
+                                                    onLongPress = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        isEditMode = true
+                                                    }
+                                                )
                                             }
                                         }
                                     )

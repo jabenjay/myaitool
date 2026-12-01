@@ -215,7 +215,7 @@ final class TvBoxRepository: ObservableObject {
         if overrideURL == nil && sub.id == Self.presetFanTaiYingId {
             candidates = Self.fanTaiYingFallbacks
         } else {
-            candidates = GitHubMirrorHelper.buildFallbackMirrorUrls(target)
+            candidates = GitHubMirrorHelper.buildFallbackMirrorURLs(target) + [target]
         }
 
         var lastErr: Error?

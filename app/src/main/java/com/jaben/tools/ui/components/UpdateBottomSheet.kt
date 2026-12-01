@@ -36,7 +36,8 @@ import com.jaben.tools.data.UpdateCheckResult
 @Composable
 fun UpdateBottomSheet(
     updateInfo: UpdateCheckResult.UpdateAvailable,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenDownloader: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -114,14 +115,15 @@ fun UpdateBottomSheet(
 
                 Button(
                     onClick = {
-                        val ok = AppUpdateChecker.startSystemDownload(
+                        val ok = AppUpdateChecker.startBuiltinDownload(
                             context = context,
                             downloadUrl = updateInfo.downloadUrl,
                             latestVersion = updateInfo.latestVersion
                         )
                         onDismiss()
                         if (ok) {
-                            Toast.makeText(context, "开始下载", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "已使用内置下载器开始下载", Toast.LENGTH_SHORT).show()
+                            onOpenDownloader?.invoke()
                         } else {
                             Toast.makeText(context, "下载启动失败", Toast.LENGTH_SHORT).show()
                         }

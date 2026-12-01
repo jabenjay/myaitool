@@ -77,7 +77,7 @@ struct TvBoxView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if selectedDetail != null {
+                if selectedDetail != nil {
                     Button {
                         selectedDetail = nil
                         player.pause()
