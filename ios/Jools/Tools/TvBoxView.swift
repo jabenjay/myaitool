@@ -909,7 +909,7 @@ struct TvBoxView: View {
         Task {
             isLoadingVod = true
             vodMessage = nil
-            let httpSites = (parsedConfig?.sites ?? []).filter { $0.isHttpDirectSupported }
+            let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
             var results: [VodItem] = []
             if let cur = activeSite, cur.isHttpDirectSupported {
                 results = await repo.searchSite(site: cur, keyword: q)
@@ -935,7 +935,7 @@ struct TvBoxView: View {
         Task {
             isLoadingDetail = true
             if item.siteKey == "__douban_hot__" {
-                let httpSites = (parsedConfig?.sites ?? []).filter { $0.isHttpDirectSupported }
+                let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
                 var found: [VodItem] = []
                 for s in httpSites.prefix(20) {
                     let res = await repo.searchSite(site: s, keyword: item.vodName)

@@ -463,7 +463,7 @@ fun TvBoxScreen(
             isLoadingDetail = true
             if (item.siteKey == "__douban_hot__") {
                 // 豆瓣热门片单：自动跨站聚合搜索可直连站点
-                val httpSites = parsedConfig?.sites?.filter { it.isHttpDirectSupported }.orEmpty()
+                val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
                 if (httpSites.isEmpty()) {
                     isLoadingDetail = false
                     browserFallbackItem = item
@@ -517,7 +517,7 @@ fun TvBoxScreen(
             isSearching = true
             isLoadingVod = true
             vodMessage = null
-            val httpSites = parsedConfig?.sites?.filter { it.isHttpDirectSupported }.orEmpty()
+            val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
             val cur = activeSite
             val results = if (cur != null && cur.isHttpDirectSupported) {
                 val direct = runCatching { repo.searchSite(cur, q) }.getOrDefault(emptyList())

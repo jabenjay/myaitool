@@ -21,12 +21,24 @@ struct TvBoxSite: Identifiable, Equatable {
     let type: Int
     let api: String
     let searchable: Bool
+    let ext: String = ""
     let playUrl: String
 
+    var effectiveApi: String {
+        let a = api.trimmingCharacters(in: .whitespacesAndNewlines)
+        let e = ext.trimmingCharacters(in: .whitespacesAndNewlines)
+        if a.lowercased().hasPrefix("http://") || a.lowercased().hasPrefix("https://") { return a }
+        if e.lowercased().hasPrefix("http://") || e.lowercased().hasPrefix("https://") { return e }
+        return a
+    }
+
     var isHttpDirectSupported: Bool {
-        type == 0 || type == 1 || type == 4 ||
-        api.lowercased().hasPrefix("http://") ||
-        api.lowercased().hasPrefix("https://")
+        let eff = effectiveApi.lowercased()
+        guard eff.hasPrefix("http://") || eff.hasPrefix("https://") else { return false }
+        return type == 0 || type == 1 || type == 4 ||
+            api.lowercased().hasPrefix("http://") ||
+            api.lowercased().hasPrefix("https://") ||
+            ext.lowercased().contains("provide/vod")
     }
 }
 
@@ -115,30 +127,47 @@ final class TvBoxRepository: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private let subKey = "jools_tvbox_subscriptions"
+    private let seededV2Key = "jools_tvbox_seeded_v2"
     private let activeSubKey = "jools_tvbox_active_sub"
     private let historyKey = "jools_tvbox_history"
     private let cachePrefix = "jools_tvbox_cfg_"
     private let activeSiteKey = "jools_tvbox_active_site"
+
+    private static let defaultBuiltinSources: [TvBoxSubscription] = [
+        TvBoxSubscription(id: presetFanTaiYingId, name: "饭太硬", url: presetFanTaiYingURL, isPreset: false),
+        TvBoxSubscription(id: "builtin_xc", name: "采集直连源 (XC)", url: "https://raw.githubusercontent.com/hy5528/tvbox/main/XC.json", isPreset: false),
+        TvBoxSubscription(id: "builtin_dianshi", name: "Qist 电视直连源", url: "https://raw.githubusercontent.com/qist/tvbox/master/dianshi.json", isPreset: false),
+        TvBoxSubscription(id: "builtin_zy", name: "采集接口大全 (zy)", url: "https://raw.githubusercontent.com/hd9211/Tvbox1/main/zy.json", isPreset: false),
+        TvBoxSubscription(id: "builtin_gao", name: "高天流云 (0821)", url: "https://raw.githubusercontent.com/gaotianliuyun/gao/master/0821.json", isPreset: false)
+    ]
 
     private init() {
         reload()
     }
 
     func reload() {
-        let preset = TvBoxSubscription(
-            id: Self.presetFanTaiYingId,
-            name: "饭太硬（默认）",
-            url: Self.presetFanTaiYingURL,
-            isPreset: true
-        )
-        var customs: [TvBoxSubscription] = []
+        var existing: [TvBoxSubscription] = []
         if let data = defaults.data(forKey: subKey),
            let decoded = try? JSONDecoder().decode([TvBoxSubscription].self, from: data) {
-            customs = decoded.filter { !$0.isPreset }
+            existing = decoded.map { TvBoxSubscription(id: $0.id, name: $0.name, url: $0.url, isPreset: false) }
         }
-        subscriptions = [preset] + customs
-        let saved = defaults.string(forKey: activeSubKey) ?? Self.presetFanTaiYingId
-        activeSubscriptionId = subscriptions.contains(where: { $0.id == saved }) ? saved : Self.presetFanTaiYingId
+        if !defaults.bool(forKey: seededV2Key) {
+            let existingIds = Set(existing.map { $0.id })
+            let existingUrls = Set(existing.map { $0.url })
+            let toAdd = Self.defaultBuiltinSources.filter { !existingIds.contains($0.id) && !existingUrls.contains($0.url) }
+            let merged = toAdd + existing
+            if let data = try? JSONEncoder().encode(merged) {
+                defaults.set(data, forKey: subKey)
+            }
+            defaults.set(true, forKey: seededV2Key)
+            subscriptions = merged
+        } else {
+            subscriptions = existing
+        }
+        let saved = defaults.string(forKey: activeSubKey) ?? ""
+        activeSubscriptionId = subscriptions.first(where: { $0.id == saved })?.id
+            ?? subscriptions.first?.id
+            ?? Self.presetFanTaiYingId
 
         if let hData = defaults.data(forKey: historyKey),
            let hist = try? JSONDecoder().decode([TvBoxWatchHistory].self, from: hData) {
@@ -162,8 +191,8 @@ final class TvBoxRepository: ObservableObject {
             url: cleanUrl,
             isPreset: false
         )
-        let customs = subscriptions.filter { !$0.isPreset } + [item]
-        if let data = try? JSONEncoder().encode(customs) {
+        let all = subscriptions + [item]
+        if let data = try? JSONEncoder().encode(all) {
             defaults.set(data, forKey: subKey)
         }
         reload()
@@ -172,17 +201,16 @@ final class TvBoxRepository: ObservableObject {
     }
 
     func updateSubscription(_ id: String, name: String, url: String) {
-        guard id != Self.presetFanTaiYingId else { return }
         let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUrl.isEmpty else { return }
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let customs = subscriptions.filter { !$0.isPreset }.map { sub in
+        let all = subscriptions.map { sub in
             if sub.id == id {
                 return TvBoxSubscription(id: sub.id, name: cleanName.isEmpty ? sub.name : cleanName, url: cleanUrl, isPreset: false)
             }
             return sub
         }
-        if let data = try? JSONEncoder().encode(customs) {
+        if let data = try? JSONEncoder().encode(all) {
             defaults.set(data, forKey: subKey)
         }
         defaults.removeObject(forKey: cachePrefix + id)
@@ -190,16 +218,39 @@ final class TvBoxRepository: ObservableObject {
     }
 
     func deleteSubscription(_ id: String) {
-        guard id != Self.presetFanTaiYingId else { return }
-        let customs = subscriptions.filter { !$0.isPreset && $0.id != id }
-        if let data = try? JSONEncoder().encode(customs) {
+        let all = subscriptions.filter { $0.id != id }
+        if let data = try? JSONEncoder().encode(all) {
             defaults.set(data, forKey: subKey)
         }
         defaults.removeObject(forKey: cachePrefix + id)
-        if activeSubscriptionId == id {
-            selectSubscription(Self.presetFanTaiYingId)
+        if activeSubscriptionId == id, let first = all.first {
+            selectSubscription(first.id)
         }
         reload()
+    }
+
+    func collectHttpDirectSites(currentSites: [TvBoxSite]) async -> [TvBoxSite] {
+        var result = currentSites.filter { $0.isHttpDirectSupported }
+        var seen = Set(result.map { $0.effectiveApi })
+        for sub in subscriptions {
+            let cfg: TvBoxParsedConfig?
+            if let c = cachedConfig(for: sub.id) {
+                cfg = c
+            } else if sub.id.hasPrefix("builtin_") {
+                cfg = try? await loadConfig(sub: sub)
+            } else {
+                cfg = nil
+            }
+            if let sites = cfg?.sites {
+                for s in sites where s.isHttpDirectSupported {
+                    if seen.insert(s.effectiveApi).inserted {
+                        result.append(s)
+                    }
+                }
+            }
+            if result.count >= 20 { break }
+        }
+        return result
     }
 
     func savedActiveSiteKey() -> String {
@@ -233,7 +284,7 @@ final class TvBoxRepository: ObservableObject {
     func loadConfig(sub: TvBoxSubscription, overrideURL: String? = nil) async throws -> TvBoxParsedConfig {
         let target = (overrideURL?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? sub.url
         let candidates: [String]
-        if overrideURL == nil && sub.id == Self.presetFanTaiYingId {
+        if overrideURL == nil && sub.id == Self.presetFanTaiYingId && sub.url == Self.presetFanTaiYingURL {
             candidates = Self.fanTaiYingFallbacks
         } else {
             candidates = GitHubMirrorHelper.buildFallbackMirrorURLs(target) + [target]
@@ -444,6 +495,7 @@ final class TvBoxRepository: ObservableObject {
             let name = ((so["name"] as? String) ?? key).trimmingCharacters(in: .whitespacesAndNewlines)
             let type = (so["type"] as? Int) ?? 0
             let searchable = ((so["searchable"] as? Int) ?? 1) != 0
+            let ext = ((so["ext"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let playUrl = ((so["playUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return TvBoxSite(
                 key: key.isEmpty ? "site_\(idx)" : key,
@@ -451,6 +503,7 @@ final class TvBoxRepository: ObservableObject {
                 type: type,
                 api: api,
                 searchable: searchable,
+                ext: ext,
                 playUrl: playUrl
             )
         }
@@ -472,9 +525,9 @@ final class TvBoxRepository: ObservableObject {
         guard site.isHttpDirectSupported else {
             throw NSError(domain: "TvBox", code: -3, userInfo: [NSLocalizedDescriptionKey: "站点「\(site.name)」为插件扩展源"])
         }
-        let listRaw = (try? await httpGetText(urlStr: appendQuery(site.api, "ac=list"))) ?? ""
+        let listRaw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list"))) ?? ""
         let cats = parseCategories(raw: listRaw)
-        let detailRaw = (try? await httpGetText(urlStr: appendQuery(site.api, "ac=detail&pg=1"))) ?? ""
+        let detailRaw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&pg=1"))) ?? ""
         var items = parseVodList(raw: detailRaw, site: site)
         if items.isEmpty {
             items = parseVodList(raw: listRaw, site: site)
@@ -486,27 +539,27 @@ final class TvBoxRepository: ObservableObject {
         guard site.isHttpDirectSupported else { return [] }
         let enc = typeId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? typeId
         let q = typeId.isEmpty ? "ac=detail&pg=\(page)" : "ac=detail&t=\(enc)&pg=\(page)"
-        let raw = (try? await httpGetText(urlStr: appendQuery(site.api, q))) ?? ""
+        let raw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, q))) ?? ""
         let items = parseVodList(raw: raw, site: site)
         if !items.isEmpty { return items }
         let fbQ = typeId.isEmpty ? "ac=videolist&pg=\(page)" : "ac=videolist&t=\(enc)&pg=\(page)"
-        let fbRaw = (try? await httpGetText(urlStr: appendQuery(site.api, fbQ))) ?? ""
+        let fbRaw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, fbQ))) ?? ""
         return parseVodList(raw: fbRaw, site: site)
     }
 
     func searchSite(site: TvBoxSite, keyword: String, page: Int = 1) async -> [VodItem] {
         guard site.isHttpDirectSupported else { return [] }
         let wd = keyword.trimmingCharacters(in: .whitespacesAndNewlines).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
-        let raw = (try? await httpGetText(urlStr: appendQuery(site.api, "ac=detail&wd=\(wd)&pg=\(page)"))) ?? ""
+        let raw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&wd=\(wd)&pg=\(page)"))) ?? ""
         let items = parseVodList(raw: raw, site: site)
         if !items.isEmpty { return items }
-        let fb = (try? await httpGetText(urlStr: appendQuery(site.api, "ac=list&wd=\(wd)&pg=\(page)"))) ?? ""
+        let fb = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list&wd=\(wd)&pg=\(page)"))) ?? ""
         return parseVodList(raw: fb, site: site)
     }
 
     func fetchVodDetail(site: TvBoxSite, vodId: String) async throws -> VodDetail {
         let enc = vodId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? vodId
-        let raw = try await httpGetText(urlStr: appendQuery(site.api, "ac=detail&ids=\(enc)"))
+        let raw = try await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&ids=\(enc)"))
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("{"), let d = trimmed.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],

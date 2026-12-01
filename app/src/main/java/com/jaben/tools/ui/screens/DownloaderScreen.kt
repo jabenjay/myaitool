@@ -728,6 +728,7 @@ private fun DownloaderTaskCard(
     }
 
     val cardVisuals = LocalAppThemeVisuals.current
+    val canOpenFile = task.status == MultiDownloadStatus.COMPLETED && !task.savedUri.isNullOrBlank()
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (cardVisuals.isLiquidGlass) cardVisuals.cardContainerColor else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -736,6 +737,7 @@ private fun DownloaderTaskCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .liquidGlassSurface(14.dp)
+            .then(if (canOpenFile) Modifier.clickable { onOpenFile() } else Modifier)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -882,15 +884,6 @@ private fun DownloaderTaskCard(
                         modifier = Modifier.height(32.dp)
                     ) {
                         Text("Aria2推送", fontSize = 11.5.sp, maxLines = 1)
-                    }
-                }
-            } else if (task.status == MultiDownloadStatus.COMPLETED && !task.savedUri.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onOpenFile, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
-                        Text("打开文件", fontSize = 12.sp, maxLines = 1)
                     }
                 }
             }

@@ -24,10 +24,19 @@ data class TvBoxSite(
     val playUrl: String = "",
     val categories: List<String> = emptyList()
 ) {
+    val effectiveApi: String
+        get() = when {
+            api.startsWith("http://", ignoreCase = true) || api.startsWith("https://", ignoreCase = true) -> api
+            ext.startsWith("http://", ignoreCase = true) || ext.startsWith("https://", ignoreCase = true) -> ext
+            else -> api
+        }
+
     val isHttpDirectSupported: Boolean
-        get() = type == 0 || type == 1 || type == 4 ||
+        get() = (type == 0 || type == 1 || type == 4 ||
             api.startsWith("http://", ignoreCase = true) ||
-            api.startsWith("https://", ignoreCase = true)
+            api.startsWith("https://", ignoreCase = true) ||
+            ext.contains("provide/vod", ignoreCase = true)) &&
+            effectiveApi.startsWith("http", ignoreCase = true)
 }
 
 data class TvBoxParse(
