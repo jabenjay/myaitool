@@ -1310,7 +1310,50 @@ struct TvBoxView: View {
         let preferred = cfg.sites.first(where: { $0.key == saved })
             ?? cfg.sites.first(where: { $0.isHttpDirectSupported })
             ?? cfg.sites.first
-        if let preferred { selectSite(preferred) }
+        var httpCandidates: [TvBoxSite] = []
+        if let p = preferred, p.isHttpDirectSupported {
+            httpCandidates.append(p)
+        }
+        for s in cfg.sites where s.isHttpDirectSupported && s.key != preferred?.key {
+            httpCandidates.append(s)
+        }
+        guard !httpCandidates.isEmpty else {
+            if let preferred { selectSite(preferred) }
+            return
+        }
+        activeSite = httpCandidates[0]
+        selectedCategoryId = ""
+        Task {
+            isLoadingVod = true
+            vodMessage = nil
+            var matched = false
+            for candidate in httpCandidates {
+                activeSite = candidate
+                if let (cats, items) = try? await repo.fetchHomeAndCategories(site: candidate), !items.isEmpty {
+                    repo.saveActiveSiteKey(candidate.key)
+                    categories = cats
+                    vodItems = items
+                    vodMessage = nil
+                    matched = true
+                    break
+                }
+            }
+            if !matched {
+                if let fallback = preferred ?? cfg.sites.first, !fallback.isHttpDirectSupported {
+                    activeSite = fallback
+                    repo.saveActiveSiteKey(fallback.key)
+                    categories = [VodCategory(typeId: "tv", typeName: "热门剧集"), VodCategory(typeId: "movie", typeName: "热门电影")]
+                    selectedCategoryId = "tv"
+                    vodItems = await repo.fetchDoubanHot(type: "tv")
+                    vodMessage = "当前站点「\(fallback.name)」为插件扩展源；下方展示热门片单，点击影片可聚合搜索站内可直连片源。"
+                } else {
+                    categories = []
+                    vodItems = []
+                    vodMessage = "该站点暂无返回影片，可尝试搜索或切换站点"
+                }
+            }
+            isLoadingVod = false
+        }
     }
 
     private func selectSite(_ site: TvBoxSite) {
@@ -1373,11 +1416,17 @@ struct TvBoxView: View {
             } else {
                 orderedSites = httpSites
             }
-            var results = await repo.searchSitesConcurrently(sites: orderedSites, keyword: q)
+            var results = await repo.searchSitesConcurrently(sites: orderedSites, keyword: q) { partial in
+                if activeSearchKeyword == q && !partial.isEmpty {
+                    searchResultItems = partial
+                }
+            }
             if results.isEmpty {
                 results = await repo.searchDoubanSuggest(query: q)
             }
-            searchResultItems = results
+            if activeSearchKeyword == q {
+                searchResultItems = results
+            }
             isSearchingVod = false
         }
     }

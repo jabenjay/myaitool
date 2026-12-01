@@ -481,6 +481,25 @@ object NovelReaderManager {
         saveBookshelf(context, list)
     }
 
+    fun updateBookCustomInfo(
+        context: Context,
+        bookId: String,
+        newTitle: String,
+        newCoverUrl: String
+    ) {
+        val cleanTitle = newTitle.trim()
+        val cleanCover = newCoverUrl.trim()
+        val list = getBookshelf(context).map { entry ->
+            if (entry.id == bookId) {
+                entry.copy(
+                    bookTitle = cleanTitle.ifBlank { entry.bookTitle },
+                    coverUrl = cleanCover
+                )
+            } else entry
+        }
+        saveBookshelf(context, list)
+    }
+
     suspend fun fetchChapter(urlStr: String): NovelChapterData? = withContext(Dispatchers.IO) {
         runCatching {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {

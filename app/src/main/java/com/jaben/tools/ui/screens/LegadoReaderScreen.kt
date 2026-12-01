@@ -155,6 +155,27 @@ fun LegadoReaderScreen(
 
     var bookshelf by remember { mutableStateOf<List<NovelBookEntry>>(emptyList()) }
     var shelfMenuBook by remember { mutableStateOf<NovelBookEntry?>(null) }
+    var editingShelfBook by remember { mutableStateOf<NovelBookEntry?>(null) }
+    var editBookTitleDraft by remember { mutableStateOf("") }
+    var editBookCoverDraft by remember { mutableStateOf("") }
+    val coverImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        val target = editingShelfBook
+        if (uri != null && target != null) {
+            runCatching {
+                val dir = java.io.File(context.filesDir, "book_covers").apply { mkdirs() }
+                val safeName = target.id.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                val dest = java.io.File(dir, "${safeName}_${System.currentTimeMillis()}.jpg")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (dest.exists() && dest.length() > 0L) {
+                    editBookCoverDraft = "file://${dest.absolutePath}"
+                }
+            }
+        }
+    }
 
     BackHandler(enabled = selectedTab == 0 && (searchResults.isNotEmpty() || searchQuery.isNotEmpty())) {
         searchResults = emptyList()
@@ -2008,6 +2029,21 @@ fun LegadoReaderScreen(
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                editBookTitleDraft = entry.bookTitle
+                                editBookCoverDraft = entry.coverUrl
+                                editingShelfBook = entry
+                                shelfMenuBook = null
+                            }
+                    ) {
+                        Text("自定义书名与封面", fontSize = 14.5.sp, modifier = Modifier.padding(14.dp))
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
                         color = Color(0xFFEF4444).copy(alpha = 0.10f),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2028,6 +2064,63 @@ fun LegadoReaderScreen(
             },
             confirmButton = {
                 TextButton(onClick = { shelfMenuBook = null }) { Text("取消") }
+            }
+        )
+    }
+
+    editingShelfBook?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingShelfBook = null },
+            title = { Text("自定义书名与封面") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = editBookTitleDraft,
+                        onValueChange = { editBookTitleDraft = it },
+                        label = { Text("书籍名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = editBookCoverDraft,
+                            onValueChange = { editBookCoverDraft = it },
+                            label = { Text("封面链接或本地图片") },
+                            placeholder = { Text("留空则使用默认封面") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            onClick = { coverImagePicker.launch("image/*") },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text("选图", maxLines = 1)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        NovelReaderManager.updateBookCustomInfo(
+                            context = context,
+                            bookId = target.id,
+                            newTitle = editBookTitleDraft,
+                            newCoverUrl = editBookCoverDraft
+                        )
+                        reloadBookshelf()
+                        editingShelfBook = null
+                    }
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingShelfBook = null }) { Text("取消") }
             }
         )
     }
@@ -2103,6 +2196,10 @@ private fun HotBookCoverThumb(
         bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             fun tryDecode(url: String): android.graphics.Bitmap? {
                 if (url.isBlank()) return null
+                if (url.startsWith("file://") || url.startsWith("/")) {
+                    val path = url.removePrefix("file://")
+                    return runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+                }
                 val tryUrls = if (url.startsWith("http://")) {
                     listOf("https://" + url.removePrefix("http://"), url)
                 } else listOf(url)

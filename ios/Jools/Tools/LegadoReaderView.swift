@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import UniformTypeIdentifiers
 
 struct LegadoReaderView: View {
@@ -27,6 +28,10 @@ struct LegadoReaderView: View {
     @State private var isLoadingHotRank = false
 
     @State private var bookshelf: [NovelBookEntry] = []
+    @State private var editingShelfBook: NovelBookEntry? = nil
+    @State private var editBookTitleDraft: String = ""
+    @State private var editBookCoverDraft: String = ""
+    @State private var pickedCoverItem: PhotosPickerItem? = nil
     @State private var showSourcesSheet = false
     @State private var settingsTab = 0
     @State private var searchThreads: Int = LegadoBookSourceManager.shared.getSearchThreads()
@@ -118,6 +123,56 @@ struct LegadoReaderView: View {
         }
         .onChange(of: selectedTab) { _, tab in
             if tab == 1 { reloadBookshelf() }
+        }
+        .sheet(item: $editingShelfBook) { target in
+            NavigationStack {
+                Form {
+                    Section("书籍名称") {
+                        TextField("输入书籍名称", text: $editBookTitleDraft)
+                    }
+                    Section("书籍封面") {
+                        TextField("输入封面图片链接（留空用默认封面）", text: $editBookCoverDraft)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                        PhotosPicker(selection: $pickedCoverItem, matching: .images) {
+                            Label("从相册选择封面图片", systemImage: "photo.on.rectangle")
+                        }
+                    }
+                }
+                .navigationTitle("自定义书名与封面")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { editingShelfBook = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            NovelReaderManager.shared.updateBookCustomInfo(
+                                bookId: target.id,
+                                newTitle: editBookTitleDraft,
+                                newCoverUrl: editBookCoverDraft
+                            )
+                            reloadBookshelf()
+                            editingShelfBook = nil
+                        }
+                    }
+                }
+                .onChange(of: pickedCoverItem) { _, newItem in
+                    guard let newItem else { return }
+                    Task {
+                        if let data = try? await newItem.loadTransferable(type: Data.self) {
+                            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+                            let dir = docs.appendingPathComponent("book_covers", isDirectory: true)
+                            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                            let safe = target.id.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+                            let dest = dir.appendingPathComponent("\(safe)_\(Int(Date().timeIntervalSince1970)).jpg")
+                            try? data.write(to: dest)
+                            editBookCoverDraft = dest.absoluteString
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
         }
         .sheet(item: $activeDetailBook) { book in
             bookDetailSheet(book: book)
@@ -512,6 +567,15 @@ struct LegadoReaderView: View {
                 } label: {
                     Label("打开原网页", systemImage: "safari")
                 }
+            }
+
+            Button {
+                editBookTitleDraft = item.bookTitle
+                editBookCoverDraft = item.coverUrl ?? ""
+                pickedCoverItem = nil
+                editingShelfBook = item
+            } label: {
+                Label("自定义书名与封面", systemImage: "square.and.pencil")
             }
 
             Button(role: .destructive) {
@@ -1422,7 +1486,11 @@ private struct SmartCoverThumbView: View {
         let effective = resolvedUrl.isEmpty ? coverUrl : resolvedUrl
         let httpsUrl = effective.hasPrefix("http://") ? "https://" + effective.dropFirst(7) : effective
         Group {
-            if let url = URL(string: httpsUrl), !httpsUrl.isEmpty {
+            if effective.hasPrefix("file://"),
+               let fileUrl = URL(string: effective),
+               let uiImg = UIImage(contentsOfFile: fileUrl.path) {
+                Image(uiImage: uiImg).resizable().scaledToFill()
+            } else if let url = URL(string: httpsUrl), !httpsUrl.isEmpty {
                 AsyncImage(url: url) { phase in
                     if let img = phase.image {
                         img.resizable().scaledToFill()

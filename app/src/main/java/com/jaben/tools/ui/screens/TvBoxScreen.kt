@@ -380,7 +380,53 @@ fun TvBoxScreen(
         val preferred = cfg.sites.firstOrNull { it.key == savedKey }
             ?: cfg.sites.firstOrNull { it.isHttpDirectSupported }
             ?: cfg.sites.firstOrNull()
-        selectAndLoadSite(preferred)
+        val httpCandidates = buildList {
+            if (preferred != null && preferred.isHttpDirectSupported) add(preferred)
+            cfg.sites.filter { it.isHttpDirectSupported && it.key != preferred?.key }.forEach { add(it) }
+        }
+        if (httpCandidates.isEmpty()) {
+            selectAndLoadSite(preferred)
+            return
+        }
+        activeSite = httpCandidates.first()
+        selectedCategoryId = ""
+        currentPage = 1
+        scope.launch {
+            isLoadingVod = true
+            vodMessage = null
+            var matched = false
+            for (candidate in httpCandidates) {
+                activeSite = candidate
+                val res = runCatching { repo.fetchHomeAndCategories(candidate) }
+                if (res.isSuccess) {
+                    val (cats, items) = res.getOrThrow()
+                    if (items.isNotEmpty()) {
+                        repo.saveActiveSiteKey(candidate.key)
+                        categories = cats
+                        vodItems = items
+                        vodMessage = null
+                        matched = true
+                        break
+                    }
+                }
+            }
+            if (!matched) {
+                val fallback = preferred ?: cfg.sites.firstOrNull()
+                if (fallback != null && !fallback.isHttpDirectSupported) {
+                    activeSite = fallback
+                    repo.saveActiveSiteKey(fallback.key)
+                    categories = listOf(VodCategory("tv", "热门剧集"), VodCategory("movie", "热门电影"))
+                    selectedCategoryId = "tv"
+                    vodItems = repo.fetchDoubanHot("tv")
+                    vodMessage = null
+                } else {
+                    categories = emptyList()
+                    vodItems = emptyList()
+                    vodMessage = "该站点暂无返回影片，可尝试搜索或切换站点"
+                }
+            }
+            isLoadingVod = false
+        }
     }
 
     fun loadSubscription(sub: TvBoxSubscription, subRepo: TvBoxRepoEntry? = null) {
@@ -586,9 +632,22 @@ fun TvBoxScreen(
             } else {
                 httpSites
             }
-            val results = repo.searchSitesConcurrently(orderedSites, q, tvSearchThreads)
+            val results = repo.searchSitesConcurrently(
+                sites = orderedSites,
+                keyword = q,
+                threads = tvSearchThreads,
+                onPartialResults = { partial ->
+                    withContext(Dispatchers.Main) {
+                        if (activeSearchKeyword == q && partial.isNotEmpty()) {
+                            searchResultItems = partial
+                        }
+                    }
+                }
+            )
             val finalResults = if (results.isEmpty()) repo.searchDoubanSuggest(q) else results
-            searchResultItems = finalResults
+            if (activeSearchKeyword == q) {
+                searchResultItems = finalResults
+            }
             isSearching = false
         }
     }

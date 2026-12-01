@@ -441,6 +441,19 @@ final class NovelReaderManager {
         saveBookshelf(list)
     }
 
+    func updateBookCustomInfo(bookId: String, newTitle: String, newCoverUrl: String) {
+        let cleanTitle = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCover = newCoverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        var list = getBookshelf()
+        for idx in list.indices where list[idx].id == bookId {
+            if !cleanTitle.isEmpty {
+                list[idx].bookTitle = cleanTitle
+            }
+            list[idx].coverUrl = cleanCover.isEmpty ? nil : cleanCover
+        }
+        saveBookshelf(list)
+    }
+
     func fetchChapter(urlStr: String) async -> NovelChapterData? {
         guard let url = URL(string: urlStr) else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 12)

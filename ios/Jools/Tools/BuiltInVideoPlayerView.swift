@@ -112,7 +112,6 @@ struct BuiltInVideoPlayerView: View {
     let onClose: () -> Void
     let onDownload: (String) -> Void
 
-    @StateObject private var danmakuMgr = TvBoxDanmakuManager.shared
 
     @State private var player: AVPlayer?
     @State private var isPlaying = true
@@ -143,12 +142,6 @@ struct BuiltInVideoPlayerView: View {
     @State private var longPressSeekMode: Int = 0 // -1 rewind 3x, 1 forward 3x, 0 none
     @State private var wasPlayingBeforeLongPress: Bool = true
     @State private var rewindTimer: Timer? = nil
-
-    // Danmaku state
-    @State private var danmakuEnabled: Bool = true
-    @State private var danmakuComments: [DanmakuComment] = []
-    @State private var danmakuLabel: String = ""
-    @State private var showDanmakuSearchSheet: Bool = false
 
     private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
@@ -199,18 +192,6 @@ struct BuiltInVideoPlayerView: View {
                 } else {
                     Color.black.frame(width: w, height: h)
                     ProgressView().tint(.white)
-                }
-
-                if danmakuEnabled && !danmakuComments.isEmpty {
-                    TvBoxDanmakuCanvasView(
-                        comments: danmakuComments,
-                        currentTimeSec: currentSec,
-                        settings: danmakuMgr.settings,
-                        isPlaying: isPlaying,
-                        playbackRate: longPressSeekMode > 0 ? 3.0 : playbackSpeed
-                    )
-                    .frame(width: w, height: h)
-                    .allowsHitTesting(false)
                 }
 
                 if longPressSeekMode != 0 {
@@ -294,10 +275,10 @@ struct BuiltInVideoPlayerView: View {
                                     Text(aspectMode.rawValue)
                                         .font(.system(size: 11, weight: .semibold))
                                         .lineLimit(1)
-                                        .foregroundColor(aspectMode == .fit ? .white : .cyan)
+                                        .foregroundColor(.white)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(Color.white.opacity(0.2))
+                                        .background(Color.white.opacity(aspectMode == .fit ? 0.2 : 0.32))
                                         .clipShape(Capsule())
                                 }
                                 Button {
@@ -357,19 +338,6 @@ struct BuiltInVideoPlayerView: View {
                                         .clipShape(Circle())
                                 }
 
-                                Text("弹")
-                                    .font(.system(size: isFullscreen ? 14 : 10, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .frame(width: isFullscreen ? 40 : 24, height: isFullscreen ? 40 : 24)
-                                    .background(danmakuEnabled ? Color.accentColor : Color.black.opacity(0.45))
-                                    .clipShape(Circle())
-                                    .contentShape(Circle())
-                                    .onTapGesture {
-                                        danmakuEnabled.toggle()
-                                    }
-                                    .onLongPressGesture(minimumDuration: 0.4) {
-                                        showDanmakuSearchSheet = true
-                                    }
                             }
                             .padding(.trailing, isFullscreen ? 28 : 6)
                         }
@@ -474,20 +442,8 @@ struct BuiltInVideoPlayerView: View {
         }
         .background((isFullscreen ? Color.black : Color.clear).ignoresSafeArea())
         .statusBarHidden(isFullscreen)
-        .sheet(isPresented: $showDanmakuSearchSheet) {
-            TvBoxDanmakuSearchSheet(
-                initialKeyword: Self.extractCleanTitleAndEp(pageTitle).title,
-                danmakuMgr: danmakuMgr
-            ) { label, comments in
-                danmakuLabel = label
-                danmakuComments = comments
-                danmakuEnabled = true
-                showDanmakuSearchSheet = false
-            }
-        }
         .onAppear {
             startPlayer()
-            autoLoadDanmaku()
         }
         .onDisappear {
             stopLongPressSeek()
@@ -533,20 +489,6 @@ struct BuiltInVideoPlayerView: View {
         } else {
             p.pause()
             isPlaying = false
-        }
-    }
-
-    private func autoLoadDanmaku() {
-        let parsed = Self.extractCleanTitleAndEp(pageTitle)
-        guard !parsed.title.isEmpty else { return }
-        Task {
-            let (lbl, comments) = await danmakuMgr.autoFetchDanmaku(
-                vodTitle: parsed.title,
-                episodeName: parsed.epHint,
-                episodeIndex: max(0, parsed.epNum - 1)
-            )
-            danmakuLabel = lbl
-            danmakuComments = comments
         }
     }
 

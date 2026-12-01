@@ -255,34 +255,34 @@ final class TvBoxRepository: ObservableObject {
     }
 
     func collectHttpDirectSites(currentSites: [TvBoxSite]) async -> [TvBoxSite] {
-        var result = currentSites.filter { $0.isHttpDirectSupported }
+        var result = currentSites.filter { $0.isHttpDirectSupported && $0.searchable }
         var seen = Set(result.map { $0.effectiveApi })
+        for s in Self.builtinDirectCmsSites {
+            if seen.insert(s.effectiveApi).inserted {
+                result.append(s)
+            }
+        }
         for sub in subscriptions {
             let cfg: TvBoxParsedConfig?
             if let c = cachedConfig(for: sub.id) {
                 cfg = c
             } else if sub.id == Self.builtinCmsDirectId || sub.url == "builtin://cms_direct" {
                 cfg = TvBoxParsedConfig(repos: [], sites: Self.builtinDirectCmsSites, parses: [])
-            } else if sub.id.hasPrefix("builtin_") && result.count < 10 {
+            } else if sub.id.hasPrefix("builtin_") && result.count < 16 {
                 cfg = try? await loadConfig(sub: sub)
             } else {
                 cfg = nil
             }
             if let sites = cfg?.sites {
-                for s in sites where s.isHttpDirectSupported {
+                for s in sites where s.isHttpDirectSupported && s.searchable {
                     if seen.insert(s.effectiveApi).inserted {
                         result.append(s)
                     }
                 }
             }
-            if result.count >= 24 { break }
+            if result.count >= 80 { break }
         }
-        for s in Self.builtinDirectCmsSites {
-            if seen.insert(s.effectiveApi).inserted {
-                result.append(s)
-            }
-        }
-        return result
+        return Array(result.prefix(80))
     }
 
     func setSearchThreads(_ value: Int) {
@@ -291,10 +291,18 @@ final class TvBoxRepository: ObservableObject {
         defaults.set(clamped, forKey: "tvbox_search_threads")
     }
 
-    func searchSitesConcurrently(sites: [TvBoxSite], keyword: String, threads: Int? = nil) async -> [VodItem] {
-        let targets = Array(sites.filter { $0.isHttpDirectSupported }.prefix(24))
+    func searchSitesConcurrently(
+        sites: [TvBoxSite],
+        keyword: String,
+        threads: Int? = nil,
+        onPartial: (@MainActor @Sendable ([VodItem]) -> Void)? = nil
+    ) async -> [VodItem] {
+        let targets = Array(sites.filter { $0.isHttpDirectSupported && $0.searchable }.prefix(80))
         guard !targets.isEmpty else { return [] }
         let limit = max(1, min(32, threads ?? searchThreads))
+        let normKw = normalizeSearchText(keyword)
+        let deadline = Date().addingTimeInterval(11.0)
+
         return await withTaskGroup(of: [VodItem].self) { group in
             var idx = 0
             while idx < min(limit, targets.count) {
@@ -305,8 +313,20 @@ final class TvBoxRepository: ObservableObject {
                 idx += 1
             }
             var combined: [VodItem] = []
+            var lastEmit = Date.distantPast
             while let part = await group.next() {
-                combined.append(contentsOf: part)
+                if !part.isEmpty {
+                    combined.append(contentsOf: part)
+                    if let onPartial, Date().timeIntervalSince(lastEmit) >= 0.25 {
+                        lastEmit = Date()
+                        let ranked = self.rankSearchResults(combined, normKw: normKw)
+                        await onPartial(ranked)
+                    }
+                }
+                if Date() >= deadline {
+                    group.cancelAll()
+                    break
+                }
                 if idx < targets.count {
                     let nextSite = targets[idx]
                     group.addTask {
@@ -315,15 +335,22 @@ final class TvBoxRepository: ObservableObject {
                     idx += 1
                 }
             }
-            let normKw = self.normalizeSearchText(keyword)
-            guard !normKw.isEmpty else { return combined }
-            return combined.compactMap { item -> (VodItem, Int)? in
-                let score = self.scoreSearchRelevance(item: item, normKw: normKw)
-                return score > 0 ? (item, score) : nil
+            let finalRanked = self.rankSearchResults(combined, normKw: normKw)
+            if let onPartial {
+                await onPartial(finalRanked)
             }
-            .sorted { $0.1 > $1.1 }
-            .map { $0.0 }
+            return finalRanked
         }
+    }
+
+    private func rankSearchResults(_ items: [VodItem], normKw: String) -> [VodItem] {
+        guard !normKw.isEmpty else { return items }
+        return items.compactMap { item -> (VodItem, Int)? in
+            let score = scoreSearchRelevance(item: item, normKw: normKw)
+            return score > 0 ? (item, score) : nil
+        }
+        .sorted { $0.1 > $1.1 }
+        .map { $0.0 }
     }
 
     private func normalizeSearchText(_ text: String) -> String {
@@ -335,23 +362,28 @@ final class TvBoxRepository: ObservableObject {
     private func scoreSearchRelevance(item: VodItem, normKw: String) -> Int {
         guard !normKw.isEmpty else { return 1 }
         let normTitle = normalizeSearchText(item.vodName)
-        guard !normTitle.isEmpty else { return 0 }
-        if normTitle == normKw { return 1000 }
-        if normTitle.hasPrefix(normKw) {
-            return 850 - min(100, normTitle.count - normKw.count)
+        if !normTitle.isEmpty {
+            if normTitle == normKw { return 1000 }
+            if normTitle.hasPrefix(normKw) {
+                return 850 - min(100, normTitle.count - normKw.count)
+            }
+            if normTitle.contains(normKw) {
+                return 700 - min(150, normTitle.count - normKw.count)
+            }
+            if normKw.count >= 2 && normKw.contains(normTitle) && normTitle.count >= 2 {
+                return 450
+            }
+            let kwChars = Set(normKw)
+            let titleChars = Set(normTitle)
+            let matchCount = kwChars.filter { titleChars.contains($0) }.count
+            let ratio = Double(matchCount) / Double(max(1, kwChars.count))
+            if normKw.count >= 2 && ratio >= 0.60 {
+                return Int(ratio * 350.0)
+            }
         }
-        if normTitle.contains(normKw) {
-            return 700 - min(150, normTitle.count - normKw.count)
-        }
-        if normKw.count >= 2 && normKw.contains(normTitle) && normTitle.count >= 2 {
-            return 450
-        }
-        let kwChars = Set(normKw)
-        let titleChars = Set(normTitle)
-        let matchCount = kwChars.filter { titleChars.contains($0) }.count
-        let ratio = Double(matchCount) / Double(max(1, kwChars.count))
-        if normKw.count >= 2 && ratio >= 0.65 {
-            return Int(ratio * 350.0)
+        let normExtra = normalizeSearchText("\(item.vodActor) \(item.vodDirector) \(item.vodRemarks)")
+        if normExtra.contains(normKw) {
+            return 320
         }
         return 0
     }
@@ -676,20 +708,20 @@ final class TvBoxRepository: ObservableObject {
     }
 
     func searchSite(site: TvBoxSite, keyword: String, page: Int = 1) async -> [VodItem] {
-        guard site.isHttpDirectSupported else { return [] }
+        guard site.isHttpDirectSupported, site.searchable else { return [] }
         let wd = keyword.trimmingCharacters(in: .whitespacesAndNewlines).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
         if site.isAppYsV2 {
             let base = site.effectiveApi.hasSuffix("/") ? site.effectiveApi : site.effectiveApi + "/"
-            let raw = (try? await httpGetText(urlStr: base + "search?text=\(wd)&pg=\(page)", timeout: 6)) ?? ""
+            let raw = (try? await httpGetText(urlStr: base + "search?text=\(wd)&pg=\(page)", timeout: 4.5)) ?? ""
             return parseVodList(raw: raw, site: site)
         }
-        let raw = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&wd=\(wd)&pg=\(page)"), timeout: 6)) ?? ""
+        // 请求失败/超时直接放弃，避免对死站串行等待多次超时
+        guard let raw = try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=detail&wd=\(wd)&pg=\(page)"), timeout: 4.5) else {
+            return []
+        }
         let items = parseVodList(raw: raw, site: site)
         if !items.isEmpty { return items }
-        let vl = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=videolist&wd=\(wd)&pg=\(page)"), timeout: 6)) ?? ""
-        let vlItems = parseVodList(raw: vl, site: site)
-        if !vlItems.isEmpty { return vlItems }
-        let fb = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list&wd=\(wd)&pg=\(page)"), timeout: 6)) ?? ""
+        let fb = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list&wd=\(wd)&pg=\(page)"), timeout: 4.5)) ?? ""
         return parseVodList(raw: fb, site: site)
     }
 
