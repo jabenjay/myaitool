@@ -52,6 +52,7 @@ class TvBoxRepository(context: Context) {
         private const val KEY_CACHED_CONFIG_PREFIX = "tvbox_cached_cfg_"
         private const val KEY_HISTORY = "tvbox_watch_history"
         private const val KEY_ACTIVE_SITE_KEY = "tvbox_active_site_key"
+        private const val KEY_ACTIVE_REPO_URL = "tvbox_active_repo_url"
         const val BUILTIN_CMS_DIRECT_ID = "builtin_cms_direct"
 
         val BUILTIN_DIRECT_CMS_SITES = listOf(
@@ -172,6 +173,12 @@ class TvBoxRepository(context: Context) {
 
     fun saveActiveSiteKey(key: String) {
         prefs.edit().putString(KEY_ACTIVE_SITE_KEY, key).apply()
+    }
+
+    fun getSavedActiveRepoUrl(): String = prefs.getString(KEY_ACTIVE_REPO_URL, "").orEmpty()
+
+    fun saveActiveRepoUrl(url: String) {
+        prefs.edit().putString(KEY_ACTIVE_REPO_URL, url).apply()
     }
 
     suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> {

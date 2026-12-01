@@ -7,14 +7,20 @@ struct DownloaderView: View {
 
     @StateObject private var engine = UniversalDownloaderEngine.shared
 
-    @State private var selectedMode: DownloaderSourceMode = .directLink
+    @State private var selectedMode: DownloaderSourceMode = {
+        let raw = UserDefaults.standard.string(forKey: "jools_downloader_mode") ?? ""
+        return DownloaderSourceMode(rawValue: raw) ?? .directLink
+    }()
     @State private var linkInput: String = ""
     @State private var customFileName: String = ""
-    @State private var threadCount: Int = 8
+    @State private var threadCount: Int = {
+        let v = UserDefaults.standard.integer(forKey: "jools_downloader_threads")
+        return (v >= 1 && v <= 64) ? v : 8
+    }()
     @State private var customDirURL: URL? = nil
     @State private var showDirPicker = false
 
-    @State private var filterTab: Int = 0 // 0: 全部, 1: 进行中, 2: 已完成
+    @State private var filterTab: Int = 0 // 0: 进行中, 1: 已下载
     @State private var isParsing = false
     @State private var parseError: String? = nil
     @State private var parsedMedia: [ParsedMediaCandidate] = []
@@ -25,6 +31,7 @@ struct DownloaderView: View {
     @State private var shareFileURL: URL? = nil
     @State private var toastMsg: String? = nil
     @State private var isSelectionMode = false
+    @State private var isInputCardCollapsed = false
     @State private var selectedTaskIds: Set<String> = []
     @State private var pendingDeleteIds: Set<String> = []
     @State private var showDeleteConfirm = false
@@ -32,9 +39,8 @@ struct DownloaderView: View {
 
     private var filteredTasks: [MultiDownloadTask] {
         switch filterTab {
-        case 1: return engine.tasks.filter { $0.status == .downloading || $0.status == .paused }
-        case 2: return engine.tasks.filter { $0.status == .completed }
-        default: return engine.tasks
+        case 1: return engine.tasks.filter { $0.status == .completed }
+        default: return engine.tasks.filter { $0.status != .completed }
         }
     }
 
@@ -44,11 +50,16 @@ struct DownloaderView: View {
             if selectedMode == .webParsers {
                 onlineParsersList
             } else {
-                inputCard
+                if !isSelectionMode && !isInputCardCollapsed {
+                    inputCard
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 filterTabBar
                 taskListSection
             }
         }
+        .animation(.easeInOut(duration: 0.22), value: isSelectionMode)
+        .animation(.easeInOut(duration: 0.22), value: isInputCardCollapsed)
         .scrollContentBackground(.hidden)
         .joolsPageBackground(prefs)
         .navigationTitle("全能下载器")
@@ -59,6 +70,7 @@ struct DownloaderView: View {
                     ForEach(DownloaderSourceMode.allCases) { mode in
                         Button {
                             selectedMode = mode
+                            UserDefaults.standard.set(mode.rawValue, forKey: "jools_downloader_mode")
                             parseError = nil
                             parsedMedia = []
                         } label: {
@@ -201,6 +213,7 @@ struct DownloaderView: View {
                         ForEach([1, 4, 8, 16, 32, 64], id: \.self) { n in
                             Button {
                                 threadCount = n
+                                UserDefaults.standard.set(n, forKey: "jools_downloader_threads")
                             } label: {
                                 Text(n == 32 ? "32线程（推荐高速）" : (n == 64 ? "64线程（极限并发）" : "\(n)线程"))
                             }
@@ -341,13 +354,12 @@ struct DownloaderView: View {
     }
 
     private var filterTabBar: some View {
-        let activeCount = engine.tasks.filter { $0.status == .downloading || $0.status == .paused }.count
+        let activeCount = engine.tasks.filter { $0.status != .completed }.count
         let doneCount = engine.tasks.filter { $0.status == .completed }.count
         return VStack(spacing: 8) {
             Picker("", selection: $filterTab) {
-                Text("全部 (\(engine.tasks.count))").tag(0)
-                Text("进行中 (\(activeCount))").tag(1)
-                Text("已完成 (\(doneCount))").tag(2)
+                Text("进行中 (\(activeCount))").tag(0)
+                Text("已下载 (\(doneCount))").tag(1)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 14)
@@ -412,6 +424,16 @@ struct DownloaderView: View {
                     }
                 }
                 .listStyle(.plain)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 20)
+                        .onChanged { value in
+                            if value.translation.height < -24 && filteredTasks.count >= 4 {
+                                isInputCardCollapsed = true
+                            } else if value.translation.height > 28 {
+                                isInputCardCollapsed = false
+                            }
+                        }
+                )
             }
         }
     }
@@ -478,6 +500,15 @@ struct DownloaderView: View {
                         }
                         .buttonStyle(.borderless)
                     }
+                }
+                if !task.url.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = task.url
+                        toastMsg = "已复制下载链接"
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .buttonStyle(.borderless)
                 }
                 Button(role: .destructive) {
                     pendingDeleteIds = [task.id]

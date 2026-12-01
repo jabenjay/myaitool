@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1427,6 +1428,57 @@ fun LegadoReaderScreen(
                 }
             },
             text = {
+                LaunchedEffect(draggingKey) {
+                    val activeKey = draggingKey ?: return@LaunchedEffect
+                    while (draggingKey == activeKey) {
+                        val layoutInfo = listState.layoutInfo
+                        val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }
+                        if (curInfo != null) {
+                            val vpStart = layoutInfo.viewportStartOffset.toFloat()
+                            val vpEnd = layoutInfo.viewportEndOffset.toFloat()
+                            val edgeZone = ((vpEnd - vpStart) * 0.18f).coerceIn(48f, 120f)
+                            val visualTop = curInfo.offset.toFloat() + dragOffsetY
+                            val visualBottom = visualTop + curInfo.size.toFloat()
+                            val scrollDelta = when {
+                                visualBottom > vpEnd - edgeZone && listState.canScrollForward -> {
+                                    val ratio = ((visualBottom - (vpEnd - edgeZone)) / edgeZone).coerceIn(0.15f, 1f)
+                                    14f * ratio
+                                }
+                                visualTop < vpStart + edgeZone && listState.canScrollBackward -> {
+                                    val ratio = ((vpStart + edgeZone - visualTop) / edgeZone).coerceIn(0.15f, 1f)
+                                    -14f * ratio
+                                }
+                                else -> 0f
+                            }
+                            if (scrollDelta != 0f) {
+                                val consumed = listState.scrollBy(scrollDelta)
+                                if (consumed != 0f) {
+                                    val curIdx = orderedSubscriptions.indexOfFirst { it.key == activeKey }
+                                    if (curIdx >= 0) {
+                                        dragOffsetY += consumed
+                                        val step = curInfo.size.toFloat() + layoutInfo.mainAxisItemSpacing.toFloat()
+                                        if (dragOffsetY > step * 0.55f && curIdx < orderedSubscriptions.lastIndex) {
+                                            val mutable = orderedSubscriptions.toMutableList()
+                                            val moved = mutable.removeAt(curIdx)
+                                            mutable.add(curIdx + 1, moved)
+                                            orderedSubscriptions = mutable
+                                            dragOffsetY -= step
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        } else if (dragOffsetY < -step * 0.55f && curIdx > 0) {
+                                            val mutable = orderedSubscriptions.toMutableList()
+                                            val moved = mutable.removeAt(curIdx)
+                                            mutable.add(curIdx - 1, moved)
+                                            orderedSubscriptions = mutable
+                                            dragOffsetY += step
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        kotlinx.coroutines.delay(16L)
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(vertical = 4.dp),

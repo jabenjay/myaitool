@@ -311,6 +311,10 @@ final class PushGitEngine: ObservableObject {
         }
     }
 
+    func cancelWorkflowRun(_ pat: String, repo: String, runId: Int64) async throws {
+        _ = try await apiRequest(method: "POST", urlStr: "https://api.github.com/repos/\(repo)/actions/runs/\(runId)/cancel", pat: pat, body: Data("{}".utf8))
+    }
+
     func getWorkflowRun(_ pat: String, repo: String, runId: Int64) async throws -> WorkflowRunInfo {
         let data = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/actions/runs/\(runId)", pat: pat, body: nil)
         guard let r = try JSONSerialization.jsonObject(with: data) as? [String: Any],

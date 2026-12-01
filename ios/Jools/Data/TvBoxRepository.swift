@@ -140,6 +140,7 @@ final class TvBoxRepository: ObservableObject {
     private let historyKey = "jools_tvbox_history"
     private let cachePrefix = "jools_tvbox_cfg_"
     private let activeSiteKey = "jools_tvbox_active_site"
+    private let activeRepoUrlKey = "jools_tvbox_active_repo_url"
 
     static let builtinCmsDirectId = "builtin_cms_direct"
 
@@ -196,6 +197,11 @@ final class TvBoxRepository: ObservableObject {
         activeSubscriptionId = subscriptions.first(where: { $0.id == saved })?.id
             ?? subscriptions.first?.id
             ?? Self.presetFanTaiYingId
+
+        let savedThreads = defaults.integer(forKey: "tvbox_search_threads")
+        if savedThreads >= 1 && savedThreads <= 64 {
+            searchThreads = savedThreads
+        }
 
         if let hData = defaults.data(forKey: historyKey),
            let hist = try? JSONDecoder().decode([TvBoxWatchHistory].self, from: hData) {
@@ -408,6 +414,14 @@ final class TvBoxRepository: ObservableObject {
 
     func saveActiveSiteKey(_ key: String) {
         defaults.set(key, forKey: activeSiteKey)
+    }
+
+    func savedActiveRepoUrl() -> String {
+        defaults.string(forKey: activeRepoUrlKey) ?? ""
+    }
+
+    func saveActiveRepoUrl(_ url: String) {
+        defaults.set(url, forKey: activeRepoUrlKey)
     }
 
     func cachedConfig(for subId: String) -> TvBoxParsedConfig? {

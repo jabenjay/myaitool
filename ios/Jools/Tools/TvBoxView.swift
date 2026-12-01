@@ -22,6 +22,7 @@ struct TvBoxView: View {
 
     @State private var isLoadingConfig = false
     @State private var isLoadingVod = false
+    @State private var activeProbeTask: Task<Void, Never>? = nil
     @State private var isLoadingDetail = false
     @State private var configError: String? = nil
     @State private var vodMessage: String? = nil
@@ -343,7 +344,7 @@ struct TvBoxView: View {
                     onSelectSub: { sub in
                         repo.selectSubscription(sub.id)
                         showSettingsSheet = false
-                        loadSubscription(sub)
+                        loadSubscription(sub, preferFirstSite: true)
                     }
                 )
                 .presentationDetents([.medium, .large])
@@ -413,7 +414,7 @@ struct TvBoxView: View {
                             ForEach(repos) { r in
                                 Button {
                                     if let sub = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) {
-                                        loadSubscription(sub, subRepo: r)
+                                        loadSubscription(sub, subRepo: r, preferFirstSite: true)
                                     }
                                 } label: {
                                     HStack {
@@ -474,7 +475,7 @@ struct TvBoxView: View {
                             Section("集成源切换") {
                                 ForEach(reposList) { r in
                                     Button {
-                                        loadSubscription(sub, subRepo: r)
+                                        loadSubscription(sub, subRepo: r, preferFirstSite: true)
                                     } label: {
                                         if activeRepoEntry?.url == r.url {
                                             Label(r.name, systemImage: "checkmark")
@@ -490,7 +491,7 @@ struct TvBoxView: View {
                                 Button {
                                     repo.selectSubscription(s.id)
                                     activeRepoEntry = nil
-                                    loadSubscription(s)
+                                    loadSubscription(s, preferFirstSite: true)
                                 } label: {
                                     if s.id == repo.activeSubscriptionId {
                                         Label(s.name, systemImage: "checkmark")
@@ -1283,18 +1284,29 @@ struct TvBoxView: View {
 
     // MARK: - Actions
 
-    private func loadSubscription(_ sub: TvBoxSubscription, subRepo: TvBoxRepoEntry? = nil) {
+    private func loadSubscription(_ sub: TvBoxSubscription, subRepo: TvBoxRepoEntry? = nil, preferFirstSite: Bool = false) {
         Task {
             isLoadingConfig = true
             configError = nil
+            if let subRepo {
+                repo.saveActiveRepoUrl(subRepo.url)
+            }
             do {
                 let cfg = try await repo.loadConfig(sub: sub, overrideURL: subRepo?.url)
                 if subRepo == nil && !cfg.repos.isEmpty && cfg.sites.isEmpty {
-                    // 多仓模式：先保留全部集成源到左上角下拉菜单，再依次尝试加载默认子仓
+                    // 多仓模式：先保留全部集成源到左上角下拉菜单；若未强制重置，优先尝试上次选中的子仓，失败再从第一个开始试
                     parsedConfig = cfg
+                    let savedRepoUrl = preferFirstSite ? "" : repo.savedActiveRepoUrl()
+                    let savedEntry = !savedRepoUrl.isEmpty ? cfg.repos.first(where: { $0.url == savedRepoUrl }) : nil
+                    var candidateRepos: [TvBoxRepoEntry] = []
+                    if let savedEntry { candidateRepos.append(savedEntry) }
+                    for r in cfg.repos where r.url != savedEntry?.url {
+                        candidateRepos.append(r)
+                        if candidateRepos.count >= 6 { break }
+                    }
                     var loadedInner: TvBoxParsedConfig? = nil
                     var chosenEntry: TvBoxRepoEntry? = nil
-                    for candidate in cfg.repos.prefix(5) {
+                    for candidate in candidateRepos {
                         if let inner = try? await repo.loadConfig(sub: sub, overrideURL: candidate.url) {
                             if !inner.sites.isEmpty {
                                 loadedInner = inner
@@ -1311,8 +1323,10 @@ struct TvBoxView: View {
                     }
                     if let loadedInner, let chosenEntry {
                         activeRepoEntry = chosenEntry
+                        repo.saveActiveRepoUrl(chosenEntry.url)
                         let finalRepos = loadedInner.repos.isEmpty ? cfg.repos : loadedInner.repos
-                        applyConfig(TvBoxParsedConfig(repos: finalRepos, sites: loadedInner.sites, parses: loadedInner.parses))
+                        let useSavedSite = !preferFirstSite && savedEntry != nil && chosenEntry.url == savedEntry?.url
+                        applyConfig(TvBoxParsedConfig(repos: finalRepos, sites: loadedInner.sites, parses: loadedInner.parses), preferFirstSite: !useSavedSite)
                     } else {
                         activeRepoEntry = cfg.repos.first
                         configError = "多仓已加载（共 \(cfg.repos.count) 个源），请点击左上角切换其他集成源"
@@ -1320,7 +1334,7 @@ struct TvBoxView: View {
                 } else {
                     activeRepoEntry = subRepo
                     let preservedRepos = cfg.repos.isEmpty ? (parsedConfig?.repos ?? []) : cfg.repos
-                    applyConfig(TvBoxParsedConfig(repos: preservedRepos, sites: cfg.sites, parses: cfg.parses))
+                    applyConfig(TvBoxParsedConfig(repos: preservedRepos, sites: cfg.sites, parses: cfg.parses), preferFirstSite: preferFirstSite)
                 }
             } catch {
                 configError = error.localizedDescription
@@ -1329,59 +1343,85 @@ struct TvBoxView: View {
         }
     }
 
-    private func applyConfig(_ cfg: TvBoxParsedConfig, preferFirstSite: Bool = true) {
+    private func applyConfig(_ cfg: TvBoxParsedConfig, preferFirstSite: Bool = false) {
         parsedConfig = cfg
         for s in cfg.sites { knownSitesByKey[s.key] = s }
         let saved = preferFirstSite ? "" : repo.savedActiveSiteKey()
-        let preferred = (!saved.isEmpty ? cfg.sites.first(where: { $0.key == saved }) : nil)
-            ?? cfg.sites.first
-        var httpCandidates: [TvBoxSite] = []
-        if let p = preferred, p.isHttpDirectSupported {
-            httpCandidates.append(p)
-        }
-        for s in cfg.sites where s.isHttpDirectSupported && s.key != preferred?.key {
-            httpCandidates.append(s)
-        }
-        guard !httpCandidates.isEmpty else {
+        let savedSite = !saved.isEmpty ? cfg.sites.first(where: { $0.key == saved }) : nil
+        let preferred = savedSite ?? cfg.sites.first
+        let orderedHttpSites = cfg.sites.filter { $0.isHttpDirectSupported }
+        guard !orderedHttpSites.isEmpty || savedSite != nil else {
             if let preferred { selectSite(preferred) }
             return
         }
-        activeSite = httpCandidates[0]
+        activeSite = savedSite ?? orderedHttpSites.first ?? preferred
         selectedCategoryId = ""
-        Task {
+        activeProbeTask?.cancel()
+        activeProbeTask = Task {
             isLoadingVod = true
             vodMessage = nil
             var matched = false
-            // 按列表顺序每批并发探测 6 个站点，优先采用靠前且成功返回片源的站点
-            var start = 0
-            while start < httpCandidates.count && !matched {
-                let end = min(start + 6, httpCandidates.count)
-                let batch = Array(httpCandidates[start..<end])
-                let batchResults = await withTaskGroup(of: (Int, TvBoxSite, [VodCategory], [VodItem])?.self) { group in
-                    for (offset, candidate) in batch.enumerated() {
-                        group.addTask {
-                            guard let (cats, items) = try? await repo.fetchHomeAndCategories(site: candidate, timeout: 4.0),
-                                  !items.isEmpty else { return nil }
-                            return (offset, candidate, cats, items)
-                        }
+
+            // 1. 优先尝试上次选中的站点；若加载成功则保留为默认，否则再从第一个站点开始探测
+            if let savedSite {
+                if savedSite.isHttpDirectSupported {
+                    if let (cats, items) = try? await repo.fetchHomeAndCategories(site: savedSite, timeout: 6.0),
+                       !items.isEmpty {
+                        activeSite = savedSite
+                        repo.saveActiveSiteKey(savedSite.key)
+                        categories = cats
+                        vodItems = items
+                        vodMessage = nil
+                        matched = true
                     }
-                    var hits: [(Int, TvBoxSite, [VodCategory], [VodItem])] = []
-                    for await res in group {
-                        if let res { hits.append(res) }
+                } else {
+                    let hot = await repo.fetchDoubanHot(type: "tv")
+                    if !hot.isEmpty {
+                        activeSite = savedSite
+                        repo.saveActiveSiteKey(savedSite.key)
+                        categories = [VodCategory(typeId: "tv", typeName: "热门剧集"), VodCategory(typeId: "movie", typeName: "热门电影")]
+                        selectedCategoryId = "tv"
+                        vodItems = hot
+                        vodMessage = "当前站点「\(savedSite.name)」为插件扩展源；下方展示热门片单，点击影片可聚合搜索站内可直连片源。"
+                        matched = true
                     }
-                    return hits.sorted { $0.0 < $1.0 }
                 }
-                if let winner = batchResults.first {
-                    activeSite = winner.1
-                    repo.saveActiveSiteKey(winner.1.key)
-                    categories = winner.2
-                    vodItems = winner.3
-                    vodMessage = nil
-                    matched = true
-                    break
-                }
-                start = end
             }
+
+            // 2. 若未命中（首次进入或上次选中的站点加载失败），从第一个可直连站点开始按顺序探测
+            if !matched {
+                let fallbackCandidates = orderedHttpSites.filter { $0.key != savedSite?.key }
+                var start = 0
+                while start < fallbackCandidates.count && !matched {
+                    let end = min(start + 6, fallbackCandidates.count)
+                    let batch = Array(fallbackCandidates[start..<end])
+                    let batchResults = await withTaskGroup(of: (Int, TvBoxSite, [VodCategory], [VodItem])?.self) { group in
+                        for (offset, candidate) in batch.enumerated() {
+                            group.addTask {
+                                guard let (cats, items) = try? await repo.fetchHomeAndCategories(site: candidate, timeout: 4.0),
+                                      !items.isEmpty else { return nil }
+                                return (offset, candidate, cats, items)
+                            }
+                        }
+                        var hits: [(Int, TvBoxSite, [VodCategory], [VodItem])] = []
+                        for await res in group {
+                            if let res { hits.append(res) }
+                        }
+                        return hits.sorted { $0.0 < $1.0 }
+                    }
+                    if let winner = batchResults.first {
+                        activeSite = winner.1
+                        repo.saveActiveSiteKey(winner.1.key)
+                        categories = winner.2
+                        vodItems = winner.3
+                        vodMessage = nil
+                        matched = true
+                        break
+                    }
+                    start = end
+                }
+            }
+
             if !matched {
                 if let fallback = preferred ?? cfg.sites.first, !fallback.isHttpDirectSupported {
                     activeSite = fallback

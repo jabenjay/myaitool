@@ -124,6 +124,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -317,6 +318,7 @@ fun TvBoxScreen(
     var selectedCategoryId by remember { mutableStateOf("") }
     var vodItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var isLoadingVod by remember { mutableStateOf(false) }
+    var activeProbeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var vodMessage by remember { mutableStateOf<String?>(null) }
     var currentPage by remember { mutableIntStateOf(1) }
 
@@ -385,49 +387,78 @@ fun TvBoxScreen(
         }
     }
 
-    fun applyLoadedConfig(cfg: TvBoxParsedConfig, preferFirstSite: Boolean = true) {
+    fun applyLoadedConfig(cfg: TvBoxParsedConfig, preferFirstSite: Boolean = false) {
         parsedConfig = cfg
         cfg.sites.forEach { knownSitesByKey[it.key] = it }
         val savedKey = if (preferFirstSite) "" else repo.getSavedActiveSiteKey()
-        val preferred = (if (savedKey.isNotEmpty()) cfg.sites.firstOrNull { it.key == savedKey } else null)
-            ?: cfg.sites.firstOrNull()
-        val httpCandidates = buildList {
-            if (preferred != null && preferred.isHttpDirectSupported) add(preferred)
-            cfg.sites.filter { it.isHttpDirectSupported && it.key != preferred?.key }.forEach { add(it) }
-        }
-        if (httpCandidates.isEmpty()) {
+        val savedSite = if (savedKey.isNotEmpty()) cfg.sites.firstOrNull { it.key == savedKey } else null
+        val preferred = savedSite ?: cfg.sites.firstOrNull()
+        val orderedHttpSites = cfg.sites.filter { it.isHttpDirectSupported }
+        if (orderedHttpSites.isEmpty() && savedSite == null) {
             selectAndLoadSite(preferred)
             return
         }
-        activeSite = httpCandidates.first()
+        activeSite = savedSite ?: orderedHttpSites.firstOrNull() ?: preferred
         selectedCategoryId = ""
         currentPage = 1
-        scope.launch {
+        activeProbeJob?.cancel()
+        activeProbeJob = scope.launch {
             isLoadingVod = true
             vodMessage = null
             var matched = false
-            // 按列表顺序每批并发探测 6 个站点，优先采用靠前且成功返回片源的站点
-            for (batch in httpCandidates.chunked(6)) {
-                val results = coroutineScope {
-                    batch.map { candidate ->
-                        async {
-                            candidate to runCatching { repo.fetchHomeAndCategories(candidate, fastTimeout = true) }.getOrNull()
-                        }
-                    }.awaitAll()
-                }
-                val hit = results.firstOrNull { (_, pair) -> pair != null && pair.second.isNotEmpty() }
-                if (hit != null) {
-                    val (winner, pair) = hit
-                    val (cats, items) = pair!!
-                    activeSite = winner
-                    repo.saveActiveSiteKey(winner.key)
-                    categories = cats
-                    vodItems = items
-                    vodMessage = null
-                    matched = true
-                    break
+
+            // 1. 优先尝试上次选中的站点；若加载成功则保留为默认，否则再从第一个站点开始探测
+            if (savedSite != null) {
+                if (savedSite.isHttpDirectSupported) {
+                    val savedRes = runCatching { repo.fetchHomeAndCategories(savedSite, fastTimeout = false) }.getOrNull()
+                    if (savedRes != null && savedRes.second.isNotEmpty()) {
+                        activeSite = savedSite
+                        repo.saveActiveSiteKey(savedSite.key)
+                        categories = savedRes.first
+                        vodItems = savedRes.second
+                        vodMessage = null
+                        matched = true
+                    }
+                } else {
+                    val hot = runCatching { repo.fetchDoubanHot("tv") }.getOrDefault(emptyList())
+                    if (hot.isNotEmpty()) {
+                        activeSite = savedSite
+                        repo.saveActiveSiteKey(savedSite.key)
+                        categories = listOf(VodCategory("tv", "热门剧集"), VodCategory("movie", "热门电影"))
+                        selectedCategoryId = "tv"
+                        vodItems = hot
+                        vodMessage = null
+                        matched = true
+                    }
                 }
             }
+
+            // 2. 若未命中（首次进入或上次选中的站点加载失败），从第一个可直连站点开始按顺序探测
+            if (!matched) {
+                val fallbackCandidates = orderedHttpSites.filter { it.key != savedSite?.key }
+                for (batch in fallbackCandidates.chunked(6)) {
+                    val results = coroutineScope {
+                        batch.map { candidate ->
+                            async {
+                                candidate to runCatching { repo.fetchHomeAndCategories(candidate, fastTimeout = true) }.getOrNull()
+                            }
+                        }.awaitAll()
+                    }
+                    val hit = results.firstOrNull { (_, pair) -> pair != null && pair.second.isNotEmpty() }
+                    if (hit != null) {
+                        val (winner, pair) = hit
+                        val (cats, items) = pair!!
+                        activeSite = winner
+                        repo.saveActiveSiteKey(winner.key)
+                        categories = cats
+                        vodItems = items
+                        vodMessage = null
+                        matched = true
+                        break
+                    }
+                }
+            }
+
             if (!matched) {
                 val fallback = preferred ?: cfg.sites.firstOrNull()
                 if (fallback != null && !fallback.isHttpDirectSupported) {
@@ -447,19 +478,28 @@ fun TvBoxScreen(
         }
     }
 
-    fun loadSubscription(sub: TvBoxSubscription, subRepo: TvBoxRepoEntry? = null) {
+    fun loadSubscription(sub: TvBoxSubscription, subRepo: TvBoxRepoEntry? = null, preferFirstSite: Boolean = false) {
         scope.launch {
             isLoadingConfig = true
             configError = null
+            if (subRepo != null) {
+                repo.saveActiveRepoUrl(subRepo.url)
+            }
             val res = runCatching { repo.loadConfig(sub, overrideUrl = subRepo?.url) }
             if (res.isSuccess) {
                 val cfg = res.getOrThrow()
                 if (subRepo == null && cfg.repos.isNotEmpty() && cfg.sites.isEmpty()) {
-                    // 多仓模式：先保留全部集成源到左上角下拉菜单，再依次尝试加载默认子仓
+                    // 多仓模式：先保留全部集成源到左上角下拉菜单；若未强制重置，优先尝试上次选中的子仓，失败再从第一个开始试
                     parsedConfig = cfg
+                    val savedRepoUrl = if (preferFirstSite) "" else repo.getSavedActiveRepoUrl()
+                    val savedEntry = if (savedRepoUrl.isNotEmpty()) cfg.repos.firstOrNull { it.url == savedRepoUrl } else null
+                    val candidateRepos = buildList {
+                        if (savedEntry != null) add(savedEntry)
+                        cfg.repos.filter { it.url != savedEntry?.url }.take(5).forEach { add(it) }
+                    }
                     var loadedInner: TvBoxParsedConfig? = null
                     var chosenEntry: TvBoxRepoEntry? = null
-                    for (candidate in cfg.repos.take(5)) {
+                    for (candidate in candidateRepos) {
                         val inner = runCatching { repo.loadConfig(sub, overrideUrl = candidate.url) }.getOrNull()
                         if (inner != null) {
                             if (inner.sites.isNotEmpty()) {
@@ -479,8 +519,10 @@ fun TvBoxScreen(
                     }
                     if (loadedInner != null && chosenEntry != null) {
                         activeRepoEntry = chosenEntry
+                        repo.saveActiveRepoUrl(chosenEntry.url)
                         val finalRepos = if (loadedInner.repos.isEmpty()) cfg.repos else loadedInner.repos
-                        applyLoadedConfig(loadedInner.copy(repos = finalRepos))
+                        val useSavedSite = !preferFirstSite && savedEntry != null && chosenEntry.url == savedEntry.url
+                        applyLoadedConfig(loadedInner.copy(repos = finalRepos), preferFirstSite = !useSavedSite)
                     } else {
                         activeRepoEntry = cfg.repos.first()
                         configError = "多仓已加载（共 ${cfg.repos.size} 个源），请点击左上角切换其他集成源"
@@ -488,7 +530,7 @@ fun TvBoxScreen(
                 } else {
                     activeRepoEntry = subRepo
                     val preservedRepos = if (cfg.repos.isEmpty()) parsedConfig?.repos.orEmpty() else cfg.repos
-                    applyLoadedConfig(cfg.copy(repos = preservedRepos))
+                    applyLoadedConfig(cfg.copy(repos = preservedRepos), preferFirstSite = preferFirstSite)
                 }
             } else {
                 configError = res.exceptionOrNull()?.message ?: "配置加载失败"
@@ -883,7 +925,7 @@ fun TvBoxScreen(
                                                 },
                                                 onClick = {
                                                     showTopRepoMenu = false
-                                                    loadSubscription(activeSub, r)
+                                                    loadSubscription(activeSub, r, preferFirstSite = true)
                                                 }
                                             )
                                         }
@@ -902,7 +944,7 @@ fun TvBoxScreen(
                                                 repo.setActiveSubscriptionId(s.id)
                                                 activeSubId = s.id
                                                 activeRepoEntry = null
-                                                loadSubscription(s)
+                                                loadSubscription(s, preferFirstSite = true)
                                             }
                                         )
                                     }
@@ -1177,7 +1219,7 @@ fun TvBoxScreen(
                                         items(repos) { r ->
                                             FilterChip(
                                                 selected = activeRepoEntry?.url == r.url,
-                                                onClick = { loadSubscription(activeSub, r) },
+                                                onClick = { loadSubscription(activeSub, r, preferFirstSite = true) },
                                                 label = { Text(r.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                                 modifier = Modifier.fillMaxWidth()
                                             )
@@ -1545,19 +1587,19 @@ fun TvBoxScreen(
                 repo.setActiveSubscriptionId(sub.id)
                 activeSubId = sub.id
                 showSettingsDialog = false
-                loadSubscription(sub)
+                loadSubscription(sub, preferFirstSite = true)
             },
             onAddSub = { name, url ->
                 val created = repo.addSubscription(name, url)
                 subscriptions = repo.getSubscriptions()
                 activeSubId = created.id
-                loadSubscription(created)
+                loadSubscription(created, preferFirstSite = true)
             },
             onEditSub = { id, name, url ->
                 repo.updateSubscription(id, name, url)
                 subscriptions = repo.getSubscriptions()
                 if (activeSubId == id) {
-                    subscriptions.firstOrNull { it.id == id }?.let { loadSubscription(it) }
+                    subscriptions.firstOrNull { it.id == id }?.let { loadSubscription(it, preferFirstSite = true) }
                 }
             },
             onDeleteSub = { id ->
@@ -2696,6 +2738,57 @@ private fun TvBoxSettingsDialog(
                     var draggingSubId by remember { mutableStateOf<String?>(null) }
                     var dragSubOffsetY by remember { mutableStateOf(0f) }
 
+                    LaunchedEffect(draggingSubId) {
+                        val activeKey = draggingSubId ?: return@LaunchedEffect
+                        while (draggingSubId == activeKey) {
+                            val layoutInfo = subListState.layoutInfo
+                            val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }
+                            if (curInfo != null) {
+                                val vpStart = layoutInfo.viewportStartOffset.toFloat()
+                                val vpEnd = layoutInfo.viewportEndOffset.toFloat()
+                                val edgeZone = ((vpEnd - vpStart) * 0.18f).coerceIn(48f, 120f)
+                                val visualTop = curInfo.offset.toFloat() + dragSubOffsetY
+                                val visualBottom = visualTop + curInfo.size.toFloat()
+                                val scrollDelta = when {
+                                    visualBottom > vpEnd - edgeZone && subListState.canScrollForward -> {
+                                        val ratio = ((visualBottom - (vpEnd - edgeZone)) / edgeZone).coerceIn(0.15f, 1f)
+                                        14f * ratio
+                                    }
+                                    visualTop < vpStart + edgeZone && subListState.canScrollBackward -> {
+                                        val ratio = ((vpStart + edgeZone - visualTop) / edgeZone).coerceIn(0.15f, 1f)
+                                        -14f * ratio
+                                    }
+                                    else -> 0f
+                                }
+                                if (scrollDelta != 0f) {
+                                    val consumed = subListState.scrollBy(scrollDelta)
+                                    if (consumed != 0f) {
+                                        val curIdx = orderedSubs.indexOfFirst { it.id == activeKey }
+                                        if (curIdx >= 0) {
+                                            dragSubOffsetY += consumed
+                                            val step = curInfo.size.toFloat() + layoutInfo.mainAxisItemSpacing.toFloat()
+                                            if (dragSubOffsetY > step * 0.55f && curIdx < orderedSubs.lastIndex) {
+                                                val mutable = orderedSubs.toMutableList()
+                                                val moved = mutable.removeAt(curIdx)
+                                                mutable.add(curIdx + 1, moved)
+                                                orderedSubs = mutable
+                                                dragSubOffsetY -= step
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else if (dragSubOffsetY < -step * 0.55f && curIdx > 0) {
+                                                val mutable = orderedSubs.toMutableList()
+                                                val moved = mutable.removeAt(curIdx)
+                                                mutable.add(curIdx - 1, moved)
+                                                orderedSubs = mutable
+                                                dragSubOffsetY += step
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            kotlinx.coroutines.delay(16L)
+                        }
+                    }
                     Text(
                         text = "长按条目可拖动排序",
                         fontSize = 11.5.sp,
@@ -2827,6 +2920,57 @@ private fun TvBoxSettingsDialog(
                     var draggingDmId by remember { mutableStateOf<String?>(null) }
                     var dragDmOffsetY by remember { mutableStateOf(0f) }
 
+                    LaunchedEffect(draggingDmId) {
+                        val activeKey = draggingDmId ?: return@LaunchedEffect
+                        while (draggingDmId == activeKey) {
+                            val layoutInfo = dmListState.layoutInfo
+                            val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }
+                            if (curInfo != null) {
+                                val vpStart = layoutInfo.viewportStartOffset.toFloat()
+                                val vpEnd = layoutInfo.viewportEndOffset.toFloat()
+                                val edgeZone = ((vpEnd - vpStart) * 0.18f).coerceIn(48f, 120f)
+                                val visualTop = curInfo.offset.toFloat() + dragDmOffsetY
+                                val visualBottom = visualTop + curInfo.size.toFloat()
+                                val scrollDelta = when {
+                                    visualBottom > vpEnd - edgeZone && dmListState.canScrollForward -> {
+                                        val ratio = ((visualBottom - (vpEnd - edgeZone)) / edgeZone).coerceIn(0.15f, 1f)
+                                        14f * ratio
+                                    }
+                                    visualTop < vpStart + edgeZone && dmListState.canScrollBackward -> {
+                                        val ratio = ((vpStart + edgeZone - visualTop) / edgeZone).coerceIn(0.15f, 1f)
+                                        -14f * ratio
+                                    }
+                                    else -> 0f
+                                }
+                                if (scrollDelta != 0f) {
+                                    val consumed = dmListState.scrollBy(scrollDelta)
+                                    if (consumed != 0f) {
+                                        val curIdx = orderedDm.indexOfFirst { it.id == activeKey }
+                                        if (curIdx >= 0) {
+                                            dragDmOffsetY += consumed
+                                            val step = curInfo.size.toFloat() + layoutInfo.mainAxisItemSpacing.toFloat()
+                                            if (dragDmOffsetY > step * 0.55f && curIdx < orderedDm.lastIndex) {
+                                                val mutable = orderedDm.toMutableList()
+                                                val moved = mutable.removeAt(curIdx)
+                                                mutable.add(curIdx + 1, moved)
+                                                orderedDm = mutable
+                                                dragDmOffsetY -= step
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else if (dragDmOffsetY < -step * 0.55f && curIdx > 0) {
+                                                val mutable = orderedDm.toMutableList()
+                                                val moved = mutable.removeAt(curIdx)
+                                                mutable.add(curIdx - 1, moved)
+                                                orderedDm = mutable
+                                                dragDmOffsetY += step
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            kotlinx.coroutines.delay(16L)
+                        }
+                    }
                     Text(
                         text = "长按条目可拖动排序",
                         fontSize = 11.5.sp,

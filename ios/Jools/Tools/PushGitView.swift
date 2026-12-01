@@ -1337,6 +1337,7 @@ struct BuildHistorySheet: View {
     @State private var isLoadingMore = false
     @State private var expandedRunId: Int64?
     @State private var refreshingRunId: Int64?
+    @State private var cancellingRunId: Int64?
     @State private var fetchingLogRunId: Int64?
     @State private var pendingSaveZip: (run: WorkflowRunInfo, data: Data)?
     @State private var fetchingArtifactsRunId: Int64?
@@ -1399,9 +1400,10 @@ struct BuildHistorySheet: View {
                                 let cleanV = extractedVer.lowercased().hasPrefix("v") ? extractedVer : "v\(extractedVer)"
                                 return (cleaned, " · \(cleanV)")
                             }()
-                            let timeLine = isActiveRun
-                                ? "\(run.branch)\(verPart) · 开始: \(startStr) · 已运行 \(elapsedSec)秒"
-                                : "\(run.branch)\(verPart) · 开始: \(startStr) · 结束: \(endStr)"
+                            let metaLine = "\(run.branch)\(verPart)"
+                            let fixedTimeLine = isActiveRun
+                                ? "开始: \(startStr) · 已运行 \(elapsedSec)秒"
+                                : "开始: \(startStr) · 结束: \(endStr)"
 
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
@@ -1413,11 +1415,15 @@ struct BuildHistorySheet: View {
                                             height: 17
                                         )
                                         PushGitMarqueeText(
-                                            text: timeLine,
+                                            text: metaLine,
                                             font: .system(size: 10.5),
                                             color: .secondary,
                                             height: 14
                                         )
+                                        Text(fixedTimeLine)
+                                            .font(.system(size: 10.5))
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
                                     }
                                     Spacer(minLength: 6)
                                     Text(statusText)
@@ -1440,13 +1446,14 @@ struct BuildHistorySheet: View {
 
                         if expandedRunId == run.id {
                             let isRefreshingThis = refreshingRunId == run.id
+                            let isCancellingThis = cancellingRunId == run.id
                             let isFetchingLogThis = fetchingLogRunId == run.id
                             let isFetchingArtifactsThis = fetchingArtifactsRunId == run.id
                             let isActiveRun = run.status != "completed"
                             let isQueued = run.status == "queued" || run.status == "waiting"
                             let rowTint: Color = isActiveRun ? (isQueued ? .orange : .blue) : (run.conclusion == "success" ? .green : .red)
                             VStack(alignment: .trailing, spacing: 5) {
-                                if isRefreshingThis || isFetchingLogThis || isFetchingArtifactsThis {
+                                if isRefreshingThis || isCancellingThis || isFetchingLogThis || isFetchingArtifactsThis {
                                     ProgressView()
                                         .progressViewStyle(.linear)
                                         .tint(rowTint)
@@ -1454,6 +1461,14 @@ struct BuildHistorySheet: View {
                                 HStack(spacing: 14) {
                                     Spacer()
                                     if isActiveRun {
+                                        Button("取消") {
+                                            cancelSingleRun(run)
+                                        }
+                                        .font(.system(size: 12, weight: .medium))
+                                        .buttonStyle(.plain)
+                                        .foregroundColor(isCancellingThis ? .secondary : .red)
+                                        .disabled(isCancellingThis)
+
                                         Button("刷新") {
                                             refreshSingleRun(run)
                                         }
@@ -1774,6 +1789,24 @@ struct BuildHistorySheet: View {
             } else {
                 saveToastMessage = "获取下载链接失败"
             }
+        }
+    }
+
+    private func cancelSingleRun(_ run: WorkflowRunInfo) {
+        guard !pat.isEmpty, cancellingRunId == nil else { return }
+        cancellingRunId = run.id
+        Task {
+            do {
+                try await engine.cancelWorkflowRun(pat, repo: repo, runId: run.id)
+                saveToastMessage = "已请求取消工作流"
+                if let updated = try? await engine.getWorkflowRun(pat, repo: repo, runId: run.id),
+                   let idx = runs.firstIndex(where: { $0.id == updated.id }) {
+                    runs[idx] = updated
+                }
+            } catch {
+                saveToastMessage = "取消失败: \(error.localizedDescription)"
+            }
+            if cancellingRunId == run.id { cancellingRunId = nil }
         }
     }
 

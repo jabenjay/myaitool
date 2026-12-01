@@ -11,6 +11,11 @@ import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -30,6 +35,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -81,6 +87,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -125,12 +135,24 @@ fun DownloaderScreen(
     }
     val tasks by engine.tasks.collectAsState()
 
-    var selectedMode by remember { mutableStateOf(DownloaderSourceMode.DIRECT_LINK) }
+    val dlPrefs = remember { context.getSharedPreferences("jools_downloader_prefs", Context.MODE_PRIVATE) }
+    var selectedMode by remember {
+        mutableStateOf(
+            runCatching {
+                DownloaderSourceMode.valueOf(
+                    dlPrefs.getString("downloader_source_mode", DownloaderSourceMode.DIRECT_LINK.name)
+                        ?: DownloaderSourceMode.DIRECT_LINK.name
+                )
+            }.getOrDefault(DownloaderSourceMode.DIRECT_LINK)
+        )
+    }
     var modeMenuExpanded by remember { mutableStateOf(false) }
 
     var linkInput by remember { mutableStateOf("") }
     var customFileName by remember { mutableStateOf("") }
-    var threadCount by remember { mutableIntStateOf(8) }
+    var threadCount by remember {
+        mutableIntStateOf(dlPrefs.getInt("downloader_thread_count", 8).coerceIn(1, 64))
+    }
     var showThreadMenu by remember { mutableStateOf(false) }
     var customDirLabel by remember { mutableStateOf(OutputStorageHelper.getDisplayPath(context, OutputStorageHelper.SUB_FILES)) }
     var customTreeUri by remember { mutableStateOf<Uri?>(null) }
@@ -154,12 +176,26 @@ fun DownloaderScreen(
         }
     }
 
-    var filterTab by remember { mutableIntStateOf(0) } // 0: 全部, 1: 下载中, 2: 已完成
+    var filterTab by remember { mutableIntStateOf(0) } // 0: 进行中, 1: 已下载
     var isParsing by remember { mutableStateOf(false) }
     var parseError by remember { mutableStateOf<String?>(null) }
     var parsedMedia by remember { mutableStateOf<List<ParsedMediaCandidate>>(emptyList()) }
 
     var isSelectionMode by remember { mutableStateOf(false) }
+    var isInputCardCollapsed by remember { mutableStateOf(false) }
+    val taskListState = rememberLazyListState()
+    val collapseNestedScroll = remember(taskListState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -8f && taskListState.canScrollForward) {
+                    isInputCardCollapsed = true
+                } else if (available.y > 8f && !taskListState.canScrollBackward) {
+                    isInputCardCollapsed = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
     var selectedTaskIds by remember { mutableStateOf(setOf<String>()) }
     var pendingDeleteIds by remember { mutableStateOf(setOf<String>()) }
     var deleteLocalFile by remember { mutableStateOf(false) }
@@ -171,9 +207,8 @@ fun DownloaderScreen(
 
     val filteredTasks = remember(tasks, filterTab) {
         when (filterTab) {
-            1 -> tasks.filter { it.status == MultiDownloadStatus.DOWNLOADING || it.status == MultiDownloadStatus.PAUSED }
-            2 -> tasks.filter { it.status == MultiDownloadStatus.COMPLETED }
-            else -> tasks
+            1 -> tasks.filter { it.status == MultiDownloadStatus.COMPLETED }
+            else -> tasks.filter { it.status != MultiDownloadStatus.COMPLETED }
         }
     }
 
@@ -231,6 +266,7 @@ fun DownloaderScreen(
                             text = { Text(mode.label, maxLines = 1) },
                             onClick = {
                                 selectedMode = mode
+                                dlPrefs.edit().putString("downloader_source_mode", mode.name).apply()
                                 modeMenuExpanded = false
                                 parseError = null
                                 parsedMedia = emptyList()
@@ -329,6 +365,11 @@ fun DownloaderScreen(
                 }
             }
         } else {
+            AnimatedVisibility(
+                visible = !isSelectionMode && !isInputCardCollapsed,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
             // Input & Controls Card
             val inputVisuals = LocalAppThemeVisuals.current
             Surface(
@@ -390,7 +431,7 @@ fun DownloaderScreen(
                                     customDirLabel = it
                                     customTreeUri = null
                                 },
-                                label = { Text("目录", fontSize = 11.sp) },
+                                placeholder = { Text("目录", fontSize = 12.sp, maxLines = 1) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
@@ -433,6 +474,7 @@ fun DownloaderScreen(
                                             },
                                             onClick = {
                                                 threadCount = n
+                                                dlPrefs.edit().putInt("downloader_thread_count", n).apply()
                                                 showThreadMenu = false
                                             }
                                         )
@@ -569,10 +611,12 @@ fun DownloaderScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
 
             // 1DM-style Status Tabs + 勾选管理按钮
-            val activeCount = tasks.count { it.status == MultiDownloadStatus.DOWNLOADING || it.status == MultiDownloadStatus.PAUSED }
+            val activeCount = tasks.count { it.status != MultiDownloadStatus.COMPLETED }
             val doneCount = tasks.count { it.status == MultiDownloadStatus.COMPLETED }
             TabRow(
                 selectedTabIndex = filterTab,
@@ -581,17 +625,12 @@ fun DownloaderScreen(
                 Tab(
                     selected = filterTab == 0,
                     onClick = { filterTab = 0 },
-                    text = { Text("全部 (${tasks.size})", fontSize = 12.sp, maxLines = 1) }
+                    text = { Text("进行中 ($activeCount)", fontSize = 12.sp, maxLines = 1) }
                 )
                 Tab(
                     selected = filterTab == 1,
                     onClick = { filterTab = 1 },
-                    text = { Text("进行中 ($activeCount)", fontSize = 12.sp, maxLines = 1) }
-                )
-                Tab(
-                    selected = filterTab == 2,
-                    onClick = { filterTab = 2 },
-                    text = { Text("已完成 ($doneCount)", fontSize = 12.sp, maxLines = 1) }
+                    text = { Text("已下载 ($doneCount)", fontSize = 12.sp, maxLines = 1) }
                 )
             }
 
@@ -657,8 +696,10 @@ fun DownloaderScreen(
                 }
             } else {
                 LazyColumn(
+                    state = taskListState,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .nestedScroll(collapseNestedScroll)
                         .isolatedVerticalBounce()
                         .weight(1f)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -965,6 +1006,11 @@ private fun DownloaderTaskCard(
                         IconButton(onClick = onResume, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "重新下载", modifier = Modifier.size(18.dp))
                         }
+                    }
+                }
+                if (task.url.isNotBlank()) {
+                    IconButton(onClick = onCopy, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "复制链接", modifier = Modifier.size(17.dp))
                     }
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {

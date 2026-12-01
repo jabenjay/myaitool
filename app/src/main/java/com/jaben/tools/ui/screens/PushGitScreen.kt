@@ -1411,6 +1411,7 @@ fun PushGitScreen(
             }
         }
         var refreshingRunId by remember { mutableStateOf<Long?>(null) }
+    var cancellingRunId by remember { mutableStateOf<Long?>(null) }
         var loadingLogRunId by remember { mutableStateOf<Long?>(null) }
         val historyListState = rememberLazyListState()
         var flashingRunId by remember { mutableStateOf<Long?>(null) }
@@ -1534,6 +1535,7 @@ fun PushGitScreen(
                                 }
                                 val isExpanded = expandedHistoryRunId == run.id
                                 val isRefreshingThis = refreshingRunId == run.id
+                                val isCancellingThis = cancellingRunId == run.id
                                 val isFetchingThisLog = loadingLogRunId == run.id
                                 val isFetchingThisArtifacts = fetchingArtifactsRunId == run.id
 
@@ -1564,11 +1566,12 @@ fun PushGitScreen(
                                     val cleanV = if (rawVer.startsWith("v", ignoreCase = true)) rawVer else "v$rawVer"
                                     " · $cleanV"
                                 } else ""
-                                val timeSubtitle = if (isActiveRun) {
+                                val metaSubtitle = "${run.branch}$verPart"
+                                val fixedTimeLine = if (isActiveRun) {
                                     val elapsedSec = if (startMs != null) ((nowMs - startMs) / 1000L).coerceAtLeast(0L) else 0L
-                                    "${run.branch}$verPart · 开始: $startLocalStr · 已运行 ${elapsedSec}秒"
+                                    "开始: $startLocalStr · 已运行 ${elapsedSec}秒"
                                 } else {
-                                    "${run.branch}$verPart · 开始: $startLocalStr · 结束: $endLocalStr"
+                                    "开始: $startLocalStr · 结束: $endLocalStr"
                                 }
 
                                 val highlightAlpha = if (flashingRunId == run.id) flashAlpha.value else 0f
@@ -1600,7 +1603,7 @@ fun PushGitScreen(
                                                 )
                                             )
                                             Text(
-                                                text = timeSubtitle,
+                                                text = metaSubtitle,
                                                 fontSize = 10.sp,
                                                 maxLines = 1,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1609,6 +1612,13 @@ fun PushGitScreen(
                                                     initialDelayMillis = 1500,
                                                     repeatDelayMillis = 1500
                                                 )
+                                            )
+                                            Text(
+                                                text = fixedTimeLine,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -1649,7 +1659,7 @@ fun PushGitScreen(
                                                 modifier = Modifier.padding(start = 12.dp, end = 10.dp, top = 2.dp, bottom = 6.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
-                                                if (isRefreshingThis || isFetchingThisLog || isFetchingThisArtifacts) {
+                                                if (isRefreshingThis || isCancellingThis || isFetchingThisLog || isFetchingThisArtifacts) {
                                                     LinearProgressIndicator(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
@@ -1664,6 +1674,34 @@ fun PushGitScreen(
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     if (isActiveRun) {
+                                                        Text(
+                                                            text = "取消",
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = if (isCancellingThis) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                                                            maxLines = 1,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clickable(enabled = !isCancellingThis) {
+                                                                    if (pat.isNotBlank()) {
+                                                                        cancellingRunId = run.id
+                                                                        scope.launch {
+                                                                            engine.cancelWorkflowRun(pat, targetRepo, run.id)
+                                                                                .onSuccess {
+                                                                                    Toast.makeText(context, "已请求取消工作流", Toast.LENGTH_SHORT).show()
+                                                                                    engine.getWorkflowRun(pat, targetRepo, run.id).onSuccess { updated ->
+                                                                                        historyRuns = historyRuns.map { if (it.id == updated.id) updated else it }
+                                                                                    }
+                                                                                }
+                                                                                .onFailure { err ->
+                                                                                    Toast.makeText(context, "取消失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                                                }
+                                                                            if (cancellingRunId == run.id) cancellingRunId = null
+                                                                        }
+                                                                    }
+                                                                }
+                                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        )
                                                         Text(
                                                             text = "刷新",
                                                             fontSize = 12.sp,
