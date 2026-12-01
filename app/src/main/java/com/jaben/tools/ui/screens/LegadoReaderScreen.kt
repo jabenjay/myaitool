@@ -1452,7 +1452,7 @@ fun LegadoReaderScreen(
                                             renamingImport = item.savedImport
                                             renameImportDraft = item.savedImport.name
                                             editImportUrlDraft = item.savedImport.sourceUrl
-                                            editImportJsonDraft = item.savedImport.jsonText
+                                            editImportJsonDraft = if (item.savedImport.jsonText.length <= 30_000) item.savedImport.jsonText else ""
                                         }
                                     },
                                     modifier = Modifier.size(30.dp)
@@ -1535,12 +1535,21 @@ fun LegadoReaderScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
+                        val isLargeJson = target.jsonText.length > 30_000
+                        if (isLargeJson) {
+                            val sizeMb = String.format(java.util.Locale.US, "%.2f MB", target.jsonText.length / (1024.0 * 1024.0))
+                            Text(
+                                text = "原配置较大（约 $sizeMb / ${target.sourceCount} 条），为防卡顿已折叠。仅改名可直接保存，或粘贴新 JSON 覆盖。",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         OutlinedTextField(
                             value = editImportJsonDraft,
                             onValueChange = { editImportJsonDraft = it },
-                            label = { Text("JSON 配置") },
-                            minLines = 5,
-                            maxLines = 9,
+                            label = { Text(if (isLargeJson) "新 JSON 配置（留空保留原配置）" else "JSON 配置") },
+                            minLines = 4,
+                            maxLines = 8,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -1559,7 +1568,7 @@ fun LegadoReaderScreen(
             confirmButton = {
                 Button(
                     enabled = !isSavingEditedImport && renameImportDraft.isNotBlank() &&
-                        (if (isUrlSource) editImportUrlDraft.isNotBlank() else editImportJsonDraft.isNotBlank()),
+                        (if (isUrlSource) editImportUrlDraft.isNotBlank() else (target.jsonText.length > 30_000 || editImportJsonDraft.isNotBlank())),
                     onClick = {
                         if (isUrlSource) {
                             isSavingEditedImport = true
@@ -1589,13 +1598,23 @@ fun LegadoReaderScreen(
                         } else {
                             isSavingEditedImport = true
                             scope.launch {
+                                val effectiveJson = if (target.jsonText.length > 30_000 && editImportJsonDraft.isBlank()) {
+                                    target.jsonText
+                                } else {
+                                    editImportJsonDraft
+                                }
                                 val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    LegadoBookSourceManager.updateSavedImportConfig(
-                                        context = context,
-                                        id = target.id,
-                                        newName = renameImportDraft,
-                                        newJsonText = editImportJsonDraft
-                                    )
+                                    if (target.jsonText.length > 30_000 && editImportJsonDraft.isBlank()) {
+                                        LegadoBookSourceManager.renameSavedImport(context, target.id, renameImportDraft)
+                                        Result.success(sources)
+                                    } else {
+                                        LegadoBookSourceManager.updateSavedImportConfig(
+                                            context = context,
+                                            id = target.id,
+                                            newName = renameImportDraft,
+                                            newJsonText = effectiveJson
+                                        )
+                                    }
                                 }
                                 res.onSuccess { parsed ->
                                     if (activeSourceName == target.name || activeSourceName == renameImportDraft.trim()) {

@@ -135,9 +135,10 @@ final class LegadoBookSourceManager {
         LegadoPresetSubscription(
             name: "默认书源",
             urls: [
-                "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
                 "https://cdn.jsdmirror.com/gh/shidahuilang/shuyuan-bak@main/good.json",
-                "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/main/good.json"
+                "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/main/good.json",
+                "https://gh-proxy.com/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
+                "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json"
             ]
         ),
         LegadoPresetSubscription(
@@ -146,6 +147,15 @@ final class LegadoBookSourceManager {
                 "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/rssSource_20260925.json",
                 "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/rssSource_20260925.json",
                 "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/rssSource_20260925.json"
+            ]
+        ),
+        LegadoPresetSubscription(
+            name: "精选书源 (20260925)",
+            urls: [
+                "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
+                "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
+                "https://gh-proxy.com/https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
+                "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json"
             ]
         ),
         LegadoPresetSubscription(
@@ -520,24 +530,25 @@ final class LegadoBookSourceManager {
             }
             let isGitHub = GitHubMirrorHelper.isGitHubUrl(cleanUrl)
             let data: Data
-            do {
-                data = try await fetchData(targetUrl: url, timeout: isGitHub ? 8 : 60)
-            } catch {
-                let mirrors = GitHubMirrorHelper.buildFallbackMirrorURLs(cleanUrl)
-                guard !mirrors.isEmpty else { throw error }
-                var mirrorData: Data?
-                var lastErr: Error = error
-                for mStr in mirrors {
-                    guard let mUrl = URL(string: mStr) else { continue }
+            if isGitHub {
+                let candidates = GitHubMirrorHelper.buildFallbackMirrorURLs(cleanUrl) + [cleanUrl]
+                var okData: Data?
+                var lastErr: Error?
+                for cStr in candidates {
+                    guard let cUrl = URL(string: cStr) else { continue }
                     do {
-                        mirrorData = try await fetchData(targetUrl: mUrl, timeout: 60)
+                        okData = try await fetchData(targetUrl: cUrl, timeout: 60)
                         break
                     } catch let e {
                         lastErr = e
                     }
                 }
-                guard let okData = mirrorData else { throw lastErr }
-                data = okData
+                guard let valid = okData else {
+                    throw lastErr ?? NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "GitHub 订阅下载失败"])
+                }
+                data = valid
+            } else {
+                data = try await fetchData(targetUrl: url, timeout: 60)
             }
             var text = ""
             if let utf8 = String(data: data, encoding: .utf8), !utf8.prefix(2048).lowercased().contains("charset=gb") {
@@ -685,24 +696,25 @@ final class LegadoBookSourceManager {
 
             let isGitHub = GitHubMirrorHelper.isGitHubUrl(cleanUrl)
             let data: Data
-            do {
-                data = try await fetchData(targetUrl: url, timeout: isGitHub ? 8 : 60)
-            } catch {
-                let mirrors = GitHubMirrorHelper.buildFallbackMirrorURLs(cleanUrl)
-                guard !mirrors.isEmpty else { throw error }
-                var mirrorData: Data?
-                var lastErr: Error = error
-                for mStr in mirrors {
-                    guard let mUrl = URL(string: mStr) else { continue }
+            if isGitHub {
+                let candidates = GitHubMirrorHelper.buildFallbackMirrorURLs(cleanUrl) + [cleanUrl]
+                var okData: Data?
+                var lastErr: Error?
+                for cStr in candidates {
+                    guard let cUrl = URL(string: cStr) else { continue }
                     do {
-                        mirrorData = try await fetchData(targetUrl: mUrl, timeout: 60)
+                        okData = try await fetchData(targetUrl: cUrl, timeout: 60)
                         break
                     } catch let e {
                         lastErr = e
                     }
                 }
-                guard let okData = mirrorData else { throw lastErr }
-                data = okData
+                guard let valid = okData else {
+                    throw lastErr ?? NSError(domain: "Legado", code: -1, userInfo: [NSLocalizedDescriptionKey: "GitHub 订阅下载失败"])
+                }
+                data = valid
+            } else {
+                data = try await fetchData(targetUrl: url, timeout: 60)
             }
             var text = ""
             if let utf8 = String(data: data, encoding: .utf8), !utf8.prefix(2048).lowercased().contains("charset=gb") {

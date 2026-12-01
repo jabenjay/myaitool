@@ -544,6 +544,9 @@ class ThemePreferences(private val context: Context) {
         const val KEY_HOME_COLUMNS = "home_columns"
         val ALL_TOOL_IDS = listOf("browser", "novel_reader", "downloader", "base64", "qr", "format_factory", "compressor", "pushgit", "ssh")
         const val KEY_TOOL_ORDER = "tool_order"
+        const val KEY_HOME_ITEMS = "home_items_json_v1"
+        const val KEY_STASHED_TOOLS = "stashed_tools_json_v1"
+        const val KEY_TOOL_CUSTOMS = "tool_customs_json_v1"
         const val KEY_OUTPUT_ROOT_URI = "output_root_uri"
         const val KEY_OUTPUT_ROOT_LABEL = "output_root_label"
         const val KEY_HAS_BG = "has_custom_bg"

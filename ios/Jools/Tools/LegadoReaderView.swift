@@ -861,7 +861,7 @@ struct LegadoReaderView: View {
                                 } else if let imp = item.savedImport {
                                     renameImportDraft = imp.name
                                     editImportUrlDraft = imp.sourceUrl
-                                    editImportJsonDraft = imp.jsonText
+                                    editImportJsonDraft = imp.jsonText.count <= 30_000 ? imp.jsonText : ""
                                     renamingImport = imp
                                 }
                             } label: {
@@ -1070,8 +1070,14 @@ struct LegadoReaderView: View {
                     }
                     Spacer()
                 } else {
+                    let isLargeJson = target.jsonText.count > 30_000
+                    if isLargeJson {
+                        Text("原配置较大（\(target.sourceCount) 条），为防卡顿已折叠。仅改名可直接保存，或粘贴新 JSON 覆盖。")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                    }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("JSON 配置")
+                        Text(isLargeJson ? "新 JSON 配置（留空保留原配置）" : "JSON 配置")
                             .font(.system(size: 12.5))
                             .foregroundColor(.secondary)
                         TextEditor(text: $editImportJsonDraft)
@@ -1110,6 +1116,9 @@ struct LegadoReaderView: View {
                                         newName: renameImportDraft,
                                         newUrl: editImportUrlDraft
                                     )
+                                } else if target.jsonText.count > 30_000 && editImportJsonDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    _ = LegadoBookSourceManager.shared.renameSavedImport(id: target.id, newName: renameImportDraft)
+                                    parsed = sources
                                 } else {
                                     parsed = try await LegadoBookSourceManager.shared.updateSavedImportConfig(
                                         id: target.id,
@@ -1134,7 +1143,7 @@ struct LegadoReaderView: View {
                     .disabled(
                         isSavingEditedImport ||
                         renameImportDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                        (isUrlSource ? editImportUrlDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : editImportJsonDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        (isUrlSource ? editImportUrlDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : (target.jsonText.count <= 30_000 && editImportJsonDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     )
                 }
             }

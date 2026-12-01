@@ -134,9 +134,10 @@ object LegadoBookSourceManager {
         LegadoPresetSubscription(
             name = "默认书源",
             urls = listOf(
-                "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
                 "https://cdn.jsdmirror.com/gh/shidahuilang/shuyuan-bak@main/good.json",
-                "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/main/good.json"
+                "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/main/good.json",
+                "https://gh-proxy.com/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
+                "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json"
             )
         ),
         LegadoPresetSubscription(
@@ -145,6 +146,15 @@ object LegadoBookSourceManager {
                 "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/rssSource_20260925.json",
                 "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/rssSource_20260925.json",
                 "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/rssSource_20260925.json"
+            )
+        ),
+        LegadoPresetSubscription(
+            name = "精选书源 (20260925)",
+            urls = listOf(
+                "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
+                "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
+                "https://gh-proxy.com/https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
+                "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json"
             )
         ),
         LegadoPresetSubscription(
@@ -548,26 +558,21 @@ object LegadoBookSourceManager {
                 }
             }
             val isGitHub = GitHubMirrorHelper.isGitHubResourceUrl(cleanUrl)
-            val raw = try {
-                httpGetSubscription(
-                    urlStr = cleanUrl,
-                    connectTimeoutMs = if (isGitHub) 8_000 else 20_000,
-                    readTimeoutMs = if (isGitHub) 10_000 else 60_000,
-                    onProgress = progressCb
-                )
-            } catch (directErr: Throwable) {
-                if (directErr is kotlinx.coroutines.CancellationException) throw directErr
-                val mirrors = GitHubMirrorHelper.buildFallbackMirrorUrls(cleanUrl)
-                if (mirrors.isEmpty()) throw directErr
-                var mirrorResult: String? = null
-                var lastErr: Throwable = directErr
-                for ((idx, mUrl) in mirrors.withIndex()) {
+            val raw = if (isGitHub) {
+                val candidates = GitHubMirrorHelper.buildFallbackMirrorUrls(cleanUrl) + cleanUrl
+                var resultStr: String? = null
+                var lastErr: Throwable? = null
+                for ((idx, candidateUrl) in candidates.withIndex()) {
                     ensureActive()
-                    onStatus?.invoke("直连超时，正在尝试 GitHub 加速节点 (${idx + 1}/${mirrors.size})...")
+                    val isDirect = candidateUrl == cleanUrl
+                    onStatus?.invoke(
+                        if (isDirect) "正在直连 GitHub..."
+                        else "正在通过加速节点下载 (${idx + 1}/${candidates.size})..."
+                    )
                     try {
-                        mirrorResult = httpGetSubscription(
-                            urlStr = mUrl,
-                            connectTimeoutMs = 15_000,
+                        resultStr = httpGetSubscription(
+                            urlStr = candidateUrl,
+                            connectTimeoutMs = 12_000,
                             readTimeoutMs = 60_000,
                             onProgress = progressCb
                         )
@@ -577,7 +582,14 @@ object LegadoBookSourceManager {
                         lastErr = e
                     }
                 }
-                mirrorResult ?: throw lastErr
+                resultStr ?: throw (lastErr ?: IllegalStateException("GitHub 订阅下载失败"))
+            } else {
+                httpGetSubscription(
+                    urlStr = cleanUrl,
+                    connectTimeoutMs = 20_000,
+                    readTimeoutMs = 60_000,
+                    onProgress = progressCb
+                )
             }
             ensureActive()
             onStatus?.invoke("正在解析并保存书源...")
@@ -703,26 +715,21 @@ object LegadoBookSourceManager {
                 }
             }
             val isGitHub = GitHubMirrorHelper.isGitHubResourceUrl(cleanUrl)
-            val raw = try {
-                httpGetSubscription(
-                    urlStr = cleanUrl,
-                    connectTimeoutMs = if (isGitHub) 8_000 else 20_000,
-                    readTimeoutMs = if (isGitHub) 10_000 else 60_000,
-                    onProgress = progressCb
-                )
-            } catch (directErr: Throwable) {
-                if (directErr is kotlinx.coroutines.CancellationException) throw directErr
-                val mirrors = GitHubMirrorHelper.buildFallbackMirrorUrls(cleanUrl)
-                if (mirrors.isEmpty()) throw directErr
-                var mirrorResult: String? = null
-                var lastErr: Throwable = directErr
-                for ((idx, mUrl) in mirrors.withIndex()) {
+            val raw = if (isGitHub) {
+                val candidates = GitHubMirrorHelper.buildFallbackMirrorUrls(cleanUrl) + cleanUrl
+                var resultStr: String? = null
+                var lastErr: Throwable? = null
+                for ((idx, candidateUrl) in candidates.withIndex()) {
                     ensureActive()
-                    onStatus?.invoke("直连超时，正在尝试 GitHub 加速节点 (${idx + 1}/${mirrors.size})...")
+                    val isDirect = candidateUrl == cleanUrl
+                    onStatus?.invoke(
+                        if (isDirect) "正在直连 GitHub..."
+                        else "正在通过加速节点下载 (${idx + 1}/${candidates.size})..."
+                    )
                     try {
-                        mirrorResult = httpGetSubscription(
-                            urlStr = mUrl,
-                            connectTimeoutMs = 15_000,
+                        resultStr = httpGetSubscription(
+                            urlStr = candidateUrl,
+                            connectTimeoutMs = 12_000,
                             readTimeoutMs = 60_000,
                             onProgress = progressCb
                         )
@@ -732,7 +739,14 @@ object LegadoBookSourceManager {
                         lastErr = e
                     }
                 }
-                mirrorResult ?: throw lastErr
+                resultStr ?: throw (lastErr ?: IllegalStateException("GitHub 订阅下载失败"))
+            } else {
+                httpGetSubscription(
+                    urlStr = cleanUrl,
+                    connectTimeoutMs = 20_000,
+                    readTimeoutMs = 60_000,
+                    onProgress = progressCb
+                )
             }
             ensureActive()
             onStatus?.invoke("正在解析并保存书源...")
