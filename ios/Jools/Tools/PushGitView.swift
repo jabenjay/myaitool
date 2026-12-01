@@ -1360,35 +1360,44 @@ struct BuildHistorySheet: View {
                         if expandedRunId == run.id {
                             let isRefreshingThis = refreshingRunId == run.id
                             let isFetchingLogThis = fetchingLogRunId == run.id
-                            VStack(alignment: .trailing, spacing: 8) {
+                            let isActiveRun = run.status != "completed"
+                            let isQueued = run.status == "queued" || run.status == "waiting"
+                            let rowTint: Color = isActiveRun ? (isQueued ? .orange : .blue) : (run.conclusion == "success" ? .green : .red)
+                            VStack(alignment: .trailing, spacing: 5) {
                                 if isRefreshingThis || isFetchingLogThis {
                                     ProgressView()
                                         .progressViewStyle(.linear)
+                                        .tint(rowTint)
                                 }
-                                HStack(spacing: 10) {
+                                HStack(spacing: 14) {
                                     Spacer()
                                     Button("刷新") {
                                         refreshSingleRun(run)
                                     }
                                     .font(.system(size: 12, weight: .medium))
+                                    .buttonStyle(.plain)
+                                    .foregroundColor(isRefreshingThis ? .secondary : .accentColor)
                                     .disabled(isRefreshingThis)
 
                                     Button("再次构建") {
                                         onRebuild?(run)
                                     }
                                     .font(.system(size: 12, weight: .medium))
+                                    .buttonStyle(.plain)
+                                    .foregroundColor(.accentColor)
 
                                     Button("获取日志") {
                                         downloadFullZipLog(for: run)
                                     }
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .buttonStyle(.plain)
+                                    .foregroundColor(isFetchingLogThis ? .secondary : .accentColor)
                                     .disabled(isFetchingLogThis)
                                 }
                             }
-                            .padding(10)
-                            .background(Color.primary.opacity(0.05))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(rowTint.opacity(0.07))
                             .cornerRadius(8)
                         }
                     }

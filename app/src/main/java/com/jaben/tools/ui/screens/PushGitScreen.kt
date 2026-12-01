@@ -1478,7 +1478,7 @@ fun PushGitScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "点击任意记录可展开查看与复制日志",
+                                text = "点击任意记录可展开操作选项",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1595,18 +1595,20 @@ fun PushGitScreen(
                                     if (isExpanded) {
                                         Surface(
                                             shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
-                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                                            color = stateColor.copy(alpha = 0.04f),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Column(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                modifier = Modifier.padding(start = 12.dp, end = 10.dp, top = 2.dp, bottom = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
                                                 if (isRefreshingThis || isFetchingThisLog) {
                                                     LinearProgressIndicator(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .height(2.5.dp)
+                                                            .height(2.dp),
+                                                        color = stateColor,
+                                                        trackColor = stateColor.copy(alpha = 0.16f)
                                                     )
                                                 }
                                                 Row(
@@ -1614,73 +1616,86 @@ fun PushGitScreen(
                                                     horizontalArrangement = Arrangement.End,
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    TextButton(
-                                                        onClick = {
-                                                            if (pat.isNotBlank() && !isRefreshingThis) {
-                                                                refreshingRunId = run.id
-                                                                scope.launch {
-                                                                    engine.getWorkflowRun(pat, targetRepo, run.id)
-                                                                        .onSuccess { updated ->
-                                                                            historyRuns = historyRuns.map { if (it.id == updated.id) updated else it }
-                                                                        }
-                                                                        .onFailure { err ->
-                                                                            Toast.makeText(context, "刷新状态失败: ${err.message}", Toast.LENGTH_SHORT).show()
-                                                                        }
-                                                                    if (refreshingRunId == run.id) refreshingRunId = null
-                                                                }
-                                                            }
-                                                        },
-                                                        enabled = !isRefreshingThis,
-                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                                    ) {
-                                                        Text("刷新", fontSize = 12.sp, maxLines = 1)
-                                                    }
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    TextButton(
-                                                        onClick = {
-                                                            showRunHistoryDialog = false
-                                                            val matchedWf = workflows.firstOrNull { it.name == run.name } ?: workflows.firstOrNull()
-                                                            if (matchedWf != null) {
-                                                                openWorkflowInputDialog(matchedWf)
-                                                            } else if (pat.isNotBlank()) {
-                                                                scope.launch {
-                                                                    val wfList = engine.listWorkflows(pat, targetRepo).getOrDefault(emptyList())
-                                                                    if (wfList.isNotEmpty()) {
-                                                                        workflows = wfList
-                                                                        val targetWf = wfList.firstOrNull { it.name == run.name } ?: wfList.first()
-                                                                        openWorkflowInputDialog(targetWf)
-                                                                    } else {
-                                                                        Toast.makeText(context, "未找到可用 Workflow", Toast.LENGTH_SHORT).show()
+                                                    Text(
+                                                        text = "刷新",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (isRefreshingThis) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .clickable(enabled = !isRefreshingThis) {
+                                                                if (pat.isNotBlank()) {
+                                                                    refreshingRunId = run.id
+                                                                    scope.launch {
+                                                                        engine.getWorkflowRun(pat, targetRepo, run.id)
+                                                                            .onSuccess { updated ->
+                                                                                historyRuns = historyRuns.map { if (it.id == updated.id) updated else it }
+                                                                            }
+                                                                            .onFailure { err ->
+                                                                                Toast.makeText(context, "刷新状态失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                                            }
+                                                                        if (refreshingRunId == run.id) refreshingRunId = null
                                                                     }
                                                                 }
                                                             }
-                                                        },
-                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                                    ) {
-                                                        Text("再次构建", fontSize = 12.sp, maxLines = 1)
-                                                    }
+                                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Button(
-                                                        onClick = {
-                                                            if (pat.isNotBlank() && !isFetchingThisLog) {
-                                                                loadingLogRunId = run.id
-                                                                scope.launch {
-                                                                    engine.downloadRunLogsZip(pat, targetRepo, run.id)
-                                                                        .onSuccess { zipBytes ->
-                                                                            pendingSaveZipRun = run to zipBytes
+                                                    Text(
+                                                        text = "再次构建",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .clickable {
+                                                                showRunHistoryDialog = false
+                                                                val matchedWf = workflows.firstOrNull { it.name == run.name } ?: workflows.firstOrNull()
+                                                                if (matchedWf != null) {
+                                                                    openWorkflowInputDialog(matchedWf)
+                                                                } else if (pat.isNotBlank()) {
+                                                                    scope.launch {
+                                                                        val wfList = engine.listWorkflows(pat, targetRepo).getOrDefault(emptyList())
+                                                                        if (wfList.isNotEmpty()) {
+                                                                            workflows = wfList
+                                                                            val targetWf = wfList.firstOrNull { it.name == run.name } ?: wfList.first()
+                                                                            openWorkflowInputDialog(targetWf)
+                                                                        } else {
+                                                                            Toast.makeText(context, "未找到可用 Workflow", Toast.LENGTH_SHORT).show()
                                                                         }
-                                                                        .onFailure { err ->
-                                                                            Toast.makeText(context, err.message ?: "获取日志失败", Toast.LENGTH_SHORT).show()
-                                                                        }
-                                                                    if (loadingLogRunId == run.id) loadingLogRunId = null
+                                                                    }
                                                                 }
                                                             }
-                                                        },
-                                                        enabled = !isFetchingThisLog,
-                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                                    ) {
-                                                        Text("获取日志", fontSize = 12.sp, maxLines = 1)
-                                                    }
+                                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "获取日志",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (isFetchingThisLog) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .clickable(enabled = !isFetchingThisLog) {
+                                                                if (pat.isNotBlank()) {
+                                                                    loadingLogRunId = run.id
+                                                                    scope.launch {
+                                                                        engine.downloadRunLogsZip(pat, targetRepo, run.id)
+                                                                            .onSuccess { zipBytes ->
+                                                                                pendingSaveZipRun = run to zipBytes
+                                                                            }
+                                                                            .onFailure { err ->
+                                                                                Toast.makeText(context, err.message ?: "获取日志失败", Toast.LENGTH_SHORT).show()
+                                                                            }
+                                                                        if (loadingLogRunId == run.id) loadingLogRunId = null
+                                                                    }
+                                                                }
+                                                            }
+                                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
                                                 }
                                             }
                                         }
