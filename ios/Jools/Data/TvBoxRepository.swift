@@ -315,8 +315,45 @@ final class TvBoxRepository: ObservableObject {
                     idx += 1
                 }
             }
-            return combined
+            let normKw = self.normalizeSearchText(keyword)
+            guard !normKw.isEmpty else { return combined }
+            return combined.compactMap { item -> (VodItem, Int)? in
+                let score = self.scoreSearchRelevance(item: item, normKw: normKw)
+                return score > 0 ? (item, score) : nil
+            }
+            .sorted { $0.1 > $1.1 }
+            .map { $0.0 }
         }
+    }
+
+    private func normalizeSearchText(_ text: String) -> String {
+        let lower = text.lowercased()
+        let allowed = CharacterSet.alphanumerics
+        return String(lower.unicodeScalars.filter { allowed.contains($0) })
+    }
+
+    private func scoreSearchRelevance(item: VodItem, normKw: String) -> Int {
+        guard !normKw.isEmpty else { return 1 }
+        let normTitle = normalizeSearchText(item.vodName)
+        guard !normTitle.isEmpty else { return 0 }
+        if normTitle == normKw { return 1000 }
+        if normTitle.hasPrefix(normKw) {
+            return 850 - min(100, normTitle.count - normKw.count)
+        }
+        if normTitle.contains(normKw) {
+            return 700 - min(150, normTitle.count - normKw.count)
+        }
+        if normKw.count >= 2 && normKw.contains(normTitle) && normTitle.count >= 2 {
+            return 450
+        }
+        let kwChars = Set(normKw)
+        let titleChars = Set(normTitle)
+        let matchCount = kwChars.filter { titleChars.contains($0) }.count
+        let ratio = Double(matchCount) / Double(max(1, kwChars.count))
+        if normKw.count >= 2 && ratio >= 0.65 {
+            return Int(ratio * 350.0)
+        }
+        return 0
     }
 
     func savedActiveSiteKey() -> String {

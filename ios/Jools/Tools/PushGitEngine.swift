@@ -303,7 +303,7 @@ final class PushGitEngine: ObservableObject {
         guard let url = URL(string: "https://api.github.com/repos/\(repo)/actions/jobs/\(jobId)/logs") else {
             return (nil, "无效的日志地址")
         }
-        var req = URLRequest(url: url, timeoutInterval: 60)
+        var req = URLRequest(url: url, timeoutInterval: 120)
         req.setValue("Bearer \(pat.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Jools-PushGit/1.0", forHTTPHeaderField: "User-Agent")

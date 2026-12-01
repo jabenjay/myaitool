@@ -18,6 +18,7 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -3314,32 +3315,96 @@ private fun TvBoxSearchResultsPage(
     onClickItem: (VodItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    var selectedSiteKey by remember(keyword) { mutableStateOf("") }
+    var showSiteFilterMenu by remember { mutableStateOf(false) }
+    val siteOptions = remember(items) {
+        items.groupBy { it.siteKey to it.siteName }
+            .map { (keyPair, list) -> Triple(keyPair.first, keyPair.second.ifBlank { keyPair.first }, list.size) }
+    }
+    val filteredItems = remember(items, selectedSiteKey) {
+        if (selectedSiteKey.isEmpty()) items else items.filter { it.siteKey == selectedSiteKey }
+    }
+    val activeFilterLabel = remember(selectedSiteKey, siteOptions, items.size) {
+        if (selectedSiteKey.isEmpty()) "全部站点"
+        else siteOptions.firstOrNull { it.first == selectedSiteKey }?.second ?: "全部站点"
+    }
+
+    Column(modifier = modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            TextButton(
-                onClick = onBackToLibrary,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回影视库", modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("返回", fontSize = 13.5.sp)
+            Box {
+                FilterChip(
+                    selected = true,
+                    onClick = { showSiteFilterMenu = true },
+                    label = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = activeFilterLabel,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                            Icon(
+                                Icons.Rounded.ArrowDropDown,
+                                contentDescription = "筛选站点",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                )
+                DropdownMenu(
+                    expanded = showSiteFilterMenu,
+                    onDismissRequest = { showSiteFilterMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "全部站点 (${items.size})",
+                                fontWeight = if (selectedSiteKey.isEmpty()) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1
+                            )
+                        },
+                        onClick = {
+                            selectedSiteKey = ""
+                            showSiteFilterMenu = false
+                        }
+                    )
+                    siteOptions.forEach { (sKey, sName, sCount) ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "$sName ($sCount)",
+                                    fontWeight = if (selectedSiteKey == sKey) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1
+                                )
+                            },
+                            onClick = {
+                                selectedSiteKey = sKey
+                                showSiteFilterMenu = false
+                            }
+                        )
+                    }
+                }
             }
             Text(
                 text = "搜索结果：$keyword",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .basicMarquee()
             )
+        }
+
+        if (!isSearching && items.isNotEmpty()) {
             Text(
-                text = if (isSearching) "${searchThreads}线程搜索中..." else "共 ${items.size} 条",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = "共 ${filteredItems.size} 条",
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 2.dp)
             )
         }
 
@@ -3347,10 +3412,10 @@ private fun TvBoxSearchResultsPage(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(modifier = Modifier.size(30.dp), strokeWidth = 2.6.dp)
-                    Text("正在使用 $searchThreads 线程并发搜索「$keyword」...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("正在搜索中...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        } else if (items.isEmpty()) {
+        } else if (filteredItems.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("未找到「$keyword」相关影片", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -3361,7 +3426,7 @@ private fun TvBoxSearchResultsPage(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(items, key = { "${it.siteKey}_${it.vodId}_${it.vodName}" }) { item ->
+                items(filteredItems, key = { "${it.siteKey}_${it.vodId}_${it.vodName}" }) { item ->
                     Card(
                         onClick = { onClickItem(item) },
                         shape = RoundedCornerShape(12.dp),

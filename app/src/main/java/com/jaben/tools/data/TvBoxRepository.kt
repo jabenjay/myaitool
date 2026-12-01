@@ -514,6 +514,28 @@ class TvBoxRepository(context: Context) {
         prefs.edit().putInt("tvbox_search_threads", threads.coerceIn(1, 32)).apply()
     }
 
+    private fun normalizeSearchText(text: String): String {
+        return text.lowercase(Locale.ROOT)
+            .replace(Regex("[\\s\\p{P}\\p{S}]"), "")
+    }
+
+    private fun scoreSearchRelevance(item: VodItem, normKw: String): Int {
+        if (normKw.isEmpty()) return 1
+        val normTitle = normalizeSearchText(item.vodName)
+        if (normTitle.isEmpty()) return 0
+        if (normTitle == normKw) return 1000
+        if (normTitle.startsWith(normKw)) return 850 - (normTitle.length - normKw.length).coerceAtMost(100)
+        if (normTitle.contains(normKw)) return 700 - (normTitle.length - normKw.length).coerceAtMost(150)
+        if (normKw.length >= 2 && normKw.contains(normTitle) && normTitle.length >= 2) return 450
+        val kwChars = normKw.toSet()
+        val matchCount = kwChars.count { it in normTitle }
+        val ratio = matchCount.toFloat() / kwChars.size.toFloat()
+        if (normKw.length >= 2 && ratio >= 0.65f) {
+            return (ratio * 350f).toInt()
+        }
+        return 0
+    }
+
     suspend fun searchSitesConcurrently(
         sites: List<TvBoxSite>,
         keyword: String,
@@ -522,7 +544,7 @@ class TvBoxRepository(context: Context) {
         val targets = sites.filter { it.isHttpDirectSupported }.take(24)
         if (targets.isEmpty()) return@withContext emptyList()
         val sem = Semaphore(threads.coerceIn(1, 32))
-        coroutineScope {
+        val raw = coroutineScope {
             targets.map { site ->
                 async {
                     sem.withPermit {
@@ -531,6 +553,13 @@ class TvBoxRepository(context: Context) {
                 }
             }.awaitAll().flatten()
         }
+        val normKw = normalizeSearchText(keyword)
+        if (normKw.isEmpty()) return@withContext raw
+        raw.mapNotNull { item ->
+            val score = scoreSearchRelevance(item, normKw)
+            if (score > 0) item to score else null
+        }.sortedByDescending { it.second }
+            .map { it.first }
     }
 
     suspend fun searchSite(site: TvBoxSite, keyword: String, page: Int = 1): List<VodItem> {

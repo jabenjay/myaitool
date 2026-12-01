@@ -731,7 +731,7 @@ class PushGitEngine(private val context: Context) {
             requestMethod = "GET"
             instanceFollowRedirects = false
             connectTimeout = 15000
-            readTimeout = 60000
+            readTimeout = 120000
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("Authorization", "Bearer ${pat.trim()}")
             setRequestProperty("User-Agent", "Jools-PushGit/1.0")
@@ -744,7 +744,7 @@ class PushGitEngine(private val context: Context) {
                         ?: throw IllegalStateException("日志重定向地址为空")
                     val blobConn = (URL(redirectUrl).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 15000
-                        readTimeout = 60000
+                        readTimeout = 120000
                     }
                     try {
                         val blobCode = blobConn.responseCode

@@ -57,6 +57,7 @@ struct TvBoxView: View {
     @State private var isShowingSearchResults: Bool = false
     @State private var searchResultItems: [VodItem] = []
     @State private var activeSearchKeyword: String = ""
+    @State private var searchSelectedSiteKey: String = ""
     @State private var isSearchingVod: Bool = false
 
     // Player gesture & seekbar states
@@ -78,265 +79,325 @@ struct TvBoxView: View {
     private let progressTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        GeometryReader { geo in
-            let isIPadWide = hSizeClass == .regular || geo.size.width >= 720
-
-            ZStack {
-                if let detail = selectedDetail {
-                    detailAndPlayerView(detail: detail, isIPadWide: isIPadWide)
-                } else {
-                    VStack(spacing: 0) {
-                        Picker("", selection: $homeTab) {
-                            Text("影视库").tag(0)
-                            let dlCount = videoDownloads.count
-                            Text(dlCount > 0 ? "已下载 (\(dlCount))" : "已下载").tag(1)
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-
-                        if isShowingSearchResults {
-                            searchResultsPageView(isIPadWide: isIPadWide)
-                        } else if homeTab == 1 {
-                            TvBoxDownloadedTabView(
-                                items: videoDownloads,
-                                danmakuMgr: danmakuMgr,
-                                downloadMgr: downloadMgr,
-                                onPlayDownloaded: { dlItem in
-                                    if let localURL = downloadMgr.localFileURL(for: dlItem) {
-                                        let titleClean = (dlItem.fileName as NSString).deletingPathExtension
-                                        let fakeVod = VodItem(
-                                            vodId: "local_\(dlItem.id)",
-                                            vodName: titleClean,
-                                            vodPic: "",
-                                            vodRemarks: "本地已下载",
-                                            vodYear: "",
-                                            vodArea: "",
-                                            vodActor: "",
-                                            vodContent: "",
-                                            typeName: "本地",
-                                            siteKey: "__local__",
-                                            siteName: "本地下载"
-                                        )
-                                        let fakeEp = VodEpisode(name: "本地播放", url: localURL.absoluteString)
-                                        selectedDetail = VodDetail(
-                                            item: fakeVod,
-                                            playLines: [VodPlayLine(flag: "本地文件", episodes: [fakeEp])]
-                                        )
-                                        currentLineIndex = 0
-                                        currentEpisodeIndex = 0
-                                        initialSeekSec = 0
-                                        sniffingURL = nil
-                                        loadStreamInPlayer(urlStr: localURL.absoluteString, seekSec: 0)
-                                        let localDm = danmakuMgr.loadLocalDanmaku(for: dlItem.fileName)
-                                        danmakuComments = localDm
-                                        danmakuLabel = localDm.isEmpty ? "" : "本地弹幕 (\(localDm.count)条)"
-                                    }
-                                },
-                                onDeleteDownloaded: { dlItem, deleteLocal in
-                                    if deleteLocal {
-                                        danmakuMgr.deleteLocalDanmaku(for: dlItem.fileName)
-                                        downloadMgr.deleteItem(dlItem)
-                                    } else {
-                                        downloadMgr.deleteItem(dlItem)
-                                    }
-                                },
-                                onOpenDownloader: { onOpenDownloader?() }
-                            )
-                        } else {
-                            browseView(isIPadWide: isIPadWide)
-                        }
+        withAlerts(
+            withSheets(
+                withLifecycle(
+                    GeometryReader { geo in
+                        let isIPadWide = hSizeClass == .regular || geo.size.width >= 720
+                        mainZStack(isIPadWide: isIPadWide)
                     }
-                }
+                    .navigationTitle(selectedDetail?.item.vodName ?? "影视")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { toolbarContent }
+                )
+            )
+        )
+    }
 
-                if let sniff = sniffingURL {
-                    TvBoxSnifferWebView(targetURL: sniff) { found in
-                        if sniffingURL == sniff {
-                            sniffingURL = nil
-                            loadStreamInPlayer(urlStr: found, seekSec: initialSeekSec)
-                        }
-                    }
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
-                    .allowsHitTesting(false)
-                }
+    @ViewBuilder
+    private func mainZStack(isIPadWide: Bool) -> some View {
+        ZStack {
+            if let detail = selectedDetail {
+                detailAndPlayerView(detail: detail, isIPadWide: isIPadWide)
+            } else {
+                homeTabContent(isIPadWide: isIPadWide)
+            }
+            snifferOverlayView
+        }
+    }
+
+    @ViewBuilder
+    private func homeTabContent(isIPadWide: Bool) -> some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $homeTab) {
+                Text("影视库").tag(0)
+                let dlCount = videoDownloads.count
+                Text(dlCount > 0 ? "已下载 (\(dlCount))" : "已下载").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+
+            if isShowingSearchResults {
+                searchResultsPageView(isIPadWide: isIPadWide)
+            } else if homeTab == 1 {
+                downloadedTabView
+            } else {
+                browseView(isIPadWide: isIPadWide)
             }
         }
-        .navigationTitle(selectedDetail?.item.vodName ?? "影视")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if selectedDetail != nil {
-                    Button {
-                        selectedDetail = nil
-                        player.pause()
-                        resolvedStreamURL = ""
-                        sniffingURL = nil
-                        danmakuComments = []
-                    } label: {
-                        Image(systemName: "chevron.backward.circle")
-                    }
-                } else if isShowingSearchResults {
-                    Button {
-                        isShowingSearchResults = false
-                    } label: {
-                        Image(systemName: "chevron.backward.circle")
-                    }
-                } else {
-                    Button {
-                        if let sub = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) ?? repo.subscriptions.first {
-                            loadSubscription(sub, subRepo: activeRepoEntry)
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                }
-                Button { showHistorySheet = true } label: {
-                    Image(systemName: "clock.arrow.circlepath")
-                }
-                Button { showSettingsSheet = true } label: {
-                    Image(systemName: "slider.horizontal.3")
+    }
+
+    @ViewBuilder
+    private var downloadedTabView: some View {
+        TvBoxDownloadedTabView(
+            items: videoDownloads,
+            danmakuMgr: danmakuMgr,
+            downloadMgr: downloadMgr,
+            onPlayDownloaded: playDownloadedItem,
+            onDeleteDownloaded: deleteDownloadedItem,
+            onOpenDownloader: { onOpenDownloader?() }
+        )
+    }
+
+    private func playDownloadedItem(_ dlItem: BrowserDownloadItem) {
+        if let localURL = downloadMgr.localFileURL(for: dlItem) {
+            let titleClean = (dlItem.fileName as NSString).deletingPathExtension
+            let fakeVod = VodItem(
+                vodId: "local_\(dlItem.id)",
+                vodName: titleClean,
+                vodPic: "",
+                vodRemarks: "本地已下载",
+                vodYear: "",
+                vodArea: "",
+                vodActor: "",
+                vodContent: "",
+                typeName: "本地",
+                siteKey: "__local__",
+                siteName: "本地下载"
+            )
+            let fakeEp = VodEpisode(name: "本地播放", url: localURL.absoluteString)
+            selectedDetail = VodDetail(
+                item: fakeVod,
+                playLines: [VodPlayLine(flag: "本地文件", episodes: [fakeEp])]
+            )
+            currentLineIndex = 0
+            currentEpisodeIndex = 0
+            initialSeekSec = 0
+            sniffingURL = nil
+            loadStreamInPlayer(urlStr: localURL.absoluteString, seekSec: 0)
+            let localDm = danmakuMgr.loadLocalDanmaku(for: dlItem.fileName)
+            danmakuComments = localDm
+            danmakuLabel = localDm.isEmpty ? "" : "本地弹幕 (\(localDm.count)条)"
+        }
+    }
+
+    private func deleteDownloadedItem(_ dlItem: BrowserDownloadItem, deleteLocal: Bool) {
+        if deleteLocal {
+            danmakuMgr.deleteLocalDanmaku(for: dlItem.fileName)
+            downloadMgr.deleteItem(dlItem)
+        } else {
+            downloadMgr.deleteItem(dlItem)
+        }
+    }
+
+    @ViewBuilder
+    private var snifferOverlayView: some View {
+        if let sniff = sniffingURL {
+            TvBoxSnifferWebView(targetURL: sniff) { found in
+                if sniffingURL == sniff {
+                    sniffingURL = nil
+                    loadStreamInPlayer(urlStr: found, seekSec: initialSeekSec)
                 }
             }
+            .frame(width: 1, height: 1)
+            .opacity(0.01)
+            .allowsHitTesting(false)
         }
-        .onAppear {
-            if parsedConfig == nil {
-                let active = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) ?? repo.subscriptions.first
-                if let active {
-                    if let cached = repo.cachedConfig(for: active.id) {
-                        if !cached.sites.isEmpty {
-                            applyConfig(cached)
-                        } else if !cached.repos.isEmpty {
-                            parsedConfig = cached
-                        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
+            if selectedDetail != nil {
+                Button {
+                    selectedDetail = nil
+                    player.pause()
+                    resolvedStreamURL = ""
+                    sniffingURL = nil
+                    danmakuComments = []
+                } label: {
+                    Image(systemName: "chevron.backward.circle")
+                }
+            } else if isShowingSearchResults {
+                Button {
+                    isShowingSearchResults = false
+                } label: {
+                    Image(systemName: "chevron.backward.circle")
+                }
+            } else {
+                Button {
+                    if let sub = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) ?? repo.subscriptions.first {
+                        loadSubscription(sub, subRepo: activeRepoEntry)
                     }
-                    loadSubscription(active)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
                 }
             }
+            Button { showHistorySheet = true } label: {
+                Image(systemName: "clock.arrow.circlepath")
+            }
+            Button { showSettingsSheet = true } label: {
+                Image(systemName: "slider.horizontal.3")
+            }
         }
-        .onDisappear {
+    }
+
+    private func withLifecycle<Content: View>(_ content: Content) -> some View {
+        content
+            .onAppear(perform: handleOnAppear)
+            .onDisappear(perform: handleOnDisappear)
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active {
+                    stopLongPressSeek()
+                    player.pause()
+                    isPlaying = false
+                }
+            }
+            .onChange(of: isFullscreen) { _, fs in
+                handleFullscreenChange(fs)
+            }
+            .onReceive(progressTimer) { _ in
+                handleProgressTick()
+            }
+    }
+
+    private func handleOnAppear() {
+        if parsedConfig == nil {
+            let active = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) ?? repo.subscriptions.first
+            if let active {
+                if let cached = repo.cachedConfig(for: active.id) {
+                    if !cached.sites.isEmpty {
+                        applyConfig(cached)
+                    } else if !cached.repos.isEmpty {
+                        parsedConfig = cached
+                    }
+                }
+                loadSubscription(active)
+            }
+        }
+    }
+
+    private func handleOnDisappear() {
+        stopLongPressSeek()
+        player.pause()
+        OrientationManager.shared.apply(mask: .allButUpsideDown, preferred: .portrait)
+    }
+
+    private func handleFullscreenChange(_ fs: Bool) {
+        let wasPlaying = isPlaying || player.timeControlStatus == .playing
+        if fs {
+            OrientationManager.shared.apply(mask: .landscape, preferred: .landscapeRight)
+        } else {
             stopLongPressSeek()
-            player.pause()
             OrientationManager.shared.apply(mask: .allButUpsideDown, preferred: .portrait)
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
-                stopLongPressSeek()
-                player.pause()
-                isPlaying = false
-            }
-        }
-        .onChange(of: isFullscreen) { _, fs in
-            let wasPlaying = isPlaying || player.timeControlStatus == .playing
-            if fs {
-                OrientationManager.shared.apply(mask: .landscape, preferred: .landscapeRight)
-            } else {
-                stopLongPressSeek()
-                OrientationManager.shared.apply(mask: .allButUpsideDown, preferred: .portrait)
-            }
-            if wasPlaying {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    if self.player.timeControlStatus != .playing {
-                        self.player.playImmediately(atRate: self.playbackRate)
-                    }
+        if wasPlaying {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                if self.player.timeControlStatus != .playing {
+                    self.player.playImmediately(atRate: self.playbackRate)
                 }
             }
         }
-        .onReceive(progressTimer) { _ in
-            guard selectedDetail != nil else { return }
-            if !isBarSeeking && !isHorizontalDragging {
-                let t = player.currentTime().seconds
-                if t.isFinite && t >= 0 { currentTimeSec = t }
-                if let dur = player.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
-                    durationSec = dur
-                    barSliderRatio = min(max(currentTimeSec / dur, 0), 1)
-                }
-            }
-            isPlaying = player.timeControlStatus == .playing
-        }
-        .fullScreenCover(isPresented: $isFullscreen) {
-            if let detail = selectedDetail {
-                ZStack {
-                    Color.black.ignoresSafeArea()
-                    playerBox(detail: detail, fullscreenMode: true)
-                }
-                .statusBarHidden(true)
-                .sheet(isPresented: $showDanmakuSearchSheet) {
-                    TvBoxDanmakuSearchSheet(
-                        initialKeyword: selectedDetail?.item.vodName ?? "",
-                        danmakuMgr: danmakuMgr
-                    ) { label, comments in
-                        danmakuLabel = label
-                        danmakuComments = comments
-                        showDanmakuSearchSheet = false
-                    }
-                }
-                .sheet(isPresented: $showDanmakuStyleSheet) {
-                    danmakuStyleSheet
-                }
-                .sheet(isPresented: $showEpisodeDownloadSheet) {
-                    episodeDownloadSheet(detail: detail)
-                }
+    }
+
+    private func handleProgressTick() {
+        guard selectedDetail != nil else { return }
+        if !isBarSeeking && !isHorizontalDragging {
+            let t = player.currentTime().seconds
+            if t.isFinite && t >= 0 { currentTimeSec = t }
+            if let dur = player.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
+                durationSec = dur
+                barSliderRatio = min(max(currentTimeSec / dur, 0), 1)
             }
         }
-        .sheet(isPresented: $showSettingsSheet) {
-            TvBoxSettingsSheet(
-                repo: repo,
-                danmakuMgr: danmakuMgr,
-                onSelectSub: { sub in
-                    repo.selectSubscription(sub.id)
-                    showSettingsSheet = false
-                    loadSubscription(sub)
-                }
-            )
-        }
-        .sheet(isPresented: $showHistorySheet) {
-            historySheet
-        }
-        .sheet(isPresented: Binding(
-            get: { !isFullscreen && showDanmakuSearchSheet },
-            set: { showDanmakuSearchSheet = $0 }
-        )) {
-            TvBoxDanmakuSearchSheet(
-                initialKeyword: selectedDetail?.item.vodName ?? "",
-                danmakuMgr: danmakuMgr
-            ) { label, comments in
-                danmakuLabel = label
-                danmakuComments = comments
-                showDanmakuSearchSheet = false
+        isPlaying = player.timeControlStatus == .playing
+    }
+
+    @ViewBuilder
+    private var fullscreenCoverView: some View {
+        if let detail = selectedDetail {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                playerBox(detail: detail, fullscreenMode: true)
             }
-        }
-        .sheet(isPresented: Binding(
-            get: { !isFullscreen && showDanmakuStyleSheet },
-            set: { showDanmakuStyleSheet = $0 }
-        )) {
-            danmakuStyleSheet
-        }
-        .sheet(isPresented: Binding(
-            get: { !isFullscreen && showEpisodeDownloadSheet },
-            set: { showEpisodeDownloadSheet = $0 }
-        )) {
-            if let detail = selectedDetail {
+            .statusBarHidden(true)
+            .sheet(isPresented: $showDanmakuSearchSheet) {
+                TvBoxDanmakuSearchSheet(
+                    initialKeyword: selectedDetail?.item.vodName ?? "",
+                    danmakuMgr: danmakuMgr
+                ) { label, comments in
+                    danmakuLabel = label
+                    danmakuComments = comments
+                    showDanmakuSearchSheet = false
+                }
+            }
+            .sheet(isPresented: $showDanmakuStyleSheet) {
+                danmakuStyleSheet
+            }
+            .sheet(isPresented: $showEpisodeDownloadSheet) {
                 episodeDownloadSheet(detail: detail)
             }
         }
-        .alert("提示", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
-            Button("确定", role: .cancel) {}
-        } message: {
-            Text(alertMessage ?? "")
-        }
-        .alert(browserFallbackItem?.vodName ?? "提示", isPresented: Binding(get: { browserFallbackItem != nil }, set: { if !$0 { browserFallbackItem = nil } })) {
-            if let fb = browserFallbackItem, let onOpenBrowser {
-                Button("浏览器搜索观看") {
-                    let q = "\(fb.vodName) 在线观看".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? fb.vodName
-                    browserFallbackItem = nil
-                    onOpenBrowser("https://www.bing.com/search?q=\(q)")
+    }
+
+    private func withSheets<Content: View>(_ content: Content) -> some View {
+        content
+            .fullScreenCover(isPresented: $isFullscreen) {
+                fullscreenCoverView
+            }
+            .sheet(isPresented: $showSettingsSheet) {
+                TvBoxSettingsSheet(
+                    repo: repo,
+                    danmakuMgr: danmakuMgr,
+                    onSelectSub: { sub in
+                        repo.selectSubscription(sub.id)
+                        showSettingsSheet = false
+                        loadSubscription(sub)
+                    }
+                )
+            }
+            .sheet(isPresented: $showHistorySheet) {
+                historySheet
+            }
+            .sheet(isPresented: Binding(
+                get: { !isFullscreen && showDanmakuSearchSheet },
+                set: { showDanmakuSearchSheet = $0 }
+            )) {
+                TvBoxDanmakuSearchSheet(
+                    initialKeyword: selectedDetail?.item.vodName ?? "",
+                    danmakuMgr: danmakuMgr
+                ) { label, comments in
+                    danmakuLabel = label
+                    danmakuComments = comments
+                    showDanmakuSearchSheet = false
                 }
             }
-            Button("关闭", role: .cancel) { browserFallbackItem = nil }
-        } message: {
-            Text("当前配置中未匹配到可直连播放的 HTTP/CMS 片源，可在内置浏览器中搜索在线观看并自动嗅探视频。")
-        }
+            .sheet(isPresented: Binding(
+                get: { !isFullscreen && showDanmakuStyleSheet },
+                set: { showDanmakuStyleSheet = $0 }
+            )) {
+                danmakuStyleSheet
+            }
+            .sheet(isPresented: Binding(
+                get: { !isFullscreen && showEpisodeDownloadSheet },
+                set: { showEpisodeDownloadSheet = $0 }
+            )) {
+                if let detail = selectedDetail {
+                    episodeDownloadSheet(detail: detail)
+                }
+            }
+    }
+
+    private func withAlerts<Content: View>(_ content: Content) -> some View {
+        content
+            .alert("提示", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
+                Button("确定", role: .cancel) {}
+            } message: {
+                Text(alertMessage ?? "")
+            }
+            .alert(browserFallbackItem?.vodName ?? "提示", isPresented: Binding(get: { browserFallbackItem != nil }, set: { if !$0 { browserFallbackItem = nil } })) {
+                if let fb = browserFallbackItem, let onOpenBrowser {
+                    Button("浏览器搜索观看") {
+                        let q = "\(fb.vodName) 在线观看".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? fb.vodName
+                        browserFallbackItem = nil
+                        onOpenBrowser("https://www.bing.com/search?q=\(q)")
+                    }
+                }
+                Button("关闭", role: .cancel) { browserFallbackItem = nil }
+            } message: {
+                Text("当前配置中未匹配到可直连播放的 HTTP/CMS 片源，可在内置浏览器中搜索在线观看并自动嗅探视频。")
+            }
     }
 
     // MARK: - Browse View (iPad Sidebar + Adaptive Grid)
@@ -1299,6 +1360,7 @@ struct TvBoxView: View {
         activeSearchKeyword = q
         selectedDetail = nil
         homeTab = 0
+        searchSelectedSiteKey = ""
         isShowingSearchResults = true
         searchResultItems = []
         Task {
@@ -1322,51 +1384,91 @@ struct TvBoxView: View {
 
     @ViewBuilder
     private func searchResultsPageView(isIPadWide: Bool) -> some View {
-        VStack(spacing: 8) {
+        let grouped = Dictionary(grouping: searchResultItems, by: { $0.siteKey })
+        let siteOptions: [(key: String, name: String, count: Int)] = {
+            var seen = Set<String>()
+            var res: [(String, String, Int)] = []
+            for item in searchResultItems where !seen.contains(item.siteKey) {
+                seen.insert(item.siteKey)
+                let cnt = grouped[item.siteKey]?.count ?? 0
+                res.append((item.siteKey, item.siteName.isEmpty ? item.siteKey : item.siteName, cnt))
+            }
+            return res
+        }()
+        let filteredItems = searchSelectedSiteKey.isEmpty
+            ? searchResultItems
+            : searchResultItems.filter { $0.siteKey == searchSelectedSiteKey }
+        let activeSiteLabel = searchSelectedSiteKey.isEmpty
+            ? "全部站点"
+            : (siteOptions.first(where: { $0.key == searchSelectedSiteKey })?.name ?? "全部站点")
+
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Button {
-                    isShowingSearchResults = false
+                Menu {
+                    Button {
+                        searchSelectedSiteKey = ""
+                    } label: {
+                        if searchSelectedSiteKey.isEmpty {
+                            Label("全部站点 (\(searchResultItems.count))", systemImage: "checkmark")
+                        } else {
+                            Text("全部站点 (\(searchResultItems.count))")
+                        }
+                    }
+                    ForEach(siteOptions, id: \.key) { opt in
+                        Button {
+                            searchSelectedSiteKey = opt.key
+                        } label: {
+                            if searchSelectedSiteKey == opt.key {
+                                Label("\(opt.name) (\(opt.count))", systemImage: "checkmark")
+                            } else {
+                                Text("\(opt.name) (\(opt.count))")
+                            }
+                        }
+                    }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                        Text("返回")
+                    HStack(spacing: 3) {
+                        Text(activeSiteLabel)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
                     }
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.accentColor)
+                    .foregroundColor(.white)
+                    .clipShape(Capsule())
                 }
-                Text("搜索结果：\(activeSearchKeyword)")
-                    .font(.system(size: 14.5, weight: .bold))
-                    .lineLimit(1)
-                Spacer()
-                if isSearchingVod {
-                    HStack(spacing: 5) {
-                        ProgressView().scaleEffect(0.75)
-                        Text("\(repo.searchThreads)线程搜索中")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.secondary)
-                    }
-                } else {
-                    Text("共 \(searchResultItems.count) 条")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                }
+
+                TvBoxMarqueeText(text: "搜索结果：\(activeSearchKeyword)", font: .system(size: 14.5, weight: .bold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 14)
             .padding(.top, 4)
+
+            if !isSearchingVod && !searchResultItems.isEmpty {
+                Text("共 \(filteredItems.count) 条")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 16)
+            }
 
             if isSearchingVod && searchResultItems.isEmpty {
                 Spacer()
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text("正在使用 \(repo.searchThreads) 线程并发搜索「\(activeSearchKeyword)」...")
+                    Text("正在搜索中...")
                         .font(.system(size: 13))
                         .foregroundColor(.secondary)
                 }
+                .frame(maxWidth: .infinity)
                 Spacer()
-            } else if searchResultItems.isEmpty {
+            } else if filteredItems.isEmpty {
                 Spacer()
                 Text("未找到「\(activeSearchKeyword)」相关影片")
                     .font(.system(size: 14))
                     .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity)
                 Spacer()
             } else {
                 ScrollView {
@@ -1374,7 +1476,7 @@ struct TvBoxView: View {
                         ? [GridItem(.adaptive(minimum: 132, maximum: 176), spacing: 12)]
                         : Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
                     LazyVGrid(columns: cols, spacing: 14) {
-                        ForEach(searchResultItems) { item in
+                        ForEach(filteredItems) { item in
                             Button {
                                 openVodItem(item)
                             } label: {
@@ -2471,6 +2573,61 @@ private struct TvBoxDownloadedTabView: View {
             Button("取消", role: .cancel) { pendingDelete = nil }
         } message: {
             Text("确定要删除「\(pendingDelete?.fileName ?? "")」吗？将同时移除本地缓存文件。")
+        }
+    }
+}
+
+private struct TvBoxMarqueeText: View {
+    let text: String
+    let font: Font
+    @State private var containerWidth: CGFloat = 0
+    @State private var textWidth: CGFloat = 0
+    @State private var offsetX: CGFloat = 0
+
+    var body: some View {
+        let shouldScroll = textWidth > containerWidth && containerWidth > 0
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Text(text)
+                    .font(font)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .background(
+                        GeometryReader { textGeo in
+                            Color.clear.onAppear {
+                                textWidth = textGeo.size.width
+                            }
+                            .onChange(of: text) { _, _ in
+                                textWidth = textGeo.size.width
+                                restartAnimation()
+                            }
+                        }
+                    )
+                    .offset(x: shouldScroll ? offsetX : 0)
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+            .clipped()
+            .onAppear {
+                containerWidth = geo.size.width
+                restartAnimation()
+            }
+            .onChange(of: geo.size.width) { _, w in
+                containerWidth = w
+                restartAnimation()
+            }
+        }
+        .frame(height: 22)
+    }
+
+    private func restartAnimation() {
+        offsetX = 0
+        let overflow = textWidth - containerWidth
+        guard overflow > 4 else { return }
+        let duration = max(3.0, Double(overflow) / 28.0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            withAnimation(.linear(duration: duration).repeatForever(autoreverses: true)) {
+                offsetX = -overflow - 8
+            }
         }
     }
 }
