@@ -60,7 +60,7 @@ struct MainTabView: View {
                         case .qrGenerator: QrToolView(prefs: prefs)
                         case .qrScanner: QrScannerView { url in path.append(.browserWithUrl(url)) }
                         case .browser: BrowserView(prefs: prefs, initialUrl: "", onOpenNovelBookshelf: { path.append(.novelBookshelf) })
-                        case .tvbox: TvBoxView(prefs: prefs)
+                        case .tvbox: TvBoxView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) })
                         case .novelReader: LegadoReaderView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) })
                         case .downloader: DownloaderView(prefs: prefs) { url in path.append(.browserWithUrl(url)) }
                         case .pushGit: PushGitView(prefs: prefs)

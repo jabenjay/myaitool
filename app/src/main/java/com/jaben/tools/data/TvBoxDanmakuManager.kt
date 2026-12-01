@@ -92,6 +92,16 @@ class TvBoxDanmakuManager(context: Context) {
         return item
     }
 
+    fun updateCustomSource(id: String, name: String, url: String) {
+        if (id == BUILTIN_SOURCE_ID) return
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) return
+        val updated = getSources().filter { !it.isBuiltinHidden }.map { src ->
+            if (src.id == id) src.copy(name = name.trim().ifBlank { src.name }, url = cleanUrl) else src
+        }
+        saveCustomSources(updated)
+    }
+
     fun deleteCustomSource(id: String) {
         if (id == BUILTIN_SOURCE_ID) return
         val remaining = getSources().filter { !it.isBuiltinHidden && it.id != id }

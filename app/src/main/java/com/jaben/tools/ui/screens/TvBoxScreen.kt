@@ -165,6 +165,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -229,6 +230,7 @@ private fun TvBoxPosterImage(
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TvBoxScreen(
+    onOpenBrowser: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -256,6 +258,7 @@ fun TvBoxScreen(
 
     var selectedDetail by remember { mutableStateOf<VodDetail?>(null) }
     var isLoadingDetail by remember { mutableStateOf(false) }
+    var browserFallbackItem by remember { mutableStateOf<VodItem?>(null) }
 
     var currentLineIndex by remember { mutableIntStateOf(0) }
     var currentEpisodeIndex by remember { mutableIntStateOf(0) }
@@ -459,20 +462,20 @@ fun TvBoxScreen(
                 // 豆瓣热门片单：自动跨站聚合搜索可直连站点
                 val httpSites = parsedConfig?.sites?.filter { it.isHttpDirectSupported }.orEmpty()
                 if (httpSites.isEmpty()) {
-                    Toast.makeText(context, "当前配置中无可直连 HTTP/CMS 站点，请在右上角设置中添加支持直连的影视源", Toast.LENGTH_LONG).show()
                     isLoadingDetail = false
+                    browserFallbackItem = item
                     return@launch
                 }
                 val aggregated = coroutineScope {
-                    httpSites.take(6).map { s ->
+                    httpSites.take(20).map { s ->
                         async { runCatching { repo.searchSite(s, item.vodName) }.getOrDefault(emptyList()) }
                     }.awaitAll().flatten()
                 }
                 val match = aggregated.firstOrNull { it.vodName.contains(item.vodName, ignoreCase = true) }
                     ?: aggregated.firstOrNull()
                 if (match == null) {
-                    Toast.makeText(context, "未在可直连站点中搜到《${item.vodName}》", Toast.LENGTH_SHORT).show()
                     isLoadingDetail = false
+                    browserFallbackItem = item
                     return@launch
                 }
                 val matchSite = httpSites.firstOrNull { it.key == match.siteKey } ?: httpSites.first()
@@ -517,13 +520,13 @@ fun TvBoxScreen(
                 val direct = runCatching { repo.searchSite(cur, q) }.getOrDefault(emptyList())
                 if (direct.isNotEmpty()) direct
                 else coroutineScope {
-                    httpSites.take(6).map { s ->
+                    httpSites.take(20).map { s ->
                         async { runCatching { repo.searchSite(s, q) }.getOrDefault(emptyList()) }
                     }.awaitAll().flatten()
                 }
             } else {
                 coroutineScope {
-                    httpSites.take(8).map { s ->
+                    httpSites.take(20).map { s ->
                         async { runCatching { repo.searchSite(s, q) }.getOrDefault(emptyList()) }
                     }.awaitAll().flatten()
                 }
@@ -1280,6 +1283,13 @@ fun TvBoxScreen(
                 activeSubId = created.id
                 loadSubscription(created)
             },
+            onEditSub = { id, name, url ->
+                repo.updateSubscription(id, name, url)
+                subscriptions = repo.getSubscriptions()
+                if (activeSubId == id) {
+                    subscriptions.firstOrNull { it.id == id }?.let { loadSubscription(it) }
+                }
+            },
             onDeleteSub = { id ->
                 repo.deleteSubscription(id)
                 subscriptions = repo.getSubscriptions()
@@ -1294,10 +1304,42 @@ fun TvBoxScreen(
                 danmakuSources = danmakuMgr.getSources()
                 activeDanmakuSourceId = added.id
             },
+            onEditDanmaku = { id, name, url ->
+                danmakuMgr.updateCustomSource(id, name, url)
+                danmakuSources = danmakuMgr.getSources()
+            },
             onDeleteDanmaku = { id ->
                 danmakuMgr.deleteCustomSource(id)
                 danmakuSources = danmakuMgr.getSources()
                 activeDanmakuSourceId = danmakuMgr.getActiveSourceId()
+            }
+        )
+    }
+
+    browserFallbackItem?.let { fb ->
+        AlertDialog(
+            onDismissRequest = { browserFallbackItem = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text(fb.vodName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Text(
+                    "当前配置中未匹配到可直连播放的 HTTP/CMS 片源（部分纯 JAR 插件源暂不支持直接解析），可在内置浏览器中搜索在线观看并自动嗅探视频。",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val q = URLEncoder.encode("${fb.vodName} 在线观看", "UTF-8")
+                    browserFallbackItem = null
+                    onOpenBrowser("https://www.bing.com/search?q=$q")
+                }) {
+                    Text("浏览器搜索观看")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { browserFallbackItem = null }) {
+                    Text("关闭")
+                }
             }
         )
     }
@@ -1865,45 +1907,98 @@ private fun TvBoxSettingsDialog(
     onDismiss: () -> Unit,
     onSelectSub: (TvBoxSubscription) -> Unit,
     onAddSub: (String, String) -> Unit,
+    onEditSub: (String, String, String) -> Unit,
     onDeleteSub: (String) -> Unit,
     onSelectDanmaku: (String) -> Unit,
     onAddDanmaku: (String, String) -> Unit,
+    onEditDanmaku: (String, String, String) -> Unit,
     onDeleteDanmaku: (String) -> Unit
 ) {
     var tab by remember { mutableIntStateOf(0) }
-    var newName by remember { mutableStateOf("") }
-    var newUrl by remember { mutableStateOf("") }
+    var showEditorDialog by remember { mutableStateOf(false) }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var draftName by remember { mutableStateOf("") }
+    var draftUrl by remember { mutableStateOf("") }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("影视源与弹幕源管理", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                TabRow(selectedTabIndex = tab) {
-                    Tab(selected = tab == 0, onClick = { tab = 0; newName = ""; newUrl = "" }, text = { Text("影视源", maxLines = 1) })
-                    Tab(selected = tab == 1, onClick = { tab = 1; newName = ""; newUrl = "" }, text = { Text("弹幕源", maxLines = 1) })
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.93f)
+                .heightIn(min = 420.dp, max = 640.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "影视源与弹幕源管理",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                TabRow(
+                    selectedTabIndex = tab,
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("影视源 (${subscriptions.size})", maxLines = 1) })
+                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("弹幕源 (${danmakuSources.size})", maxLines = 1) })
                 }
 
                 if (tab == 0) {
-                    LazyColumn(modifier = Modifier.height(190.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         items(subscriptions, key = { it.id }) { sub ->
                             val selected = sub.id == activeSubId
                             Surface(
                                 onClick = { onSelectSub(sub) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(sub.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
-                                        Text(sub.url, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(sub.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(sub.url, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     if (!sub.isPreset) {
-                                        IconButton(onClick = { onDeleteSub(sub.id) }, modifier = Modifier.size(30.dp)) {
+                                        IconButton(
+                                            onClick = {
+                                                editingId = sub.id
+                                                draftName = sub.name
+                                                draftUrl = sub.url
+                                                showEditorDialog = true
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Edit, contentDescription = "编辑", modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(onClick = { onDeleteSub(sub.id) }, modifier = Modifier.size(32.dp)) {
                                             Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(16.dp))
                                         }
                                     }
@@ -1911,46 +2006,24 @@ private fun TvBoxSettingsDialog(
                             }
                         }
                     }
-                    OutlinedTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        label = { Text("影视源名称（可选）", fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = newUrl,
-                        onValueChange = { newUrl = it },
-                        label = { Text("TVBox 配置接口 URL", fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            if (newUrl.isNotBlank()) {
-                                onAddSub(newName, newUrl)
-                                newName = ""; newUrl = ""
-                            }
-                        },
-                        enabled = newUrl.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("添加并切换影视源", maxLines = 1)
-                    }
                 } else {
-                    LazyColumn(modifier = Modifier.height(190.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         items(danmakuSources, key = { it.id }) { src ->
                             val selected = src.id == activeDanmakuSourceId
                             Surface(
                                 onClick = { onSelectDanmaku(src.id) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -1958,12 +2031,12 @@ private fun TvBoxSettingsDialog(
                                             if (src.isBuiltinHidden) {
                                                 Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
                                             }
-                                            Text(src.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+                                            Text(src.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         if (!src.isBuiltinHidden) {
                                             Text(
                                                 text = src.url,
-                                                fontSize = 11.sp,
+                                                fontSize = 11.5.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -1971,7 +2044,18 @@ private fun TvBoxSettingsDialog(
                                         }
                                     }
                                     if (!src.isBuiltinHidden) {
-                                        IconButton(onClick = { onDeleteDanmaku(src.id) }, modifier = Modifier.size(30.dp)) {
+                                        IconButton(
+                                            onClick = {
+                                                editingId = src.id
+                                                draftName = src.name
+                                                draftUrl = src.url
+                                                showEditorDialog = true
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Edit, contentDescription = "编辑", modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(onClick = { onDeleteDanmaku(src.id) }, modifier = Modifier.size(32.dp)) {
                                             Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(16.dp))
                                         }
                                     }
@@ -1979,41 +2063,88 @@ private fun TvBoxSettingsDialog(
                             }
                         }
                     }
-                    OutlinedTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        label = { Text("弹幕源名称（可选）", fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = newUrl,
-                        onValueChange = { newUrl = it },
-                        label = { Text("LogVar / 弹弹Play API 地址", fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
                         onClick = {
-                            if (newUrl.isNotBlank()) {
-                                onAddDanmaku(newName, newUrl)
-                                newName = ""; newUrl = ""
-                            }
+                            editingId = null
+                            draftName = ""
+                            draftUrl = ""
+                            showEditorDialog = true
                         },
-                        enabled = newUrl.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("添加并切换弹幕源", maxLines = 1)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (tab == 0) "添加影视源" else "添加弹幕源", maxLines = 1)
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(0.7f)
+                    ) {
+                        Text("完成", maxLines = 1)
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("完成") }
         }
-    )
+    }
+
+    if (showEditorDialog) {
+        val isEdit = editingId != null
+        AlertDialog(
+            onDismissRequest = { showEditorDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = if (tab == 0) (if (isEdit) "编辑影视源" else "添加影视源") else (if (isEdit) "编辑弹幕源" else "添加弹幕源"),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = draftName,
+                        onValueChange = { draftName = it },
+                        label = { Text(if (tab == 0) "影视源名称（可选）" else "弹幕源名称（可选）", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = draftUrl,
+                        onValueChange = { draftUrl = it },
+                        label = { Text(if (tab == 0) "TVBox 配置接口 URL" else "LogVar 弹幕接口 URL", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (draftUrl.isNotBlank()) {
+                            val eid = editingId
+                            if (tab == 0) {
+                                if (eid != null) onEditSub(eid, draftName, draftUrl) else onAddSub(draftName, draftUrl)
+                            } else {
+                                if (eid != null) onEditDanmaku(eid, draftName, draftUrl) else onAddDanmaku(draftName, draftUrl)
+                            }
+                            showEditorDialog = false
+                        }
+                    },
+                    enabled = draftUrl.isNotBlank()
+                ) {
+                    Text(if (isEdit) "保存" else "添加")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditorDialog = false }) { Text("取消") }
+            }
+        )
+    }
 }
 
 @Composable

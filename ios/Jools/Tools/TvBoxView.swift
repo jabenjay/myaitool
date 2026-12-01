@@ -4,6 +4,7 @@ import WebKit
 
 struct TvBoxView: View {
     @ObservedObject var prefs: AppPreferences
+    var onOpenBrowser: ((String) -> Void)? = nil
     @StateObject private var repo = TvBoxRepository.shared
     @StateObject private var danmakuMgr = TvBoxDanmakuManager.shared
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -46,6 +47,7 @@ struct TvBoxView: View {
     @State private var showDanmakuSearchSheet = false
     @State private var showDanmakuStyleSheet = false
     @State private var alertMessage: String? = nil
+    @State private var browserFallbackItem: VodItem? = nil
 
     private let progressTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
 
@@ -170,6 +172,18 @@ struct TvBoxView: View {
             Button("确定", role: .cancel) {}
         } message: {
             Text(alertMessage ?? "")
+        }
+        .alert(browserFallbackItem?.vodName ?? "提示", isPresented: Binding(get: { browserFallbackItem != nil }, set: { if !$0 { browserFallbackItem = nil } })) {
+            if let fb = browserFallbackItem, let onOpenBrowser {
+                Button("浏览器搜索观看") {
+                    let q = "\(fb.vodName) 在线观看".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? fb.vodName
+                    browserFallbackItem = nil
+                    onOpenBrowser("https://www.bing.com/search?q=\(q)")
+                }
+            }
+            Button("关闭", role: .cancel) { browserFallbackItem = nil }
+        } message: {
+            Text("当前配置中未匹配到可直连播放的 HTTP/CMS 片源，可在内置浏览器中搜索在线观看并自动嗅探视频。")
         }
     }
 
@@ -898,7 +912,7 @@ struct TvBoxView: View {
                 results = await repo.searchSite(site: cur, keyword: q)
             }
             if results.isEmpty {
-                for s in httpSites.prefix(6) {
+                for s in httpSites.prefix(20) {
                     let part = await repo.searchSite(site: s, keyword: q)
                     results.append(contentsOf: part)
                 }
@@ -920,14 +934,14 @@ struct TvBoxView: View {
             if item.siteKey == "__douban_hot__" {
                 let httpSites = (parsedConfig?.sites ?? []).filter { $0.isHttpDirectSupported }
                 var found: [VodItem] = []
-                for s in httpSites.prefix(6) {
+                for s in httpSites.prefix(20) {
                     let res = await repo.searchSite(site: s, keyword: item.vodName)
                     found.append(contentsOf: res)
                 }
                 guard let match = found.first(where: { $0.vodName.localizedCaseInsensitiveContains(item.vodName) }) ?? found.first,
                       let matchSite = httpSites.first(where: { $0.key == match.siteKey }) else {
                     isLoadingDetail = false
-                    alertMessage = "未在可直连站点中搜到《\(item.vodName)》，请在右上角设置中添加支持直连的影视源。"
+                    browserFallbackItem = item
                     return
                 }
                 do {
@@ -1170,23 +1184,25 @@ private struct TvBoxSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var tab = 0
-    @State private var newName = ""
-    @State private var newURL = ""
+    @State private var showEditor = false
+    @State private var editingId: String? = nil
+    @State private var draftName = ""
+    @State private var draftURL = ""
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 Picker("", selection: $tab) {
-                    Text("影视源").tag(0)
-                    Text("弹幕源").tag(1)
+                    Text("影视源 (\(repo.subscriptions.count))").tag(0)
+                    Text("弹幕源 (\(danmakuMgr.sources.count))").tag(1)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
 
                 if tab == 0 {
                     List {
-                        Section("已配置影视源") {
-                            ForEach(repo.subscriptions) { sub in
+                        ForEach(repo.subscriptions) { sub in
+                            HStack(spacing: 10) {
                                 Button {
                                     onSelectSub(sub)
                                 } label: {
@@ -1200,31 +1216,43 @@ private struct TvBoxSettingsSheet: View {
                                             Image(systemName: "checkmark.circle.fill").foregroundColor(.accentColor)
                                         }
                                     }
+                                    .contentShape(Rectangle())
                                 }
-                                .swipeActions(edge: .trailing) {
-                                    if !sub.isPreset {
-                                        Button("删除", role: .destructive) { repo.deleteSubscription(sub.id) }
+                                .buttonStyle(.plain)
+
+                                if !sub.isPreset {
+                                    Button {
+                                        editingId = sub.id
+                                        draftName = sub.name
+                                        draftURL = sub.url
+                                        showEditor = true
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 14))
+                                            .foregroundColor(.secondary)
                                     }
+                                    .buttonStyle(.plain)
                                 }
                             }
-                        }
-                        Section("添加自定义影视源") {
-                            TextField("名称（可选）", text: $newName)
-                            TextField("TVBox 配置接口 URL", text: $newURL)
-                                .autocapitalization(.none)
-                                .disableAutocorrection(true)
-                            Button("添加并切换") {
-                                let sub = repo.addSubscription(name: newName, url: newURL)
-                                newName = ""; newURL = ""
-                                onSelectSub(sub)
+                            .swipeActions(edge: .trailing) {
+                                if !sub.isPreset {
+                                    Button("删除", role: .destructive) { repo.deleteSubscription(sub.id) }
+                                    Button("编辑") {
+                                        editingId = sub.id
+                                        draftName = sub.name
+                                        draftURL = sub.url
+                                        showEditor = true
+                                    }
+                                    .tint(.blue)
+                                }
                             }
-                            .disabled(newURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
+                    .listStyle(.insetGrouped)
                 } else {
                     List {
-                        Section("已配置弹幕源") {
-                            ForEach(danmakuMgr.sources) { src in
+                        ForEach(danmakuMgr.sources) { src in
+                            HStack(spacing: 10) {
                                 Button {
                                     danmakuMgr.selectSource(src.id)
                                 } label: {
@@ -1248,34 +1276,102 @@ private struct TvBoxSettingsSheet: View {
                                             Image(systemName: "checkmark.circle.fill").foregroundColor(.accentColor)
                                         }
                                     }
+                                    .contentShape(Rectangle())
                                 }
-                                .swipeActions(edge: .trailing) {
-                                    if !src.isBuiltinHidden {
-                                        Button("删除", role: .destructive) { danmakuMgr.deleteCustomSource(src.id) }
+                                .buttonStyle(.plain)
+
+                                if !src.isBuiltinHidden {
+                                    Button {
+                                        editingId = src.id
+                                        draftName = src.name
+                                        draftURL = src.url
+                                        showEditor = true
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 14))
+                                            .foregroundColor(.secondary)
                                     }
+                                    .buttonStyle(.plain)
                                 }
                             }
-                        }
-                        Section("添加自定义弹幕源") {
-                            TextField("弹幕源名称（可选）", text: $newName)
-                            TextField("LogVar / 弹弹Play API 地址", text: $newURL)
-                                .autocapitalization(.none)
-                                .disableAutocorrection(true)
-                            Button("添加并切换") {
-                                danmakuMgr.addCustomSource(name: newName, url: newURL)
-                                newName = ""; newURL = ""
+                            .swipeActions(edge: .trailing) {
+                                if !src.isBuiltinHidden {
+                                    Button("删除", role: .destructive) { danmakuMgr.deleteCustomSource(src.id) }
+                                    Button("编辑") {
+                                        editingId = src.id
+                                        draftName = src.name
+                                        draftURL = src.url
+                                        showEditor = true
+                                    }
+                                    .tint(.blue)
+                                }
                             }
-                            .disabled(newURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
+                    .listStyle(.insetGrouped)
                 }
             }
-            .navigationTitle("源与弹幕管理")
+            .navigationTitle("影视源与弹幕源管理")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        editingId = nil
+                        draftName = ""
+                        draftURL = ""
+                        showEditor = true
+                    } label: {
+                        Label(tab == 0 ? "添加影视源" : "添加弹幕源", systemImage: "plus")
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .sheet(isPresented: $showEditor) {
+                NavigationStack {
+                    Form {
+                        Section(tab == 0 ? "影视源信息" : "弹幕源信息") {
+                            TextField("名称（可选）", text: $draftName)
+                            TextField(tab == 0 ? "TVBox 配置接口 URL" : "LogVar 弹幕接口 URL", text: $draftURL)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                        }
+                    }
+                    .navigationTitle(tab == 0 ? (editingId == nil ? "添加影视源" : "编辑影视源") : (editingId == nil ? "添加弹幕源" : "编辑弹幕源"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { showEditor = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(editingId == nil ? "添加" : "保存") {
+                                let eid = editingId
+                                if tab == 0 {
+                                    if let eid {
+                                        repo.updateSubscription(eid, name: draftName, url: draftURL)
+                                        if repo.activeSubscriptionId == eid,
+                                           let updated = repo.subscriptions.first(where: { $0.id == eid }) {
+                                            onSelectSub(updated)
+                                        }
+                                    } else {
+                                        let sub = repo.addSubscription(name: draftName, url: draftURL)
+                                        onSelectSub(sub)
+                                    }
+                                } else {
+                                    if let eid {
+                                        danmakuMgr.updateCustomSource(eid, name: draftName, url: draftURL)
+                                    } else {
+                                        _ = danmakuMgr.addCustomSource(name: draftName, url: draftURL)
+                                    }
+                                }
+                                showEditor = false
+                            }
+                            .disabled(draftURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
             }
         }
     }

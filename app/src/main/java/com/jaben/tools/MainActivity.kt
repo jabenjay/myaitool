@@ -590,7 +590,7 @@ fun PocketToolboxApp(
                     )
                 }
                 composable("tool/tvbox") {
-                    TvBoxScreen(onBack = { navController.popBackStack() })
+                    TvBoxScreen(onOpenBrowser = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") }, onBack = { navController.popBackStack() })
                 }
                 composable("tool/novel_reader") {
                     LegadoReaderScreen(onOpenBrowser = { url -> navController.navigate("tool/browser?url=${Uri.encode(url)}") }, onBack = { navController.popBackStack() })

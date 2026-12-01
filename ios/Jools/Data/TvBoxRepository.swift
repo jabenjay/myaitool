@@ -171,6 +171,24 @@ final class TvBoxRepository: ObservableObject {
         return item
     }
 
+    func updateSubscription(_ id: String, name: String, url: String) {
+        guard id != Self.presetFanTaiYingId else { return }
+        let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUrl.isEmpty else { return }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customs = subscriptions.filter { !$0.isPreset }.map { sub in
+            if sub.id == id {
+                return TvBoxSubscription(id: sub.id, name: cleanName.isEmpty ? sub.name : cleanName, url: cleanUrl, isPreset: false)
+            }
+            return sub
+        }
+        if let data = try? JSONEncoder().encode(customs) {
+            defaults.set(data, forKey: subKey)
+        }
+        defaults.removeObject(forKey: cachePrefix + id)
+        reload()
+    }
+
     func deleteSubscription(_ id: String) {
         guard id != Self.presetFanTaiYingId else { return }
         let customs = subscriptions.filter { !$0.isPreset && $0.id != id }

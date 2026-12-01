@@ -113,6 +113,21 @@ final class TvBoxDanmakuManager: ObservableObject {
         selectSource(item.id)
     }
 
+    func updateCustomSource(_ id: String, name: String, url: String) {
+        guard id != Self.builtinSourceId else { return }
+        let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUrl.isEmpty else { return }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customs = sources.filter { !$0.isBuiltinHidden }.map { src in
+            if src.id == id {
+                return DanmakuSource(id: src.id, name: cleanName.isEmpty ? src.name : cleanName, url: cleanUrl, isBuiltinHidden: false)
+            }
+            return src
+        }
+        saveCustoms(customs)
+        reload()
+    }
+
     func deleteCustomSource(_ id: String) {
         guard id != Self.builtinSourceId else { return }
         let customs = sources.filter { !$0.isBuiltinHidden && $0.id != id }

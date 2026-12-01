@@ -140,6 +140,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -150,6 +151,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -161,8 +164,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import com.jaben.tools.data.HomeGridItem
 import com.jaben.tools.data.ToolCustomization
@@ -887,10 +892,11 @@ fun ToolboxHomeScreen(
         }
     }
 
-    // 文件夹展开弹窗（编辑模式下里面图标仍晃动，拖到弹窗外即可移出并自动关闭文件夹）
+    // 文件夹展开弹窗（全屏无裁剪浮层，拖动图标不被遮挡，拖出文件夹外自动关闭并按剩余数量解散或保留文件夹）
     val activeFolder = effectiveItems.firstOrNull { it.id == openedFolderId && it.isFolder }
     if (activeFolder != null) {
-        var folderBoxSize by remember { mutableStateOf(IntSize.Zero) }
+        var folderCardBounds by remember(activeFolder.id) { mutableStateOf<Rect?>(null) }
+        var folderToolBounds by remember(activeFolder.id) { mutableStateOf<Map<String, Rect>>(emptyMap()) }
         var folderDraggedTool by remember { mutableStateOf<String?>(null) }
         var folderDragOffset by remember { mutableStateOf(Offset.Zero) }
         val folderCustom = toolCustomizations[activeFolder.id]
@@ -917,210 +923,289 @@ fun ToolboxHomeScreen(
             }
         }
 
-        Dialog(onDismissRequest = {
-            commitFolderRename()
-            openedFolderId = null
-        }) {
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 10.dp,
+        Dialog(
+            onDismissRequest = {
+                commitFolderRename()
+                openedFolderId = null
+            },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .onSizeChanged { folderBoxSize = it }
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        if (folderDraggedTool == null) {
+                            commitFolderRename()
+                            openedFolderId = null
+                        }
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .fillMaxWidth(0.86f)
+                        .onGloballyPositioned { coords ->
+                            folderCardBounds = coords.boundsInRoot()
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { /* 阻止点击卡片空白处误关闭 */ }
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (isRenamingFolder) {
-                            OutlinedTextField(
-                                value = folderRenameDraft,
-                                onValueChange = { folderRenameDraft = it },
-                                singleLine = true,
-                                placeholder = { Text("文件夹名称") },
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(onDone = { commitFolderRename() }),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(folderTitleFocusRequester)
-                            )
-                            IconButton(onClick = { commitFolderRename() }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.Check, contentDescription = "保存名称", modifier = Modifier.size(18.dp))
-                            }
-                        } else {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable {
-                                        folderRenameDraft = folderDisplayTitle
-                                        isRenamingFolder = true
-                                    }
-                            ) {
-                                Text(
-                                    text = folderDisplayTitle,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Icon(
-                                    Icons.Rounded.Edit,
-                                    contentDescription = "重命名文件夹",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-                        if (isEditMode && !isRenamingFolder) {
-                            TextButton(onClick = { openCustomizeFor(activeFolder.id, folderDisplayTitle) }) {
-                                Text("改名/图标", maxLines = 1)
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                commitFolderRename()
-                                openedFolderId = null
-                            },
-                            modifier = Modifier.size(30.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
+                            if (isRenamingFolder) {
+                                OutlinedTextField(
+                                    value = folderRenameDraft,
+                                    onValueChange = { folderRenameDraft = it },
+                                    singleLine = true,
+                                    placeholder = { Text("文件夹名称") },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { commitFolderRename() }),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(folderTitleFocusRequester)
+                                )
+                                IconButton(onClick = { commitFolderRename() }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "保存名称", modifier = Modifier.size(18.dp))
+                                }
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            folderRenameDraft = folderDisplayTitle
+                                            isRenamingFolder = true
+                                        }
+                                ) {
+                                    Text(
+                                        text = folderDisplayTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "重命名文件夹",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                            if (isEditMode && !isRenamingFolder) {
+                                TextButton(onClick = { openCustomizeFor(activeFolder.id, folderDisplayTitle) }) {
+                                    Text("改名/图标", maxLines = 1)
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    commitFolderRename()
+                                    openedFolderId = null
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
+                            }
                         }
-                    }
 
-                    if (isEditMode) {
-                        Text(
-                            text = "拖动图标至文件夹外即可移出并关闭文件夹",
-                            fontSize = 11.5.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
+                        if (isEditMode) {
+                            Text(
+                                text = "拖动图标至文件夹外即可移出并关闭文件夹",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        activeFolder.toolIds.forEachIndexed { fIdx, tid ->
-                            val t = catalog[tid] ?: return@forEachIndexed
-                            val tKey = "tool:$tid"
-                            val tCustom = toolCustomizations[tKey]
-                            val tTitle = tCustom?.customName?.ifBlank { t.title } ?: t.title
-                            val isFDragging = folderDraggedTool == tid
-                            val sign = if (fIdx % 2 == 0) 1f else -1f
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            activeFolder.toolIds.forEachIndexed { fIdx, tid ->
+                                val t = catalog[tid] ?: return@forEachIndexed
+                                val tKey = "tool:$tid"
+                                val tCustom = toolCustomizations[tKey]
+                                val tTitle = tCustom?.customName?.ifBlank { t.title } ?: t.title
+                                val isFDragging = folderDraggedTool == tid
+                                val sign = if (fIdx % 2 == 0) 1f else -1f
 
-                            Box(
-                                modifier = Modifier
-                                    .width(82.dp)
-                                    .zIndex(if (isFDragging) 10f else 0f)
-                                    .graphicsLayer {
-                                        if (isFDragging) {
-                                            translationX = folderDragOffset.x
-                                            translationY = folderDragOffset.y
+                                Box(
+                                    modifier = Modifier
+                                        .width(82.dp)
+                                        .onGloballyPositioned { coords ->
+                                            folderToolBounds = folderToolBounds + (tid to coords.boundsInRoot())
                                         }
-                                        if (isEditMode && !isFDragging) {
-                                            rotationZ = jiggleAngle * sign
+                                        .graphicsLayer {
+                                            alpha = if (isFDragging) 0f else 1f
+                                            if (isEditMode && !isFDragging) {
+                                                rotationZ = jiggleAngle * sign
+                                            }
                                         }
-                                    }
-                                    .then(
-                                        if (isEditMode) {
-                                            Modifier
-                                                .pointerInput(tid, activeFolder.id) {
-                                                    detectDragGestures(
-                                                        onDragStart = {
-                                                            folderDraggedTool = tid
-                                                            folderDragOffset = Offset.Zero
-                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        },
-                                                        onDragEnd = {
-                                                            val dist = kotlin.math.hypot(folderDragOffset.x.toDouble(), folderDragOffset.y.toDouble())
-                                                            val edgeThreshold = (folderBoxSize.width.coerceAtLeast(300) * 0.34)
-                                                            if (dist >= edgeThreshold) {
-                                                                onRemoveFromFolder(activeFolder.id, tid)
+                                        .then(
+                                            if (isEditMode) {
+                                                Modifier
+                                                    .pointerInput(tid, activeFolder.id) {
+                                                        detectDragGestures(
+                                                            onDragStart = {
+                                                                folderDraggedTool = tid
+                                                                folderDragOffset = Offset.Zero
                                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                openedFolderId = null
+                                                            },
+                                                            onDragEnd = {
+                                                                val cardRect = folderCardBounds
+                                                                val itemRect = folderToolBounds[tid]
+                                                                val draggedCenter = itemRect?.let {
+                                                                    Offset(it.center.x + folderDragOffset.x, it.center.y + folderDragOffset.y)
+                                                                }
+                                                                val dist = kotlin.math.hypot(folderDragOffset.x.toDouble(), folderDragOffset.y.toDouble())
+                                                                val isOutside = if (cardRect != null && draggedCenter != null) {
+                                                                    !cardRect.contains(draggedCenter)
+                                                                } else {
+                                                                    dist >= 160.0
+                                                                }
+                                                                if (isOutside) {
+                                                                    onRemoveFromFolder(activeFolder.id, tid)
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    openedFolderId = null
+                                                                }
+                                                                folderDraggedTool = null
+                                                                folderDragOffset = Offset.Zero
+                                                            },
+                                                            onDragCancel = {
+                                                                folderDraggedTool = null
+                                                                folderDragOffset = Offset.Zero
+                                                            },
+                                                            onDrag = { change, amt ->
+                                                                change.consume()
+                                                                folderDragOffset += amt
                                                             }
-                                                            folderDraggedTool = null
-                                                            folderDragOffset = Offset.Zero
+                                                        )
+                                                    }
+                                                    .clickable {
+                                                        commitFolderRename()
+                                                        openCustomizeFor(tKey, tTitle)
+                                                    }
+                                            } else {
+                                                Modifier.pointerInput(tid, activeFolder.id) {
+                                                    detectTapGestures(
+                                                        onTap = {
+                                                            if (isRenamingFolder) {
+                                                                commitFolderRename()
+                                                            } else {
+                                                                openedFolderId = null
+                                                                onOpenTool(tid)
+                                                            }
                                                         },
-                                                        onDragCancel = {
-                                                            folderDraggedTool = null
-                                                            folderDragOffset = Offset.Zero
-                                                        },
-                                                        onDrag = { change, amt ->
-                                                            change.consume()
-                                                            folderDragOffset += amt
+                                                        onLongPress = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            isEditMode = true
                                                         }
                                                     )
                                                 }
-                                                .clickable {
-                                                    commitFolderRename()
-                                                    openCustomizeFor(tKey, tTitle)
-                                                }
-                                        } else {
-                                            Modifier.pointerInput(tid, activeFolder.id) {
-                                                detectTapGestures(
-                                                    onTap = {
-                                                        if (isRenamingFolder) {
-                                                            commitFolderRename()
-                                                        } else {
-                                                            openedFolderId = null
-                                                            onOpenTool(tid)
-                                                        }
-                                                    },
-                                                    onLongPress = {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        isEditMode = true
-                                                    }
-                                                )
                                             }
-                                        }
-                                    )
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(4.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    HomeItemIconBox(
-                                        item = HomeGridItem(id = tKey, isFolder = false, toolId = tid),
-                                        catalog = catalog,
-                                        customization = tCustom,
-                                        size = 46.dp,
-                                        corner = 14.dp
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = tTitle,
-                                        fontSize = 11.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                                if (isEditMode && !isFDragging) {
-                                    Surface(
-                                        onClick = {
-                                            onStashToolFromFolder(activeFolder.id, tid)
-                                            if (activeFolder.toolIds.size <= 2) openedFolderId = null
-                                        },
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.secondaryContainer,
-                                        modifier = Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp)
-                                    ) {
-                                        Text(
-                                            text = "收纳",
-                                            fontSize = 9.sp,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                         )
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        HomeItemIconBox(
+                                            item = HomeGridItem(id = tKey, isFolder = false, toolId = tid),
+                                            catalog = catalog,
+                                            customization = tCustom,
+                                            size = 46.dp,
+                                            corner = 14.dp
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = tTitle,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                    if (isEditMode && !isFDragging) {
+                                        Surface(
+                                            onClick = {
+                                                onStashToolFromFolder(activeFolder.id, tid)
+                                                if (activeFolder.toolIds.size <= 2) openedFolderId = null
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            modifier = Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp)
+                                        ) {
+                                            Text(
+                                                text = "收纳",
+                                                fontSize = 9.sp,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // 顶层无裁剪浮层渲染正在拖动的图标，避免被文件夹卡片或 Dialog 边界遮挡
+                val activeDragTid = folderDraggedTool
+                val activeDragBounds = activeDragTid?.let { folderToolBounds[it] }
+                val activeDragTool = activeDragTid?.let { catalog[it] }
+                if (activeDragTid != null && activeDragBounds != null && activeDragTool != null) {
+                    val tKey = "tool:$activeDragTid"
+                    val tCustom = toolCustomizations[tKey]
+                    val tTitle = tCustom?.customName?.ifBlank { activeDragTool.title } ?: activeDragTool.title
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset {
+                                IntOffset(
+                                    (activeDragBounds.left + folderDragOffset.x).roundToInt(),
+                                    (activeDragBounds.top + folderDragOffset.y).roundToInt()
+                                )
+                            }
+                            .width(82.dp)
+                            .graphicsLayer {
+                                scaleX = 1.08f
+                                scaleY = 1.08f
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            HomeItemIconBox(
+                                item = HomeGridItem(id = tKey, isFolder = false, toolId = activeDragTid),
+                                catalog = catalog,
+                                customization = tCustom,
+                                size = 46.dp,
+                                corner = 14.dp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = tTitle,
+                                fontSize = 11.5.sp,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                 }
