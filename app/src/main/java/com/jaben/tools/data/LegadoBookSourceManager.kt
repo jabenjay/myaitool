@@ -41,7 +41,8 @@ data class LegadoRuleBookInfo(
 data class LegadoRuleToc(
     val chapterList: String = "",
     val chapterName: String = "",
-    val chapterUrl: String = ""
+    val chapterUrl: String = "",
+    val nextTocUrl: String = ""
 )
 
 data class LegadoRuleContent(
@@ -313,6 +314,7 @@ object LegadoBookSourceManager {
                         put("chapterList", s.ruleToc.chapterList)
                         put("chapterName", s.ruleToc.chapterName)
                         put("chapterUrl", s.ruleToc.chapterUrl)
+                        put("nextTocUrl", s.ruleToc.nextTocUrl)
                     })
                     put("ruleContent", JSONObject().apply {
                         put("content", s.ruleContent.content)
@@ -393,7 +395,8 @@ object LegadoBookSourceManager {
                     ruleToc = LegadoRuleToc(
                         chapterList = rt?.optString("chapterList", "").orEmpty(),
                         chapterName = rt?.optString("chapterName", "").orEmpty(),
-                        chapterUrl = rt?.optString("chapterUrl", "").orEmpty()
+                        chapterUrl = rt?.optString("chapterUrl", "").orEmpty(),
+                        nextTocUrl = rt?.optString("nextTocUrl", "").orEmpty()
                     ),
                     ruleContent = LegadoRuleContent(
                         content = rc?.optString("content", "").orEmpty(),
@@ -419,10 +422,17 @@ object LegadoBookSourceManager {
                 .edit().putLong(KEY_LAST_SYNC, System.currentTimeMillis()).apply()
             return@withContext Result.success(builtIn)
         }
-        val candidates = if (target == DEFAULT_SUBSCRIPTION_URL) {
-            FALLBACK_SUBSCRIPTION_URLS
-        } else {
-            listOf(target)
+        val matchedPreset = PRESET_SUBSCRIPTIONS.firstOrNull { p -> p.urls.any { it == target } }
+        val candidates = buildList {
+            if (target == DEFAULT_SUBSCRIPTION_URL || matchedPreset?.name == "默认书源") {
+                FALLBACK_SUBSCRIPTION_URLS.forEach { if (it !in this) add(it) }
+                matchedPreset?.urls?.forEach { if (it !in this) add(it) }
+            } else if (matchedPreset != null) {
+                matchedPreset.urls.forEach { if (it !in this) add(it) }
+            } else {
+                GitHubMirrorHelper.buildFallbackMirrorUrls(target).forEach { if (it !in this) add(it) }
+                if (target !in this) add(target)
+            }
         }
         var lastErr: Throwable? = null
         for (candidate in candidates) {
@@ -1305,25 +1315,147 @@ object LegadoBookSourceManager {
                     return@runCatching LegadoBookDetail(updatedBook, ixdzsChapters)
                 }
             }
-            val listRule = source.ruleToc.chapterList.trim()
-            val items = if (listRule.isNotBlank()) {
-                selectHtmlBlocks(tocPageHtml, listRule)
-            } else {
-                Regex("<a\\b[^>]*href=[\"'][^\"']+[\"'][^>]*>.*?</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                    .findAll(tocPageHtml).map { it.value }.toList()
-            }
-            val chapters = ArrayList<LegadoTocChapter>(items.size)
-            val seen = HashSet<String>()
-            for (item in items) {
-                val title = evaluateRuleText(item, source.ruleToc.chapterName).ifBlank { stripHtml(item) }
-                val rawHref = evaluateRuleText(item, source.ruleToc.chapterUrl).ifBlank { extractAttr(item, "href") }
-                val url = resolveUrl(tocBaseUrl, rawHref)
-                if (title.isNotBlank() && url.startsWith("http") && seen.add(url)) {
-                    chapters.add(LegadoTocChapter(title = title, url = url))
-                }
-            }
+            val chapters = fetchAllTocPages(tocPageHtml, tocBaseUrl, source)
             LegadoBookDetail(updatedBook, chapters)
         }.getOrElse { LegadoBookDetail(book, emptyList()) }
+    }
+
+
+    private fun extractChaptersFromHtml(
+        html: String,
+        baseUrl: String,
+        source: LegadoBookSource,
+        seen: MutableSet<String>
+    ): List<LegadoTocChapter> {
+        val listRule = source.ruleToc.chapterList.trim()
+        val items = if (listRule.isNotBlank()) {
+            selectHtmlBlocks(html, listRule)
+        } else {
+            Regex("<a\\b[^>]*href=[\"'][^\"']+[\"'][^>]*>.*?</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                .findAll(html).map { it.value }.toList()
+        }
+        val result = ArrayList<LegadoTocChapter>(items.size)
+        for (item in items) {
+            val title = evaluateRuleText(item, source.ruleToc.chapterName).ifBlank { stripHtml(item) }
+            val rawHref = evaluateRuleText(item, source.ruleToc.chapterUrl).ifBlank { extractAttr(item, "href") }
+            val url = resolveUrl(baseUrl, rawHref)
+            if (title.isNotBlank() && url.startsWith("http") && seen.add(url)) {
+                result.add(LegadoTocChapter(title = title, url = url))
+            }
+        }
+        return result
+    }
+
+    private fun extractNextTocUrls(html: String, baseUrl: String, source: LegadoBookSource): List<String> {
+        val nextRule = source.ruleToc.nextTocUrl.trim()
+        val found = ArrayList<String>()
+        if (nextRule.isNotBlank()) {
+            val ruleBase = nextRule.substringBeforeLast("@")
+            val attrPart = nextRule.substringAfterLast("@", "")
+            val blocks = if (ruleBase.isNotBlank() && !ruleBase.contains("js:", ignoreCase = true)) {
+                selectHtmlBlocks(html, ruleBase)
+            } else emptyList()
+            if (blocks.size > 1) {
+                for (b in blocks) {
+                    val raw = when {
+                        attrPart.equals("href", ignoreCase = true) -> extractAttr(b, "href")
+                        attrPart.equals("value", ignoreCase = true) -> extractAttr(b, "value")
+                        else -> evaluateRuleText(b, nextRule)
+                    }
+                    val u = resolveUrl(baseUrl, raw)
+                    if (u.startsWith("http") && u !in found) found.add(u)
+                }
+            }
+            if (found.isEmpty()) {
+                val singleRaw = evaluateRuleText(html, nextRule)
+                for (part in singleRaw.split("\n", ",", " ")) {
+                    val u = resolveUrl(baseUrl, part.trim())
+                    if (u.startsWith("http") && u !in found) found.add(u)
+                }
+            }
+        }
+        if (found.isEmpty()) {
+            val nextLink = Regex(
+                "<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>\\s*(?:下一页|下页|下一頁|后一页|Next|&gt;|>)\\s*</a>",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            ).find(html)?.groupValues?.getOrNull(1).orEmpty()
+                .ifBlank {
+                    Regex(
+                        "<a\\b[^>]*rel=[\"']next[\"'][^>]*href=[\"']([^\"']+)[\"']",
+                        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+                    ).find(html)?.groupValues?.getOrNull(1).orEmpty()
+                }
+            val u = resolveUrl(baseUrl, nextLink)
+            if (u.startsWith("http")) found.add(u)
+        }
+        if (found.isEmpty()) {
+            // 兜底识别目录页 <select><option value="...">1-50章</option>...</select> 分页下拉框
+            val selectMatches = Regex("<select\\b[^>]*>[\\s\\S]*?</select>", RegexOption.IGNORE_CASE).findAll(html)
+            for (sel in selectMatches) {
+                val opts = Regex("<option\\b[^>]*value=[\"']([^\"']+)[\"'][^>]*>", RegexOption.IGNORE_CASE)
+                    .findAll(sel.value)
+                    .map { resolveUrl(baseUrl, it.groupValues[1]) }
+                    .filter { it.startsWith("http") && !it.startsWith("javascript:") }
+                    .distinct()
+                    .toList()
+                if (opts.size >= 2 && opts.any { it == baseUrl || it.contains("index") || it.contains("page") || it.contains("_") }) {
+                    found.addAll(opts)
+                    break
+                }
+            }
+        }
+        return found
+    }
+
+    private suspend fun fetchAllTocPages(
+        firstHtml: String,
+        firstUrl: String,
+        source: LegadoBookSource
+    ): List<LegadoTocChapter> {
+        val seenChapters = HashSet<String>()
+        val allChapters = ArrayList<LegadoTocChapter>()
+        allChapters.addAll(extractChaptersFromHtml(firstHtml, firstUrl, source, seenChapters))
+        val visitedPages = HashSet<String>().apply { add(firstUrl) }
+        var curHtml = firstHtml
+        var curUrl = firstUrl
+        val maxPages = 500
+        var pageCount = 1
+
+        while (pageCount < maxPages) {
+            val nextUrls = extractNextTocUrls(curHtml, curUrl, source).filter { it !in visitedPages }
+            if (nextUrls.isEmpty()) break
+            if (nextUrls.size > 1) {
+                // 多页链接一次性返回（如目录页码列表/下拉框），并发批量拉取并按顺序拼接
+                val remaining = nextUrls.take(maxPages - pageCount)
+                remaining.forEach { visitedPages.add(it) }
+                val fetchedPages = coroutineScope {
+                    remaining.chunked(12).flatMap { batch ->
+                        batch.map { pageUrl ->
+                            async {
+                                pageUrl to runCatching { httpGet(pageUrl, source.header) }.getOrNull()
+                            }
+                        }.awaitAll()
+                    }
+                }
+                for ((pUrl, pHtml) in fetchedPages) {
+                    if (!pHtml.isNullOrBlank()) {
+                        allChapters.addAll(extractChaptersFromHtml(pHtml, pUrl, source, seenChapters))
+                    }
+                }
+                break
+            } else {
+                val nextUrl = nextUrls.first()
+                visitedPages.add(nextUrl)
+                val nextHtml = runCatching { httpGet(nextUrl, source.header) }.getOrNull() ?: break
+                val added = extractChaptersFromHtml(nextHtml, nextUrl, source, seenChapters)
+                if (added.isEmpty()) break
+                allChapters.addAll(added)
+                curHtml = nextHtml
+                curUrl = nextUrl
+                pageCount++
+            }
+        }
+        return allChapters
     }
 
     private fun extractMetaContent(html: String, key: String): String {
@@ -1360,24 +1492,7 @@ object LegadoBookSourceManager {
                     }
                 }
             }
-        val listRule = source.ruleToc.chapterList.trim()
-        val items = if (listRule.isNotBlank()) {
-            selectHtmlBlocks(tocPageHtml, listRule)
-        } else {
-            Regex("<a\\b[^>]*href=[\"'][^\"']+[\"'][^>]*>.*?</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                .findAll(tocPageHtml).map { it.value }.toList()
-        }
-        val chapters = ArrayList<LegadoTocChapter>(items.size)
-        val seen = HashSet<String>()
-        for (item in items) {
-            val title = evaluateRuleText(item, source.ruleToc.chapterName).ifBlank { stripHtml(item) }
-            val rawHref = evaluateRuleText(item, source.ruleToc.chapterUrl).ifBlank { extractAttr(item, "href") }
-            val url = resolveUrl(tocBaseUrl, rawHref)
-            if (title.isNotBlank() && url.startsWith("http") && seen.add(url)) {
-                chapters.add(LegadoTocChapter(title = title, url = url))
-            }
-        }
-        chapters
+            fetchAllTocPages(tocPageHtml, tocBaseUrl, source)
         }.getOrElse { emptyList() }
     }
 

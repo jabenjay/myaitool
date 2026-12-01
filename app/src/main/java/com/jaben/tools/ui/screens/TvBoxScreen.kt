@@ -2807,7 +2807,7 @@ private fun TvBoxSettingsDialog(
                         contentPadding = PaddingValues(vertical = 4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .isolatedVerticalBounce()
+                            .then(if (draggingSubId == null) Modifier.isolatedVerticalBounce() else Modifier)
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -2868,8 +2868,8 @@ private fun TvBoxSettingsDialog(
                                                             if (curIdx + 1 == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
                                                             if (curIdx + 1 == mutable.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                         )
-                                                        if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
-                                                            subListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                        if (curIdx == 0 && firstVisIdx == 0 && firstVisOff == 0) {
+                                                            subListState.requestScrollToItem(0, 0)
                                                         }
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     } else if (dragSubOffsetY < -step * 0.55f && curIdx > 0) {
@@ -2881,8 +2881,8 @@ private fun TvBoxSettingsDialog(
                                                             if (curIdx - 1 == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
                                                             if (curIdx - 1 == mutable.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                         )
-                                                        if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
-                                                            subListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                        if (curIdx - 1 == 0 && firstVisIdx == 0 && firstVisOff == 0) {
+                                                            subListState.requestScrollToItem(0, 0)
                                                         }
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     }
@@ -3004,7 +3004,7 @@ private fun TvBoxSettingsDialog(
                         contentPadding = PaddingValues(vertical = 4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .isolatedVerticalBounce()
+                            .then(if (draggingDmId == null) Modifier.isolatedVerticalBounce() else Modifier)
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -3065,8 +3065,8 @@ private fun TvBoxSettingsDialog(
                                                             if (curIdx + 1 == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
                                                             if (curIdx + 1 == mutable.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                         )
-                                                        if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
-                                                            dmListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                        if (curIdx == 0 && firstVisIdx == 0 && firstVisOff == 0) {
+                                                            dmListState.requestScrollToItem(0, 0)
                                                         }
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     } else if (dragDmOffsetY < -step * 0.55f && curIdx > 0) {
@@ -3078,8 +3078,8 @@ private fun TvBoxSettingsDialog(
                                                             if (curIdx - 1 == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
                                                             if (curIdx - 1 == mutable.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                         )
-                                                        if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
-                                                            dmListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                        if (curIdx - 1 == 0 && firstVisIdx == 0 && firstVisOff == 0) {
+                                                            dmListState.requestScrollToItem(0, 0)
                                                         }
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     }

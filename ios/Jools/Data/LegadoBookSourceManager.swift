@@ -23,6 +23,7 @@ struct LegadoRuleToc: Codable {
     var chapterList: String = ""
     var chapterName: String = ""
     var chapterUrl: String = ""
+    var nextTocUrl: String = ""
 }
 
 struct LegadoRuleContent: Codable {
@@ -403,7 +404,8 @@ final class LegadoBookSourceManager {
                     ruleToc: LegadoRuleToc(
                         chapterList: (rt["chapterList"] as? String) ?? "",
                         chapterName: (rt["chapterName"] as? String) ?? "",
-                        chapterUrl: (rt["chapterUrl"] as? String) ?? ""
+                        chapterUrl: (rt["chapterUrl"] as? String) ?? "",
+                        nextTocUrl: (rt["nextTocUrl"] as? String) ?? ""
                     ),
                     ruleContent: LegadoRuleContent(
                         content: (rc["content"] as? String) ?? "",
@@ -424,7 +426,17 @@ final class LegadoBookSourceManager {
             saveSources(builtIn)
             return builtIn
         }
-        let candidates = (target == Self.defaultSubscriptionUrl) ? fallbackSubscriptionUrls : [target]
+        let matchedPreset = Self.presetSubscriptions.first(where: { $0.urls.contains(target) })
+        var candidates: [String] = []
+        if target == Self.defaultSubscriptionUrl || matchedPreset?.name == "默认书源" {
+            for u in fallbackSubscriptionUrls where !candidates.contains(u) { candidates.append(u) }
+            for u in (matchedPreset?.urls ?? []) where !candidates.contains(u) { candidates.append(u) }
+        } else if let mp = matchedPreset {
+            for u in mp.urls where !candidates.contains(u) { candidates.append(u) }
+        } else {
+            for u in GitHubMirrorHelper.buildFallbackMirrorUrls(target) where !candidates.contains(u) { candidates.append(u) }
+            if !candidates.contains(target) { candidates.append(target) }
+        }
         var lastError: Error?
         for candidate in candidates {
             do {
@@ -1138,6 +1150,12 @@ final class LegadoBookSourceManager {
                 return (updatedBook, ixdzsChapters)
             }
         }
+        let chapters = await fetchAllTocPages(firstHtml: html, firstUrl: tocBase, source: source)
+        return (updatedBook, chapters)
+    }
+
+
+    private func extractChaptersFromHtml(_ html: String, baseUrl: String, source: LegadoBookSource, seen: inout Set<String>) -> [LegadoTocChapter] {
         let listRule = source.ruleToc.chapterList.trimmingCharacters(in: .whitespacesAndNewlines)
         let items: [String]
         if !listRule.isEmpty {
@@ -1145,20 +1163,127 @@ final class LegadoBookSourceManager {
         } else {
             items = regexMatches(html, pattern: #"<a\b[^>]*href=["'][^"']+["'][^>]*>.*?</a>"#)
         }
-        var chapters: [LegadoTocChapter] = []
-        var seen = Set<String>()
+        var out: [LegadoTocChapter] = []
         for item in items {
             var title = evaluateRuleText(html: item, rule: source.ruleToc.chapterName)
             if title.isEmpty { title = stripHtml(item) }
             var href = evaluateRuleText(html: item, rule: source.ruleToc.chapterUrl)
             if href.isEmpty { href = extractAttr(item, attr: "href") }
-            let url = resolveUrl(base: tocBase, rel: href)
+            let url = resolveUrl(base: baseUrl, rel: href)
             if !title.isEmpty && url.hasPrefix("http") && !seen.contains(url) {
                 seen.insert(url)
-                chapters.append(LegadoTocChapter(title: title, url: url))
+                out.append(LegadoTocChapter(title: title, url: url))
             }
         }
-        return (updatedBook, chapters)
+        return out
+    }
+
+    private func extractNextTocUrls(_ html: String, baseUrl: String, source: LegadoBookSource) -> [String] {
+        let nextRule = source.ruleToc.nextTocUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        var found: [String] = []
+        if !nextRule.isEmpty {
+            if let atIdx = nextRule.lastIndex(of: "@") {
+                let ruleBase = String(nextRule[..<atIdx])
+                let attrPart = String(nextRule[nextRule.index(after: atIdx)...]).lowercased()
+                let blocks = !ruleBase.isEmpty ? selectHtmlBlocks(html: html, rule: ruleBase) : []
+                if blocks.count > 1 {
+                    for b in blocks {
+                        let raw: String
+                        if attrPart == "href" { raw = extractAttr(b, attr: "href") }
+                        else if attrPart == "value" { raw = extractAttr(b, attr: "value") }
+                        else { raw = evaluateRuleText(html: b, rule: nextRule) }
+                        let u = resolveUrl(base: baseUrl, rel: raw)
+                        if u.hasPrefix("http") && !found.contains(u) { found.append(u) }
+                    }
+                }
+            }
+            if found.isEmpty {
+                let singleRaw = evaluateRuleText(html: html, rule: nextRule)
+                for part in singleRaw.components(separatedBy: CharacterSet(charactersIn: "\n, ")) {
+                    let u = resolveUrl(base: baseUrl, rel: part.trimmingCharacters(in: .whitespacesAndNewlines))
+                    if u.hasPrefix("http") && !found.contains(u) { found.append(u) }
+                }
+            }
+        }
+        if found.isEmpty {
+            let nextHref = firstMatch(in: html, pattern: #"<a\b[^>]*href=["']([^"']+)["'][^>]*>\s*(?:下一页|下页|下一頁|后一页|Next|&gt;|>)\s*</a>"#)
+                ?? firstMatch(in: html, pattern: #"<a\b[^>]*rel=["']next["'][^>]*href=["']([^"']+)["']"#)
+            if let nextHref {
+                let u = resolveUrl(base: baseUrl, rel: nextHref)
+                if u.hasPrefix("http") { found.append(u) }
+            }
+        }
+        if found.isEmpty {
+            let selects = regexMatches(html, pattern: #"<select\b[^>]*>[\s\S]*?</select>"#)
+            for sel in selects {
+                let optMatches = regexMatches(sel, pattern: #"<option\b[^>]*value=["']([^"']+)["'][^>]*>"#)
+                var opts: [String] = []
+                for om in optMatches {
+                    if let rawVal = firstMatch(in: om, pattern: #"value=["']([^"']+)["']"#) {
+                        let u = resolveUrl(base: baseUrl, rel: rawVal)
+                        if u.hasPrefix("http") && !opts.contains(u) { opts.append(u) }
+                    }
+                }
+                if opts.count >= 2 && opts.contains(where: { $0 == baseUrl || $0.contains("index") || $0.contains("page") || $0.contains("_") }) {
+                    found.append(contentsOf: opts)
+                    break
+                }
+            }
+        }
+        return found
+    }
+
+    private func fetchAllTocPages(firstHtml: String, firstUrl: String, source: LegadoBookSource) async -> [LegadoTocChapter] {
+        var seenChapters = Set<String>()
+        var allChapters = extractChaptersFromHtml(firstHtml, baseUrl: firstUrl, source: source, seen: &seenChapters)
+        var visitedPages: Set<String> = [firstUrl]
+        var curHtml = firstHtml
+        var curUrl = firstUrl
+        let maxPages = 500
+        var pageCount = 1
+
+        while pageCount < maxPages {
+            let nextUrls = extractNextTocUrls(curHtml, baseUrl: curUrl, source: source).filter { !visitedPages.contains($0) }
+            if nextUrls.isEmpty { break }
+            if nextUrls.count > 1 {
+                let remaining = Array(nextUrls.prefix(maxPages - pageCount))
+                for u in remaining { visitedPages.insert(u) }
+                var start = 0
+                while start < remaining.count {
+                    let end = min(start + 12, remaining.count)
+                    let batch = Array(remaining[start..<end])
+                    let batchResults = await withTaskGroup(of: (Int, String, String?).self) { group in
+                        for (idx, pUrl) in batch.enumerated() {
+                            group.addTask {
+                                let pHtml = try? await self.httpFetch(urlStr: pUrl, method: "GET", body: nil, headersJson: source.header)
+                                return (idx, pUrl, pHtml)
+                            }
+                        }
+                        var list: [(Int, String, String?)] = []
+                        for await item in group { list.append(item) }
+                        return list.sorted { $0.0 < $1.0 }
+                    }
+                    for (_, pUrl, pHtml) in batchResults {
+                        if let pHtml, !pHtml.isEmpty {
+                            allChapters.append(contentsOf: extractChaptersFromHtml(pHtml, baseUrl: pUrl, source: source, seen: &seenChapters))
+                        }
+                    }
+                    start = end
+                }
+                break
+            } else {
+                let nextUrl = nextUrls[0]
+                visitedPages.insert(nextUrl)
+                guard let nextHtml = try? await httpFetch(urlStr: nextUrl, method: "GET", body: nil, headersJson: source.header) else { break }
+                let added = extractChaptersFromHtml(nextHtml, baseUrl: nextUrl, source: source, seen: &seenChapters)
+                if added.isEmpty { break }
+                allChapters.append(contentsOf: added)
+                curHtml = nextHtml
+                curUrl = nextUrl
+                pageCount += 1
+            }
+        }
+        return allChapters
     }
 
     private func extractMetaContent(_ html: String, key: String) -> String? {
@@ -1190,27 +1315,7 @@ final class LegadoBookSourceManager {
                 }
             }
         }
-        let listRule = source.ruleToc.chapterList.trimmingCharacters(in: .whitespacesAndNewlines)
-        let items: [String]
-        if !listRule.isEmpty {
-            items = selectHtmlBlocks(html: html, rule: listRule)
-        } else {
-            items = regexMatches(html, pattern: #"<a\b[^>]*href=["'][^"']+["'][^>]*>.*?</a>"#)
-        }
-        var chapters: [LegadoTocChapter] = []
-        var seen = Set<String>()
-        for item in items {
-            var title = evaluateRuleText(html: item, rule: source.ruleToc.chapterName)
-            if title.isEmpty { title = stripHtml(item) }
-            var href = evaluateRuleText(html: item, rule: source.ruleToc.chapterUrl)
-            if href.isEmpty { href = extractAttr(item, attr: "href") }
-            let url = resolveUrl(base: tocBase, rel: href)
-            if !title.isEmpty && url.hasPrefix("http") && !seen.contains(url) {
-                seen.insert(url)
-                chapters.append(LegadoTocChapter(title: title, url: url))
-            }
-        }
-        return chapters
+        return await fetchAllTocPages(firstHtml: html, firstUrl: tocBase, source: source)
     }
 
     private var scrapedCoverCache: [String: String] = [:]
