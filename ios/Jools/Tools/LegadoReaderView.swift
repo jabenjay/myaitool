@@ -704,7 +704,7 @@ struct LegadoReaderView: View {
                     }
                 }
 
-                Section("已加载书源（\(sources.filter { $0.enabled }.count)/\(sources.count)）") {
+                Section {
                     ForEach(Array(sources.enumerated()), id: \.offset) { _, src in
                         Toggle(isOn: Binding(
                             get: { src.enabled },
@@ -718,6 +718,23 @@ struct LegadoReaderView: View {
                             }
                         }
                     }
+                } header: {
+                    HStack(spacing: 10) {
+                        Text("已加载书源（\(sources.filter { $0.enabled }.count)/\(sources.count)）")
+                            .lineLimit(1)
+                        Spacer()
+                        Button("全选") {
+                            sources = LegadoBookSourceManager.shared.setAllSourcesEnabled(true)
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                        Button("反选") {
+                            sources = LegadoBookSourceManager.shared.invertAllSourcesEnabled()
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                    }
+                    .textCase(nil)
                 }
             }
             .navigationTitle("订阅源管理")

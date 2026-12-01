@@ -62,11 +62,11 @@ struct ToolboxHomeView: View {
     let onOpenScanner: () -> Void
 
     @State private var isEditMode: Bool = false
-    @State private var jigglePhase: Bool = false
 
     @State private var tileFrames: [String: CGRect] = [:]
     @State private var draggedItemId: String? = nil
     @State private var entryLongPressItemId: String? = nil
+    @State private var dragStartFrame: CGRect? = nil
     @State private var dragTranslation: CGSize = .zero
     @State private var mergeTargetId: String? = nil
     @State private var mergeReadyTargetId: String? = nil
@@ -229,15 +229,7 @@ struct ToolboxHomeView: View {
             mergeReadyTargetId = target
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
-        .onChange(of: isEditMode) { _, active in
-            if active {
-                withAnimation(.easeInOut(duration: 0.14).repeatForever(autoreverses: true)) {
-                    jigglePhase = true
-                }
-            } else {
-                jigglePhase = false
-            }
-        }
+
         .sheet(isPresented: Binding(
             get: { openedFolderId != nil },
             set: { if !$0 { openedFolderId = nil } }
@@ -251,27 +243,10 @@ struct ToolboxHomeView: View {
             stashedToolsSheet
         }
         .sheet(isPresented: Binding(
-            get: { editingItemKey != nil },
+            get: { openedFolderId == nil && editingItemKey != nil },
             set: { if !$0 { editingItemKey = nil } }
         )) {
             customizeItemSheet
-        }
-        .fileImporter(
-            isPresented: $showIconImageImporter,
-            allowedContentTypes: [.image],
-            allowsMultipleSelection: false
-        ) { res in
-            if case .success(let urls) = res,
-               let u = urls.first,
-               let key = editingItemKey {
-                let acc = u.startAccessingSecurityScopedResource()
-                defer { if acc { u.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: u),
-                   let saved = prefs.saveCustomToolIconImage(itemKey: key, data: data) {
-                    editIconType = "image"
-                    editIconValue = saved
-                }
-            }
         }
     }
 
@@ -296,7 +271,16 @@ struct ToolboxHomeView: View {
             )
         }()
         let sign: Double = (index % 2 == 0) ? 1.0 : -1.0
-        let jiggleDeg: Double = (isEditMode && !isDragging) ? (jigglePhase ? 1.7 * sign : -1.7 * sign) : 0.0
+        let visualDragOffset: CGSize = {
+            guard isDragging else { return .zero }
+            if let start = dragStartFrame, let cur = tileFrames[item.id] {
+                return CGSize(
+                    width: dragTranslation.width + (start.midX - cur.midX),
+                    height: dragTranslation.height + (start.midY - cur.midY)
+                )
+            }
+            return dragTranslation
+        }()
 
         let custom = prefs.toolCustomizations[item.id]
         let tool = item.isFolder ? nil : JoolsToolId(rawValue: item.toolId)
@@ -362,13 +346,18 @@ struct ToolboxHomeView: View {
                 )
             }
         )
-        .offset(isDragging ? dragTranslation : .zero)
+        .offset(visualDragOffset)
+        .transaction { tx in
+            if isDragging {
+                tx.animation = nil
+            }
+        }
         .opacity(isBlinkingDim ? 0.25 : 1.0)
         .scaleEffect(isDragging ? 1.06 : (isMergeTarget ? 1.08 : 1.0))
         .animation(.easeInOut(duration: 0.085), value: isBlinkingDim)
         .animation(.spring(response: 0.26, dampingFraction: 0.76), value: isMergeTarget)
-        .animation(.spring(response: 0.25, dampingFraction: 0.78), value: isDragging)
-        .rotationEffect(.degrees(jiggleDeg))
+        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isDragging)
+        .modifier(HomeJiggleModifier(active: isEditMode && !isDragging, sign: sign))
         .zIndex(isDragging ? 10 : 0)
         .gesture(
             (isEditMode && entryLongPressItemId != item.id)
@@ -417,13 +406,15 @@ struct ToolboxHomeView: View {
     private func handleHomeDragChanged(itemId: String, translation: CGSize) {
         if draggedItemId == nil {
             draggedItemId = itemId
+            dragStartFrame = tileFrames[itemId]
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
         dragTranslation = translation
-        guard let myFrame = tileFrames[itemId] else { return }
+        guard let startFrame = dragStartFrame ?? tileFrames[itemId],
+              let myFrame = tileFrames[itemId] else { return }
         let center = CGPoint(
-            x: myFrame.midX + translation.width,
-            y: myFrame.midY + translation.height
+            x: startFrame.midX + translation.width,
+            y: startFrame.midY + translation.height
         )
         let now = Date()
         if let (tId, tFrame) = tileFrames.first(where: { $0.key != itemId && $0.value.contains(center) }) {
@@ -496,6 +487,7 @@ struct ToolboxHomeView: View {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
         draggedItemId = nil
+        dragStartFrame = nil
         mergeTargetId = nil
         mergeReadyTargetId = nil
         edgeHoverTargetId = nil
@@ -664,7 +656,6 @@ struct ToolboxHomeView: View {
                             let tTitle = (tCustom?.customName.isEmpty == false) ? tCustom!.customName : tool.title
                             let isFDragging = folderDraggedToolId == tid
                             let sign: Double = (idx % 2 == 0) ? 1.0 : -1.0
-                            let jiggleDeg: Double = (isEditMode && !isFDragging) ? (jigglePhase ? 1.7 * sign : -1.7 * sign) : 0.0
 
                             ZStack(alignment: .topTrailing) {
                                 VStack(spacing: 6) {
@@ -707,7 +698,7 @@ struct ToolboxHomeView: View {
                                 }
                             }
                             .offset(isFDragging ? folderDragOffset : .zero)
-                            .rotationEffect(.degrees(jiggleDeg))
+                            .modifier(HomeJiggleModifier(active: isEditMode && !isFDragging, sign: sign))
                             .zIndex(isFDragging ? 10 : 0)
                             .gesture(
                                 isEditMode
@@ -749,6 +740,12 @@ struct ToolboxHomeView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("关闭") { openedFolderId = nil }
                 }
+            }
+            .sheet(isPresented: Binding(
+                get: { editingItemKey != nil },
+                set: { if !$0 { editingItemKey = nil } }
+            )) {
+                customizeItemSheet
             }
         }
         .presentationDetents([.medium])
@@ -870,6 +867,58 @@ struct ToolboxHomeView: View {
                 }
             }
         }
+        .fileImporter(
+            isPresented: $showIconImageImporter,
+            allowedContentTypes: [.image],
+            allowsMultipleSelection: false
+        ) { res in
+            if case .success(let urls) = res,
+               let u = urls.first,
+               let key = editingItemKey {
+                let acc = u.startAccessingSecurityScopedResource()
+                defer { if acc { u.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: u),
+                   let saved = prefs.saveCustomToolIconImage(itemKey: key, data: data) {
+                    editIconType = "image"
+                    editIconValue = saved
+                }
+            }
+        }
         .presentationDetents([.medium, .large])
+    }
+}
+
+private struct HomeJiggleModifier: ViewModifier {
+    let active: Bool
+    let sign: Double
+    @State private var phase: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .rotationEffect(.degrees(active ? (phase ? 1.7 * sign : -1.7 * sign) : 0.0))
+            .animation(
+                active
+                    ? .easeInOut(duration: 0.14).repeatForever(autoreverses: true)
+                    : .easeOut(duration: 0.12),
+                value: active ? phase : false
+            )
+            .onAppear {
+                if active {
+                    phase = false
+                    DispatchQueue.main.async {
+                        phase = true
+                    }
+                }
+            }
+            .onChange(of: active) { _, nowActive in
+                if nowActive {
+                    phase = false
+                    DispatchQueue.main.async {
+                        phase = true
+                    }
+                } else {
+                    phase = false
+                }
+            }
     }
 }

@@ -332,6 +332,18 @@ object LegadoBookSourceManager {
         return updated
     }
 
+    fun setAllSourcesEnabled(context: Context, enabled: Boolean): List<LegadoBookSource> {
+        val updated = loadSources(context).map { it.copy(enabled = enabled) }
+        saveSources(context, updated)
+        return updated
+    }
+
+    fun invertAllSourcesEnabled(context: Context): List<LegadoBookSource> {
+        val updated = loadSources(context).map { it.copy(enabled = !it.enabled) }
+        saveSources(context, updated)
+        return updated
+    }
+
     fun parseSourcesJson(raw: String): List<LegadoBookSource> {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return emptyList()

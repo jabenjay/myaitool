@@ -327,6 +327,26 @@ final class LegadoBookSourceManager {
         return updated
     }
 
+    func setAllSourcesEnabled(_ enabled: Bool) -> [LegadoBookSource] {
+        let updated = loadSources().map { src -> LegadoBookSource in
+            var copy = src
+            copy.enabled = enabled
+            return copy
+        }
+        saveSources(updated)
+        return updated
+    }
+
+    func invertAllSourcesEnabled() -> [LegadoBookSource] {
+        let updated = loadSources().map { src -> LegadoBookSource in
+            var copy = src
+            copy.enabled.toggle()
+            return copy
+        }
+        saveSources(updated)
+        return updated
+    }
+
     func parseSourcesJson(_ raw: String) -> [LegadoBookSource] {
         Self.parseSourcesJsonStatic(raw)
     }

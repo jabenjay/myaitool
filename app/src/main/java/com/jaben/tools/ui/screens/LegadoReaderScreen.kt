@@ -1241,7 +1241,33 @@ fun LegadoReaderScreen(
                 ) {
                     Text("添加订阅", maxLines = 1)
                 }
-                Text("已加载书源 (${sources.count { it.enabled }}/${sources.size} 启用)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "已加载书源 (${sources.count { it.enabled }}/${sources.size})",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { sources = LegadoBookSourceManager.setAllSourcesEnabled(context, true) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("全选", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    }
+                    TextButton(
+                        onClick = { sources = LegadoBookSourceManager.invertAllSourcesEnabled(context) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("反选", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
