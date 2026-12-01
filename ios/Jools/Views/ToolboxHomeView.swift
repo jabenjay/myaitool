@@ -73,8 +73,7 @@ struct ToolboxHomeView: View {
 
     @State private var tileFrames: [String: CGRect] = [:]
     @State private var draggedItemId: String? = nil
-    @State private var entryLongPressItemId: String? = nil
-    @State private var dragStartFrame: CGRect? = nil
+    @State private var dragStartCenter: CGPoint? = nil
     @State private var dragTranslation: CGSize = .zero
     @State private var mergeTargetId: String? = nil
     @State private var mergeReadyTargetId: String? = nil
@@ -130,6 +129,8 @@ struct ToolboxHomeView: View {
                                 withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
                                     isEditMode = false
                                     draggedItemId = nil
+                                    dragStartCenter = nil
+                                    dragTranslation = .zero
                                     mergeTargetId = nil
                                     mergeReadyTargetId = nil
                                 }
@@ -167,15 +168,83 @@ struct ToolboxHomeView: View {
                     .padding(.horizontal, 4)
                     .padding(.top, 6)
 
-                    LazyVGrid(columns: columns, spacing: colsCount >= 3 ? 10 : 12) {
-                        ForEach(Array(prefs.homeItems.enumerated()), id: \.element.id) { idx, item in
-                            homeTileView(item: item, index: idx, colsCount: colsCount)
+                    ZStack(alignment: .topLeading) {
+                        LazyVGrid(columns: columns, spacing: colsCount >= 3 ? 10 : 12) {
+                            ForEach(Array(prefs.homeItems.enumerated()), id: \.element.id) { idx, item in
+                                homeTileView(item: item, index: idx, colsCount: colsCount)
+                            }
+                        }
+
+                        if let did = draggedItemId,
+                           let dItem = prefs.homeItems.first(where: { $0.id == did }),
+                           let startCenter = dragStartCenter,
+                           let startFrame = tileFrames[did] {
+                            let custom = prefs.toolCustomizations[dItem.id]
+                            let tool = dItem.isFolder ? nil : JoolsToolId(rawValue: dItem.toolId)
+                            let title = dItem.isFolder
+                                ? ((custom?.customName.isEmpty == false) ? custom!.customName : dItem.folderName)
+                                : ((custom?.customName.isEmpty == false) ? custom!.customName : (tool?.title ?? dItem.toolId))
+                            let subtitle = dItem.isFolder ? "\(dItem.toolIds.count) 个工具" : (tool?.subtitle ?? "")
+                            let corner: CGFloat = colsCount >= 3 ? 20 : 24
+
+                            tileCardBody(
+                                item: dItem,
+                                title: title,
+                                subtitle: subtitle,
+                                custom: custom,
+                                colsCount: colsCount,
+                                corner: corner,
+                                isMergeTarget: false
+                            )
+                            .frame(width: startFrame.width, height: startFrame.height)
+                            .scaleEffect(1.06)
+                            .shadow(color: .black.opacity(0.22), radius: 12, x: 0, y: 6)
+                            .position(
+                                x: startCenter.x + dragTranslation.width,
+                                y: startCenter.y + dragTranslation.height
+                            )
+                            .allowsHitTesting(false)
+                            .zIndex(100)
                         }
                     }
                     .coordinateSpace(name: "HomeGridSpace")
                     .onPreferenceChange(HomeTileFramePrefKey.self) { frames in
-                        tileFrames = frames
+                        let validIds = Set(prefs.homeItems.map { $0.id })
+                        tileFrames = frames.filter { validIds.contains($0.key) }
                     }
+                    .simultaneousGesture(
+                        isEditMode
+                        ? LongPressGesture(minimumDuration: 0.18, maximumDistance: 10)
+                            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("HomeGridSpace")))
+                            .onChanged { value in
+                                switch value {
+                                case .second(true, let drag):
+                                    if let drag = drag {
+                                        if draggedItemId == nil {
+                                            if let hit = tileFrames.first(where: { $0.value.contains(drag.startLocation) }) {
+                                                draggedItemId = hit.key
+                                                dragStartCenter = CGPoint(x: hit.value.midX, y: hit.value.midY)
+                                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                            }
+                                        }
+                                        if let did = draggedItemId {
+                                            handleHomeDragChanged(itemId: did, translation: drag.translation)
+                                        }
+                                    }
+                                default:
+                                    break
+                                }
+                            }
+                            .onEnded { _ in
+                                if let did = draggedItemId {
+                                    handleHomeDragEnded(itemId: did)
+                                } else {
+                                    dragStartCenter = nil
+                                    dragTranslation = .zero
+                                }
+                            }
+                        : nil
+                    )
 
                     if !isEditMode {
                         Text("提示：长按任意工具图标进入编辑（晃动后松手可拖动或合并）")
@@ -281,17 +350,6 @@ struct ToolboxHomeView: View {
             )
         }()
         let sign: Double = (index % 2 == 0) ? 1.0 : -1.0
-        let visualDragOffset: CGSize = {
-            guard isDragging else { return .zero }
-            if let start = dragStartFrame, let cur = tileFrames[item.id] {
-                return CGSize(
-                    width: dragTranslation.width + (start.midX - cur.midX),
-                    height: dragTranslation.height + (start.midY - cur.midY)
-                )
-            }
-            return dragTranslation
-        }()
-
         let custom = prefs.toolCustomizations[item.id]
         let tool = item.isFolder ? nil : JoolsToolId(rawValue: item.toolId)
         let title = item.isFolder
@@ -326,7 +384,17 @@ struct ToolboxHomeView: View {
                     }
                 }
             }
-
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.45, maximumDistance: 8)
+                    .onEnded { _ in
+                        if !isEditMode {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                                isEditMode = true
+                            }
+                        }
+                    }
+            )
 
             if isEditMode && !isDragging {
                 Button {
@@ -356,75 +424,20 @@ struct ToolboxHomeView: View {
                 )
             }
         )
-        .offset(visualDragOffset)
-        .transaction { tx in
-            if isDragging {
-                tx.animation = nil
-            }
-        }
-        .opacity(isBlinkingDim ? 0.25 : 1.0)
-        .scaleEffect(isDragging ? 1.06 : (isMergeTarget ? 1.08 : 1.0))
+        .opacity(isDragging ? 0.0 : (isBlinkingDim ? 0.25 : 1.0))
+        .scaleEffect(isMergeTarget ? 1.08 : 1.0)
         .animation(.easeInOut(duration: 0.085), value: isBlinkingDim)
         .animation(.spring(response: 0.26, dampingFraction: 0.76), value: isMergeTarget)
-        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isDragging)
         .modifier(HomeJiggleModifier(active: isEditMode && !isDragging, sign: sign))
-        .zIndex(isDragging ? 10 : 0)
-        .gesture(
-            (isEditMode && entryLongPressItemId != item.id)
-            ? AnyGesture(
-                DragGesture(minimumDistance: 6, coordinateSpace: .named("HomeGridSpace"))
-                    .onChanged { value in
-                        handleHomeDragChanged(itemId: item.id, translation: value.translation)
-                    }
-                    .onEnded { _ in
-                        handleHomeDragEnded(itemId: item.id)
-                    }
-                    .map { _ in () }
-            )
-            : AnyGesture(
-                LongPressGesture(minimumDuration: 0.4)
-                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("HomeGridSpace")))
-                    .onChanged { value in
-                        switch value {
-                        case .second(true, let drag):
-                            if !isEditMode {
-                                entryLongPressItemId = item.id
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
-                                    isEditMode = true
-                                }
-                            }
-                            if let drag = drag,
-                               draggedItemId == item.id || hypot(drag.translation.width, drag.translation.height) > 6 {
-                                handleHomeDragChanged(itemId: item.id, translation: drag.translation)
-                            }
-                        default:
-                            break
-                        }
-                    }
-                    .onEnded { _ in
-                        if draggedItemId == item.id {
-                            handleHomeDragEnded(itemId: item.id)
-                        }
-                        entryLongPressItemId = nil
-                    }
-                    .map { _ in () }
-            )
-        )
     }
 
     private func handleHomeDragChanged(itemId: String, translation: CGSize) {
-        if draggedItemId == nil {
-            draggedItemId = itemId
-            dragStartFrame = tileFrames[itemId]
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        }
         dragTranslation = translation
-        guard let startFrame = dragStartFrame ?? tileFrames[itemId],
+        guard let startCenter = dragStartCenter ?? tileFrames[itemId].map({ CGPoint(x: $0.midX, y: $0.midY) }),
               let myFrame = tileFrames[itemId] else { return }
         let center = CGPoint(
-            x: startFrame.midX + translation.width,
-            y: startFrame.midY + translation.height
+            x: startCenter.x + translation.width,
+            y: startCenter.y + translation.height
         )
         let now = Date()
         if let (tId, tFrame) = tileFrames.first(where: { $0.key != itemId && $0.value.contains(center) }) {
@@ -497,7 +510,7 @@ struct ToolboxHomeView: View {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
         draggedItemId = nil
-        dragStartFrame = nil
+        dragStartCenter = nil
         mergeTargetId = nil
         mergeReadyTargetId = nil
         edgeHoverTargetId = nil
