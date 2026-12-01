@@ -725,6 +725,49 @@ class PushGitEngine(private val context: Context) {
         }
     }
 
+    private fun fetchSingleJobLog(repo: String, pat: String, jobId: Long): String? {
+        // GitHub returns 302 redirect to a pre-signed Azure blob URL (must not send Authorization header to Azure)
+        val conn = (URL("https://api.github.com/repos/$repo/actions/jobs/$jobId/logs").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            connectTimeout = 15000
+            readTimeout = 60000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Authorization", "Bearer ${pat.trim()}")
+            setRequestProperty("User-Agent", "Jools-PushGit/1.0")
+        }
+        return try {
+            val code = conn.responseCode
+            when (code) {
+                in 300..399 -> {
+                    val redirectUrl = conn.getHeaderField("Location")
+                        ?: throw IllegalStateException("日志重定向地址为空")
+                    val blobConn = (URL(redirectUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 60000
+                    }
+                    try {
+                        val blobCode = blobConn.responseCode
+                        if (blobCode in 200..299) {
+                            blobConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        } else if (blobCode == 404 || blobCode == 410) {
+                            null
+                        } else {
+                            throw IllegalStateException("下载日志失败: HTTP $blobCode")
+                        }
+                    } finally {
+                        blobConn.disconnect()
+                    }
+                }
+                in 200..299 -> conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                404, 410 -> null
+                else -> throw IllegalStateException("获取日志失败: HTTP $code")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun fetchFailedRunLog(
         pat: String,
         ownerRepoInput: String,
@@ -732,53 +775,51 @@ class PushGitEngine(private val context: Context) {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val repo = parseOwnerRepo(ownerRepoInput)
-            val jobsResp = apiRequest("GET", "https://api.github.com/repos/$repo/actions/runs/$runId/jobs", pat, null)
-            val jobsArr = JSONObject(jobsResp).optJSONArray("jobs") ?: JSONArray()
-            var failedJobId: Long? = null
-            for (i in 0 until jobsArr.length()) {
-                val job = jobsArr.optJSONObject(i) ?: continue
-                val c = job.optString("conclusion")
-                if (c == "failure" || c == "cancelled" || c == "startup_failure" || c == "timed_out") {
-                    failedJobId = job.optLong("id")
-                    break
+            val allJobs = mutableListOf<JSONObject>()
+            var page = 1
+            while (true) {
+                val jobsResp = apiRequest("GET", "https://api.github.com/repos/$repo/actions/runs/$runId/jobs?per_page=100&page=$page", pat, null)
+                val jobsArr = JSONObject(jobsResp).optJSONArray("jobs") ?: JSONArray()
+                for (i in 0 until jobsArr.length()) {
+                    jobsArr.optJSONObject(i)?.let { allJobs.add(it) }
                 }
+                if (jobsArr.length() < 100) break
+                page++
             }
-            val jobId = failedJobId ?: (jobsArr.optJSONObject(0)?.optLong("id") ?: 0L)
-            require(jobId > 0L) { "未找到失败的任务日志" }
+            require(allJobs.isNotEmpty()) { "未找到任何任务日志" }
 
-            // GitHub returns 302 redirect to a pre-signed Azure blob URL (must not send Authorization header to Azure)
-            val conn = (URL("https://api.github.com/repos/$repo/actions/jobs/$jobId/logs").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = false
-                connectTimeout = 15000
-                readTimeout = 30000
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("Authorization", "Bearer ${pat.trim()}")
-                setRequestProperty("User-Agent", "Jools-PushGit/1.0")
-            }
-            val fullLog = try {
-                val code = conn.responseCode
-                if (code in 300..399) {
-                    val redirectUrl = conn.getHeaderField("Location")
-                        ?: throw IllegalStateException("日志重定向地址为空")
-                    val blobConn = (URL(redirectUrl).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 15000
-                        readTimeout = 30000
+            val semaphore = Semaphore(4)
+            val totalJobs = allJobs.size
+            val sections = coroutineScope {
+                allJobs.mapIndexed { idx, job ->
+                    async(Dispatchers.IO) {
+                        val jobId = job.optLong("id")
+                        val jobName = job.optString("name").ifBlank { "Job ${idx + 1}" }
+                        val rawStatus = job.optString("status", "")
+                        val rawConclusion = job.optString("conclusion", "")
+                        val stateLabel = when {
+                            rawConclusion.isNotBlank() && rawConclusion != "null" -> rawConclusion
+                            rawStatus.isNotBlank() && rawStatus != "null" -> rawStatus
+                            else -> "unknown"
+                        }
+                        val header = "==================== [${idx + 1}/$totalJobs] $jobName ($stateLabel) ===================="
+                        if (jobId <= 0L) {
+                            "$header\n(无效的任务 ID)"
+                        } else {
+                            val body = semaphore.withPermit {
+                                runCatching { fetchSingleJobLog(repo, pat, jobId) }
+                                    .getOrElse { err -> "(拉取该任务日志失败: ${err.message})" }
+                            }
+                            if (body.isNullOrBlank()) {
+                                "$header\n(暂无日志，状态: $stateLabel)"
+                            } else {
+                                "$header\n$body"
+                            }
+                        }
                     }
-                    try {
-                        blobConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    } finally {
-                        blobConn.disconnect()
-                    }
-                } else if (code in 200..299) {
-                    conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                } else {
-                    throw IllegalStateException("获取日志失败: HTTP $code")
-                }
-            } finally {
-                conn.disconnect()
+                }.awaitAll()
             }
-            fullLog
+            sections.joinToString("\n\n")
         }
     }
 

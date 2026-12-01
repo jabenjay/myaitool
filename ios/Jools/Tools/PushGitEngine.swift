@@ -299,20 +299,75 @@ final class PushGitEngine: ObservableObject {
         _ = try await apiRequest(method: "POST", urlStr: "https://api.github.com/repos/\(repo)/actions/runs/\(runId)/cancel", pat: pat, body: [:])
     }
 
-    func fetchRunLog(_ pat: String, repo: String, runId: Int64) async throws -> String {
-        let jobsData = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/actions/runs/\(runId)/jobs", pat: pat, body: nil)
-        let jobsObj = try JSONSerialization.jsonObject(with: jobsData) as? [String: Any]
-        let jobs = (jobsObj?["jobs"] as? [[String: Any]]) ?? []
-        let failedJob = jobs.first { ($0["conclusion"] as? String) == "failure" } ?? jobs.first
-        guard let jobId = failedJob?["id"] as? Int64 else {
-            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到任务日志"])
+    private func fetchSingleJobLog(_ pat: String, repo: String, jobId: Int64) async -> (text: String?, error: String?) {
+        guard let url = URL(string: "https://api.github.com/repos/\(repo)/actions/jobs/\(jobId)/logs") else {
+            return (nil, "无效的日志地址")
         }
-        guard let url = URL(string: "https://api.github.com/repos/\(repo)/actions/jobs/\(jobId)/logs") else { return "" }
-        var req = URLRequest(url: url, timeoutInterval: 30)
+        var req = URLRequest(url: url, timeoutInterval: 60)
         req.setValue("Bearer \(pat.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let (data, _) = try await URLSession.shared.data(for: req)
-        return String(data: data, encoding: .utf8) ?? ""
+        req.setValue("Jools-PushGit/1.0", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...299).contains(code) {
+                return (String(decoding: data, as: UTF8.self), nil)
+            } else if code == 404 || code == 410 {
+                return (nil, nil)
+            } else {
+                return (nil, "HTTP \(code)")
+            }
+        } catch {
+            return (nil, error.localizedDescription)
+        }
+    }
+
+    func fetchRunLog(_ pat: String, repo: String, runId: Int64) async throws -> String {
+        var allJobs: [[String: Any]] = []
+        var page = 1
+        while true {
+            let jobsData = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/actions/runs/\(runId)/jobs?per_page=100&page=\(page)", pat: pat, body: nil)
+            let jobsObj = try JSONSerialization.jsonObject(with: jobsData) as? [String: Any]
+            let jobs = (jobsObj?["jobs"] as? [[String: Any]]) ?? []
+            allJobs.append(contentsOf: jobs)
+            if jobs.count < 100 { break }
+            page += 1
+        }
+        guard !allJobs.isEmpty else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到任务日志"])
+        }
+
+        let totalJobs = allJobs.count
+        var orderedSections = Array(repeating: "", count: totalJobs)
+        await withTaskGroup(of: (Int, String).self) { group in
+            for (idx, job) in allJobs.enumerated() {
+                let jobId = (job["id"] as? Int64) ?? Int64((job["id"] as? Int) ?? 0)
+                let jobName = (job["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let displayName = (jobName?.isEmpty == false) ? jobName! : "Job \(idx + 1)"
+                let conclusion = (job["conclusion"] as? String) ?? ""
+                let status = (job["status"] as? String) ?? ""
+                let stateLabel = !conclusion.isEmpty ? conclusion : (!status.isEmpty ? status : "unknown")
+                let header = "==================== [\(idx + 1)/\(totalJobs)] \(displayName) (\(stateLabel)) ===================="
+                group.addTask {
+                    guard jobId > 0 else {
+                        return (idx, "\(header)\n(无效的任务 ID)")
+                    }
+                    let res = await self.fetchSingleJobLog(pat, repo: repo, jobId: jobId)
+                    if let err = res.error {
+                        return (idx, "\(header)\n(拉取该任务日志失败: \(err))")
+                    }
+                    let trimmed = res.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if trimmed.isEmpty {
+                        return (idx, "\(header)\n(暂无日志，状态: \(stateLabel))")
+                    }
+                    return (idx, "\(header)\n\(res.text!)")
+                }
+            }
+            for await (idx, section) in group {
+                orderedSections[idx] = section
+            }
+        }
+        return orderedSections.joined(separator: "\n\n")
     }
 
     private func normalizeVersionName(_ tag: String) -> String? {
