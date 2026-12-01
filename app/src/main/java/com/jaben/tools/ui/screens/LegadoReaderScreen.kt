@@ -1457,12 +1457,17 @@ fun LegadoReaderScreen(
                                     if (curIdx >= 0) {
                                         dragOffsetY += consumed
                                         val step = curInfo.size.toFloat() + layoutInfo.mainAxisItemSpacing.toFloat()
+                                        val firstVisIdx = listState.firstVisibleItemIndex
+                                        val firstVisOff = listState.firstVisibleItemScrollOffset
                                         if (dragOffsetY > step * 0.55f && curIdx < orderedSubscriptions.lastIndex) {
                                             val mutable = orderedSubscriptions.toMutableList()
                                             val moved = mutable.removeAt(curIdx)
                                             mutable.add(curIdx + 1, moved)
                                             orderedSubscriptions = mutable
                                             dragOffsetY -= step
+                                            if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
+                                                listState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                            }
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         } else if (dragOffsetY < -step * 0.55f && curIdx > 0) {
                                             val mutable = orderedSubscriptions.toMutableList()
@@ -1470,6 +1475,9 @@ fun LegadoReaderScreen(
                                             mutable.add(curIdx - 1, moved)
                                             orderedSubscriptions = mutable
                                             dragOffsetY += step
+                                            if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
+                                                listState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                            }
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }
                                     }
@@ -1498,7 +1506,7 @@ fun LegadoReaderScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(if (!isDragging) Modifier.animateItem() else Modifier)
-                                .zIndex(if (isDragging) 10f else 0f)
+                                .zIndex(if (isDragging) 100f else 0f)
                                 .graphicsLayer {
                                     translationY = if (isDragging) dragOffsetY else 0f
                                     if (isDragging) {
@@ -1518,12 +1526,19 @@ fun LegadoReaderScreen(
                                             change.consume()
                                             val curIdx = orderedSubscriptions.indexOfFirst { it.key == item.key }
                                             if (curIdx >= 0) {
-                                                val minOff = if (curIdx == 0) 0f else Float.NEGATIVE_INFINITY
-                                                val maxOff = if (curIdx == orderedSubscriptions.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                val minOff = if (curIdx == 0 && !listState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY
+                                                val maxOff = if (curIdx == orderedSubscriptions.lastIndex && !listState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                 dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
                                                 val layoutInfo = listState.layoutInfo
                                                 val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.key }
                                                 val itemH = (curInfo?.size ?: 140).toFloat()
+                                                if (curInfo != null) {
+                                                    val vpMin = layoutInfo.viewportStartOffset.toFloat() - curInfo.offset.toFloat()
+                                                    val vpMax = (layoutInfo.viewportEndOffset.toFloat() - itemH) - curInfo.offset.toFloat()
+                                                    if (vpMin <= vpMax) {
+                                                        dragOffsetY = dragOffsetY.coerceIn(vpMin, vpMax)
+                                                    }
+                                                }
                                                 val spacing = layoutInfo.mainAxisItemSpacing.toFloat()
                                                 val step = itemH + spacing
                                                 val firstVisIdx = listState.firstVisibleItemIndex
@@ -1534,8 +1549,8 @@ fun LegadoReaderScreen(
                                                     mutable.add(curIdx + 1, moved)
                                                     orderedSubscriptions = mutable
                                                     dragOffsetY = (dragOffsetY - step).coerceIn(
-                                                        if (curIdx + 1 == 0) 0f else Float.NEGATIVE_INFINITY,
-                                                        if (curIdx + 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                        if (curIdx + 1 == 0 && !listState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
+                                                        if (curIdx + 1 == mutable.lastIndex && !listState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                     )
                                                     if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
                                                         listState.requestScrollToItem(firstVisIdx, firstVisOff)
@@ -1547,8 +1562,8 @@ fun LegadoReaderScreen(
                                                     mutable.add(curIdx - 1, moved)
                                                     orderedSubscriptions = mutable
                                                     dragOffsetY = (dragOffsetY + step).coerceIn(
-                                                        if (curIdx - 1 == 0) 0f else Float.NEGATIVE_INFINITY,
-                                                        if (curIdx - 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                        if (curIdx - 1 == 0 && !listState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
+                                                        if (curIdx - 1 == mutable.lastIndex && !listState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                     )
                                                     if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
                                                         listState.requestScrollToItem(firstVisIdx, firstVisOff)
@@ -2271,26 +2286,57 @@ private fun HotBookCoverThumb(
     var bmp by remember(title, coverUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(title, coverUrl) {
         bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            fun isValidCoverBitmap(b: android.graphics.Bitmap?): Boolean {
+                if (b == null || b.width < 24 || b.height < 24) return false
+                var minLum = 255
+                var maxLum = 0
+                var nonWhite = 0
+                var opaque = 0
+                for (gx in 1..5) {
+                    val px = (b.width * gx) / 6
+                    for (gy in 1..5) {
+                        val py = (b.height * gy) / 6
+                        val c = b.getPixel(px, py)
+                        val a = android.graphics.Color.alpha(c)
+                        if (a > 20) opaque++
+                        val r = android.graphics.Color.red(c)
+                        val g = android.graphics.Color.green(c)
+                        val bl = android.graphics.Color.blue(c)
+                        val lum = (r + g + bl) / 3
+                        if (lum < minLum) minLum = lum
+                        if (lum > maxLum) maxLum = lum
+                        if (r < 242 || g < 242 || bl < 242) nonWhite++
+                    }
+                }
+                return opaque >= 10 && nonWhite >= 3 && (maxLum - minLum) >= 8
+            }
             fun tryDecode(url: String): android.graphics.Bitmap? {
                 if (url.isBlank()) return null
+                val low = url.trim().lowercase()
+                if (listOf("nopic", "nocover", "noimg", "no_cover", "default_cover", "blank.gif", "spacer", "loading.gif", ".svg").any { low.contains(it) }) {
+                    return null
+                }
                 if (url.startsWith("file://") || url.startsWith("/")) {
                     val path = url.removePrefix("file://")
-                    return runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+                    val b = runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+                    return if (isValidCoverBitmap(b)) b else null
                 }
                 val tryUrls = if (url.startsWith("http://")) {
                     listOf("https://" + url.removePrefix("http://"), url)
                 } else listOf(url)
                 for (u in tryUrls) {
                     val b = runCatching {
-                        val conn = (java.net.URL(u).openConnection() as java.net.HttpURLConnection).apply {
+                        val parsed = java.net.URL(u)
+                        val conn = (parsed.openConnection() as java.net.HttpURLConnection).apply {
                             connectTimeout = 5000
                             readTimeout = 6000
                             instanceFollowRedirects = true
                             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
+                            setRequestProperty("Referer", "${parsed.protocol}://${parsed.host}/")
                         }
                         conn.inputStream.use { BitmapFactory.decodeStream(it) }
                     }.getOrNull()
-                    if (b != null) return b
+                    if (isValidCoverBitmap(b)) return b
                 }
                 return null
             }

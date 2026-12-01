@@ -1013,10 +1013,30 @@ final class LegadoBookSourceManager {
                 scored.append((book, score))
             }
         }
+        func isUsableCoverUrl(_ url: String) -> Bool {
+            let low = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard low.hasPrefix("http") else { return false }
+            let bad = ["nopic", "nocover", "noimg", "no_cover", "default_cover", "blank.gif", "spacer", "loading.gif", ".svg"]
+            return !bad.contains(where: { low.contains($0) })
+        }
+        var bestCoverByTitle: [String: String] = [:]
+        for (b, _) in scored where isUsableCoverUrl(b.coverUrl) {
+            let nk = b.name.lowercased().components(separatedBy: stripSet).joined()
+            if !nk.isEmpty && bestCoverByTitle[nk] == nil {
+                bestCoverByTitle[nk] = b.coverUrl
+            }
+        }
         return scored.sorted {
             if $0.1 != $1.1 { return $0.1 > $1.1 }
             return $0.0.name.count < $1.0.name.count
-        }.map { $0.0 }
+        }.map { pair in
+            var b = pair.0
+            if !isUsableCoverUrl(b.coverUrl) {
+                let nk = b.name.lowercased().components(separatedBy: stripSet).joined()
+                b.coverUrl = bestCoverByTitle[nk] ?? ""
+            }
+            return b
+        }
     }
 
     func searchSingleSource(_ source: LegadoBookSource, keyword: String) async throws -> [LegadoSearchBook] {

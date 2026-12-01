@@ -147,7 +147,7 @@ class BuildMonitorService : Service() {
         private fun progressFor(subtitle: String): Int {
             if (subtitle.contains("完成") || subtitle.contains("成功")) return 100
             val elapsedSec = ((System.currentTimeMillis() - sessionStartTimeMs) / 1000L).coerceAtLeast(0L)
-            return ((elapsedSec * 95L) / 600L).toInt().coerceIn(0, 95)
+            return ((elapsedSec * 95L) / 800L).toInt().coerceIn(0, 95)
         }
 
         private fun resolveSystemAccentColor(context: Context): Int {
@@ -208,14 +208,11 @@ class BuildMonitorService : Service() {
             )
             val useFluidCloud = NotificationPreferences.isFluidCloudEnabled(context)
             val progress = forcedProgress ?: progressFor(subtitle)
+            lastNotifiedProgress = progress
             val chipText = shortChipTextFor(subtitle)
             val dynamicTitle = "PushGit $chipText"
             val parts = subtitle.split("\n", limit = 2)
-            val rawName = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { "工作流构建" }
-            val buildName = rawName
-                .replace("Build Android APK & iOS IPA", "APK & IPA")
-                .replace("Build Android APK", "APK")
-                .replace("Build iOS IPA", "IPA")
+            val buildName = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { "工作流构建" }
                 .replace(Regex("\\s{2,}"), " ")
                 .trim()
             val descLine = parts.getOrNull(1)?.trim().orEmpty()
@@ -268,6 +265,7 @@ class BuildMonitorService : Service() {
                 .setColor(systemAccent)
                 .setContentTitle(dynamicTitle)
                 .setContentText(formattedBody)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(formattedBody))
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -321,7 +319,8 @@ class BuildMonitorService : Service() {
 
         fun updateSubtitle(context: Context, subtitle: String) {
             if (!isRunning) return
-            if (subtitle == lastSubtitle) return
+            val nextProgress = progressFor(subtitle)
+            if (subtitle == lastSubtitle && kotlin.math.abs(nextProgress - lastNotifiedProgress) < 2) return
             runCatching {
                 val nm = ensureChannel(context)
                 nm.notify(NOTIF_ID, buildNotification(context, subtitle))

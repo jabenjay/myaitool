@@ -2767,12 +2767,17 @@ private fun TvBoxSettingsDialog(
                                         if (curIdx >= 0) {
                                             dragSubOffsetY += consumed
                                             val step = curInfo.size.toFloat() + layoutInfo.mainAxisItemSpacing.toFloat()
+                                            val firstVisIdx = subListState.firstVisibleItemIndex
+                                            val firstVisOff = subListState.firstVisibleItemScrollOffset
                                             if (dragSubOffsetY > step * 0.55f && curIdx < orderedSubs.lastIndex) {
                                                 val mutable = orderedSubs.toMutableList()
                                                 val moved = mutable.removeAt(curIdx)
                                                 mutable.add(curIdx + 1, moved)
                                                 orderedSubs = mutable
                                                 dragSubOffsetY -= step
+                                                if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
+                                                    subListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                }
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             } else if (dragSubOffsetY < -step * 0.55f && curIdx > 0) {
                                                 val mutable = orderedSubs.toMutableList()
@@ -2780,6 +2785,9 @@ private fun TvBoxSettingsDialog(
                                                 mutable.add(curIdx - 1, moved)
                                                 orderedSubs = mutable
                                                 dragSubOffsetY += step
+                                                if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
+                                                    subListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                }
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
                                         }
@@ -2815,7 +2823,7 @@ private fun TvBoxSettingsDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(if (!isDragging) Modifier.animateItem() else Modifier)
-                                    .zIndex(if (isDragging) 10f else 0f)
+                                    .zIndex(if (isDragging) 100f else 0f)
                                     .graphicsLayer {
                                         translationY = if (isDragging) dragSubOffsetY else 0f
                                         if (isDragging) {
@@ -2835,12 +2843,19 @@ private fun TvBoxSettingsDialog(
                                                 change.consume()
                                                 val curIdx = orderedSubs.indexOfFirst { it.id == sub.id }
                                                 if (curIdx >= 0) {
-                                                    val minOff = if (curIdx == 0) 0f else Float.NEGATIVE_INFINITY
-                                                    val maxOff = if (curIdx == orderedSubs.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                    val minOff = if (curIdx == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY
+                                                    val maxOff = if (curIdx == orderedSubs.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                     dragSubOffsetY = (dragSubOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
                                                     val layoutInfo = subListState.layoutInfo
                                                     val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == sub.id }
                                                     val itemH = (curInfo?.size ?: 140).toFloat()
+                                                    if (curInfo != null) {
+                                                        val vpMin = layoutInfo.viewportStartOffset.toFloat() - curInfo.offset.toFloat()
+                                                        val vpMax = (layoutInfo.viewportEndOffset.toFloat() - itemH) - curInfo.offset.toFloat()
+                                                        if (vpMin <= vpMax) {
+                                                            dragSubOffsetY = dragSubOffsetY.coerceIn(vpMin, vpMax)
+                                                        }
+                                                    }
                                                     val step = itemH + layoutInfo.mainAxisItemSpacing.toFloat()
                                                     val firstVisIdx = subListState.firstVisibleItemIndex
                                                     val firstVisOff = subListState.firstVisibleItemScrollOffset
@@ -2850,8 +2865,8 @@ private fun TvBoxSettingsDialog(
                                                         mutable.add(curIdx + 1, moved)
                                                         orderedSubs = mutable
                                                         dragSubOffsetY = (dragSubOffsetY - step).coerceIn(
-                                                            if (curIdx + 1 == 0) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx + 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                            if (curIdx + 1 == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
+                                                            if (curIdx + 1 == mutable.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                         )
                                                         if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
                                                             subListState.requestScrollToItem(firstVisIdx, firstVisOff)
@@ -2863,8 +2878,8 @@ private fun TvBoxSettingsDialog(
                                                         mutable.add(curIdx - 1, moved)
                                                         orderedSubs = mutable
                                                         dragSubOffsetY = (dragSubOffsetY + step).coerceIn(
-                                                            if (curIdx - 1 == 0) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx - 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                            if (curIdx - 1 == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
+                                                            if (curIdx - 1 == mutable.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                         )
                                                         if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
                                                             subListState.requestScrollToItem(firstVisIdx, firstVisOff)
@@ -2949,12 +2964,17 @@ private fun TvBoxSettingsDialog(
                                         if (curIdx >= 0) {
                                             dragDmOffsetY += consumed
                                             val step = curInfo.size.toFloat() + layoutInfo.mainAxisItemSpacing.toFloat()
+                                            val firstVisIdx = dmListState.firstVisibleItemIndex
+                                            val firstVisOff = dmListState.firstVisibleItemScrollOffset
                                             if (dragDmOffsetY > step * 0.55f && curIdx < orderedDm.lastIndex) {
                                                 val mutable = orderedDm.toMutableList()
                                                 val moved = mutable.removeAt(curIdx)
                                                 mutable.add(curIdx + 1, moved)
                                                 orderedDm = mutable
                                                 dragDmOffsetY -= step
+                                                if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
+                                                    dmListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                }
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             } else if (dragDmOffsetY < -step * 0.55f && curIdx > 0) {
                                                 val mutable = orderedDm.toMutableList()
@@ -2962,6 +2982,9 @@ private fun TvBoxSettingsDialog(
                                                 mutable.add(curIdx - 1, moved)
                                                 orderedDm = mutable
                                                 dragDmOffsetY += step
+                                                if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
+                                                    dmListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                }
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
                                         }
@@ -2997,7 +3020,7 @@ private fun TvBoxSettingsDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(if (!isDragging) Modifier.animateItem() else Modifier)
-                                    .zIndex(if (isDragging) 10f else 0f)
+                                    .zIndex(if (isDragging) 100f else 0f)
                                     .graphicsLayer {
                                         translationY = if (isDragging) dragDmOffsetY else 0f
                                         if (isDragging) {
@@ -3017,12 +3040,19 @@ private fun TvBoxSettingsDialog(
                                                 change.consume()
                                                 val curIdx = orderedDm.indexOfFirst { it.id == src.id }
                                                 if (curIdx >= 0) {
-                                                    val minOff = if (curIdx == 0) 0f else Float.NEGATIVE_INFINITY
-                                                    val maxOff = if (curIdx == orderedDm.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                    val minOff = if (curIdx == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY
+                                                    val maxOff = if (curIdx == orderedDm.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                     dragDmOffsetY = (dragDmOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
                                                     val layoutInfo = dmListState.layoutInfo
                                                     val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == src.id }
                                                     val itemH = (curInfo?.size ?: 140).toFloat()
+                                                    if (curInfo != null) {
+                                                        val vpMin = layoutInfo.viewportStartOffset.toFloat() - curInfo.offset.toFloat()
+                                                        val vpMax = (layoutInfo.viewportEndOffset.toFloat() - itemH) - curInfo.offset.toFloat()
+                                                        if (vpMin <= vpMax) {
+                                                            dragDmOffsetY = dragDmOffsetY.coerceIn(vpMin, vpMax)
+                                                        }
+                                                    }
                                                     val step = itemH + layoutInfo.mainAxisItemSpacing.toFloat()
                                                     val firstVisIdx = dmListState.firstVisibleItemIndex
                                                     val firstVisOff = dmListState.firstVisibleItemScrollOffset
@@ -3032,8 +3062,8 @@ private fun TvBoxSettingsDialog(
                                                         mutable.add(curIdx + 1, moved)
                                                         orderedDm = mutable
                                                         dragDmOffsetY = (dragDmOffsetY - step).coerceIn(
-                                                            if (curIdx + 1 == 0) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx + 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                            if (curIdx + 1 == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
+                                                            if (curIdx + 1 == mutable.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                         )
                                                         if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
                                                             dmListState.requestScrollToItem(firstVisIdx, firstVisOff)
@@ -3045,8 +3075,8 @@ private fun TvBoxSettingsDialog(
                                                         mutable.add(curIdx - 1, moved)
                                                         orderedDm = mutable
                                                         dragDmOffsetY = (dragDmOffsetY + step).coerceIn(
-                                                            if (curIdx - 1 == 0) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx - 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                            if (curIdx - 1 == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
+                                                            if (curIdx - 1 == mutable.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
                                                         )
                                                         if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
                                                             dmListState.requestScrollToItem(firstVisIdx, firstVisOff)

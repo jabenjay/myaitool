@@ -1480,24 +1480,12 @@ private struct SmartCoverThumbView: View {
     let width: CGFloat
     let height: CGFloat
 
-    @State private var resolvedUrl: String = ""
+    @State private var loadedImage: UIImage? = nil
 
     var body: some View {
-        let effective = resolvedUrl.isEmpty ? coverUrl : resolvedUrl
-        let httpsUrl = effective.hasPrefix("http://") ? "https://" + effective.dropFirst(7) : effective
         Group {
-            if effective.hasPrefix("file://"),
-               let fileUrl = URL(string: effective),
-               let uiImg = UIImage(contentsOfFile: fileUrl.path) {
-                Image(uiImage: uiImg).resizable().scaledToFill()
-            } else if let url = URL(string: httpsUrl), !httpsUrl.isEmpty {
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image {
-                        img.resizable().scaledToFill()
-                    } else {
-                        fallbackSpine
-                    }
-                }
+            if let img = loadedImage {
+                Image(uiImage: img).resizable().scaledToFill()
             } else {
                 fallbackSpine
             }
@@ -1505,12 +1493,82 @@ private struct SmartCoverThumbView: View {
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .task(id: "\(title)|\(coverUrl)") {
+            loadedImage = nil
+            if let img = await Self.fetchValidImage(urlStr: coverUrl) {
+                loadedImage = img
+                return
+            }
             let isChap = title.range(of: "^第?\\s*[\\d零一二三四五六七八九十百千万两]+\\s*[章节回话]", options: .regularExpression) != nil
-            if coverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isChap {
+            if !isChap {
                 let scraped = await LegadoBookSourceManager.shared.scrapeCoverUrlByTitle(title: title)
-                if !scraped.isEmpty { resolvedUrl = scraped }
+                if !scraped.isEmpty, scraped != coverUrl, let img = await Self.fetchValidImage(urlStr: scraped) {
+                    loadedImage = img
+                }
             }
         }
+    }
+
+    private static func fetchValidImage(urlStr: String) async -> UIImage? {
+        let trimmed = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let low = trimmed.lowercased()
+        let bad = ["nopic", "nocover", "noimg", "no_cover", "default_cover", "blank.gif", "spacer", "loading.gif", ".svg"]
+        if bad.contains(where: { low.contains($0) }) { return nil }
+
+        if trimmed.hasPrefix("file://"), let fileUrl = URL(string: trimmed),
+           let uiImg = UIImage(contentsOfFile: fileUrl.path), isValidCoverImage(uiImg) {
+            return uiImg
+        }
+        let candidates = trimmed.hasPrefix("http://")
+            ? ["https://" + trimmed.dropFirst(7), trimmed]
+            : [trimmed]
+        for cand in candidates {
+            guard let url = URL(string: cand) else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 6.0)
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+            if let scheme = url.scheme, let host = url.host {
+                req.setValue("\(scheme)://\(host)/", forHTTPHeaderField: "Referer")
+            }
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let uiImg = UIImage(data: data),
+               isValidCoverImage(uiImg) {
+                return uiImg
+            }
+        }
+        return nil
+    }
+
+    private static func isValidCoverImage(_ image: UIImage) -> Bool {
+        guard let cg = image.cgImage, cg.width >= 24, cg.height >= 24 else { return false }
+        let w = 6, h = 6
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return true }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var minLum = 255
+        var maxLum = 0
+        var nonWhite = 0
+        var opaque = 0
+        for i in 0..<(w * h) {
+            let r = Int(pixels[i * 4])
+            let g = Int(pixels[i * 4 + 1])
+            let b = Int(pixels[i * 4 + 2])
+            let a = Int(pixels[i * 4 + 3])
+            if a > 20 { opaque += 1 }
+            let lum = (r + g + b) / 3
+            if lum < minLum { minLum = lum }
+            if lum > maxLum { maxLum = lum }
+            if r < 242 || g < 242 || b < 242 { nonWhite += 1 }
+        }
+        return opaque >= 12 && nonWhite >= 4 && (maxLum - minLum) >= 8
     }
 
     private var fallbackSpine: some View {

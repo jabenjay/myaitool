@@ -108,7 +108,7 @@ object RootHelper {
             val rmSource = if (deleteAfterInstall) "rm -f '$escaped'; " else ""
             val tmpPath = "/data/local/tmp/jools_silent_${System.currentTimeMillis()}.apk"
             // 先复制到 /data/local/tmp 确保 system_server 有 SELinux 读取权限，再同步执行 pm install（避免 nohup & 吞掉错误或被 su 会话杀掉）
-            val cmd = "cp '$escaped' '$tmpPath' && chmod 644 '$tmpPath' && { ${rmSource}(pm install -r -d '$tmpPath' || cat '$tmpPath' | pm install -r -d -S $size); rc=$?; rm -f '$tmpPath'; exit $rc; } || { rm -f '$tmpPath'; cat '$escaped' | pm install -r -d -S $size; rc=$?; ${rmSource}exit $rc; }"
+            val cmd = "cp '$escaped' '$tmpPath' && chmod 644 '$tmpPath' && { ${rmSource}(pm install -r -d '$tmpPath' || cat '$tmpPath' | pm install -r -d -S $size); rc=\$?; rm -f '$tmpPath'; exit \$rc; } || { rm -f '$tmpPath'; cat '$escaped' | pm install -r -d -S $size; rc=\$?; ${rmSource}exit \$rc; }"
             runCatching {
                 val process = ProcessBuilder("su", "-c", cmd)
                     .redirectErrorStream(true)

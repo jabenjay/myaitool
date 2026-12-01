@@ -1,8 +1,8 @@
 package com.jaben.tools.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 fun Modifier.isolatedVerticalBounce(): Modifier = composed {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val maxBouncePx = with(density) { 28.dp.toPx() }
+    val maxBouncePx = with(density) { 20.dp.toPx() }
     val bounceOffset = remember { Animatable(0f) }
 
     val connection = remember(maxBouncePx) {
@@ -69,9 +69,9 @@ fun Modifier.isolatedVerticalBounce(): Modifier = composed {
                 if (bounceOffset.value != 0f) {
                     bounceOffset.animateTo(
                         targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = 0.85f,
-                            stiffness = 2400f
+                        animationSpec = tween(
+                            durationMillis = 85,
+                            easing = FastOutSlowInEasing
                         )
                     )
                 }

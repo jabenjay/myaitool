@@ -22,9 +22,9 @@ struct JoolsBuildLiveActivityWidget: Widget {
 
                     Text(workflowLine(for: context.state))
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(.white.opacity(0.86))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .foregroundColor(.white.opacity(0.88))
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 4) {
                         Text("\(context.state.shortBadge) · \(formatTime(context.state.updatedAt)) · 已构建")
@@ -78,8 +78,8 @@ struct JoolsBuildLiveActivityWidget: Widget {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(workflowLine(for: context.state))
                             .font(.system(size: 12.5, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 4) {
                             Text("\(context.state.shortBadge) · \(formatTime(context.state.updatedAt)) · 已构建")
                                 .font(.system(size: 11.5))
@@ -128,9 +128,12 @@ struct JoolsBuildLiveActivityWidget: Widget {
         if state.isCompleted {
             ProgressView(value: 1.0)
                 .tint(statusColor(for: state))
+        } else if state.updatedAt.timeIntervalSince(state.startedAt) >= 800 {
+            ProgressView(value: 0.95)
+                .tint(statusColor(for: state))
         } else {
             ProgressView(
-                timerInterval: state.startedAt...state.startedAt.addingTimeInterval(600),
+                timerInterval: state.startedAt...state.startedAt.addingTimeInterval(842),
                 countsDown: false
             ) {
                 EmptyView()
@@ -142,15 +145,10 @@ struct JoolsBuildLiveActivityWidget: Widget {
     }
 
     private func workflowLine(for state: JoolsBuildActivityAttributes.ContentState) -> String {
-        let compactName = state.workflowName
-            .replacingOccurrences(of: "Build Android APK & iOS IPA", with: "APK & IPA")
-            .replacingOccurrences(of: "Build Android APK", with: "APK")
-            .replacingOccurrences(of: "Build iOS IPA", with: "IPA")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if state.runNumber > 0 {
-            return "#\(state.runNumber) · \(compactName)"
-        }
-        return compactName
+        let fullName = state.workflowName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = state.runNumber > 0 ? "#\(state.runNumber) · " : ""
+        let branchSuffix = state.branch.isEmpty ? "" : "（\(state.branch)）"
+        return "\(prefix)\(fullName)\(branchSuffix)"
     }
 
     private func formatTime(_ date: Date) -> String {

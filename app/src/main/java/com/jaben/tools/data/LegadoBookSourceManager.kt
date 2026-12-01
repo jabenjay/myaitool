@@ -1046,10 +1046,33 @@ object LegadoBookSourceManager {
             }
             if (score > 0) book to score else null
         }
+        fun isUsableCoverUrl(url: String): Boolean {
+            val low = url.trim().lowercase()
+            if (!low.startsWith("http")) return false
+            val bad = listOf("nopic", "nocover", "noimg", "no_cover", "default_cover", "blank.gif", "spacer", "loading.gif", ".svg")
+            return bad.none { low.contains(it) }
+        }
+        val bestCoverByTitle = mutableMapOf<String, String>()
+        for ((b, _) in scored) {
+            if (isUsableCoverUrl(b.coverUrl)) {
+                val nk = b.name.lowercase().replace(Regex("[\\s\\p{P}]"), "")
+                if (nk.isNotBlank() && !bestCoverByTitle.containsKey(nk)) {
+                    bestCoverByTitle[nk] = b.coverUrl
+                }
+            }
+        }
         scored
             .distinctBy { (b, _) -> "${b.name}|${b.sourceUrl}" }
             .sortedWith(compareByDescending<Pair<LegadoSearchBook, Int>> { it.second }.thenBy { it.first.name.length })
-            .map { it.first }
+            .map { (b, _) ->
+                if (isUsableCoverUrl(b.coverUrl)) {
+                    b
+                } else {
+                    val nk = b.name.lowercase().replace(Regex("[\\s\\p{P}]"), "")
+                    val sharedCover = bestCoverByTitle[nk].orEmpty()
+                    b.copy(coverUrl = sharedCover)
+                }
+            }
     }
 
     suspend fun searchSingleSource(source: LegadoBookSource, keyword: String): List<LegadoSearchBook> =
