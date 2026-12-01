@@ -23,16 +23,37 @@ private let builtinSfSymbols: [(id: String, sf: String)] = [
     ("explore", "safari.fill"),
     ("home", "house.fill"),
     ("key", "key.fill"),
+    ("lock", "lock.fill"),
+    ("security", "shield.fill"),
+    ("wifi", "wifi"),
+    ("language", "globe"),
+    ("link", "link"),
+    ("search", "magnifyingglass"),
+    ("camera", "camera.fill"),
     ("music", "music.note"),
     ("video", "video.fill"),
+    ("mic", "mic.fill"),
     ("palette", "paintpalette.fill"),
+    ("games", "gamecontroller.fill"),
+    ("extension", "puzzlepiece.fill"),
+    ("memory", "cpu.fill"),
+    ("devices", "laptopcomputer.and.iphone"),
+    ("calc", "plus.forwardslash.minus"),
+    ("alarm", "alarm.fill"),
+    ("bell", "bell.fill"),
+    ("email", "envelope.fill"),
+    ("location", "location.fill"),
+    ("flight", "airplane"),
+    ("work", "briefcase.fill"),
+    ("bag", "bag.fill"),
+    ("tag", "tag.fill"),
+    ("attach", "paperclip"),
+    ("edit", "pencil"),
+    ("sun", "sun.max.fill"),
+    ("moon", "moon.fill"),
+    ("user", "person.circle.fill"),
     ("settings", "gearshape.fill"),
     ("folder", "folder.fill")
-]
-
-private let presetHomeEmojis: [String] = [
-    "🚀", "⭐", "⚡", "🔥", "📚", "🌐", "⬇️", "🛠️", "💻", "📦",
-    "🎬", "🎵", "🖼️", "🔑", "🧩", "❤️", "✨", "📁", "📱", "🎯"
 ]
 
 struct ToolboxHomeView: View {
@@ -47,7 +68,11 @@ struct ToolboxHomeView: View {
     @State private var draggedItemId: String? = nil
     @State private var dragTranslation: CGSize = .zero
     @State private var mergeTargetId: String? = nil
+    @State private var mergeReadyTargetId: String? = nil
+    @State private var mergeBlinkStep: Int = 0
     @State private var lastSwapTime: Date = .distantPast
+    @State private var edgeHoverTargetId: String? = nil
+    @State private var edgeHoverStartTime: Date = .distantPast
 
     @State private var openedFolderId: String? = nil
     @State private var folderDraggedToolId: String? = nil
@@ -91,6 +116,7 @@ struct ToolboxHomeView: View {
                                     jigglePhase = false
                                     draggedItemId = nil
                                     mergeTargetId = nil
+                                    mergeReadyTargetId = nil
                                 }
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             } label: {
@@ -177,6 +203,29 @@ struct ToolboxHomeView: View {
             }
         }
         .joolsPageBackground(prefs)
+        .task(id: mergeTargetId) {
+            guard let target = mergeTargetId else {
+                mergeBlinkStep = 0
+                mergeReadyTargetId = nil
+                return
+            }
+            mergeReadyTargetId = nil
+            mergeBlinkStep = 1
+            try? await Task.sleep(nanoseconds: 95_000_000)
+            guard !Task.isCancelled, mergeTargetId == target else { return }
+            mergeBlinkStep = 2
+            try? await Task.sleep(nanoseconds: 95_000_000)
+            guard !Task.isCancelled, mergeTargetId == target else { return }
+            mergeBlinkStep = 3
+            try? await Task.sleep(nanoseconds: 95_000_000)
+            guard !Task.isCancelled, mergeTargetId == target else { return }
+            mergeBlinkStep = 4
+            try? await Task.sleep(nanoseconds: 95_000_000)
+            guard !Task.isCancelled, mergeTargetId == target else { return }
+            mergeBlinkStep = 5
+            mergeReadyTargetId = target
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
         .onChange(of: isEditMode) { _, active in
             if active {
                 withAnimation(.easeInOut(duration: 0.14).repeatForever(autoreverses: true)) {
@@ -227,7 +276,22 @@ struct ToolboxHomeView: View {
     private func homeTileView(item: HomeGridItem, index: Int, colsCount: Int) -> some View {
         let corner: CGFloat = colsCount >= 3 ? 20 : 24
         let isDragging = draggedItemId == item.id
-        let isMergeTarget = mergeTargetId == item.id
+        let isBlinkingDim = mergeTargetId == item.id && (mergeBlinkStep == 1 || mergeBlinkStep == 3)
+        let isMergeTarget = mergeReadyTargetId == item.id
+        let draggedItemObj = draggedItemId.flatMap { did in prefs.homeItems.first(where: { $0.id == did }) }
+        let previewItem: HomeGridItem = {
+            guard isMergeTarget, let dObj = draggedItemObj else { return item }
+            let existingIds = item.isFolder ? item.toolIds : [item.toolId]
+            let addIds = dObj.isFolder ? dObj.toolIds : [dObj.toolId]
+            var merged: [String] = []
+            for t in existingIds + addIds where !merged.contains(t) { merged.append(t) }
+            return HomeGridItem(
+                id: item.id,
+                isFolder: true,
+                folderName: item.isFolder ? item.folderName : "文件夹",
+                toolIds: merged
+            )
+        }()
         let sign: Double = (index % 2 == 0) ? 1.0 : -1.0
         let jiggleDeg: Double = (isEditMode && !isDragging) ? (jigglePhase ? 1.7 * sign : -1.7 * sign) : 0.0
 
@@ -240,7 +304,7 @@ struct ToolboxHomeView: View {
 
         ZStack(alignment: .topTrailing) {
             tileCardBody(
-                item: item,
+                item: previewItem,
                 title: title,
                 subtitle: subtitle,
                 custom: custom,
@@ -291,7 +355,7 @@ struct ToolboxHomeView: View {
                         .shadow(radius: 2)
                 }
                 .buttonStyle(.plain)
-                .padding(5)
+                .offset(x: 4, y: -4)
             }
         }
         .background(
@@ -303,6 +367,7 @@ struct ToolboxHomeView: View {
             }
         )
         .offset(isDragging ? dragTranslation : .zero)
+        .opacity(isBlinkingDim ? 0.22 : 1.0)
         .scaleEffect(isDragging ? 1.06 : (isMergeTarget ? 1.08 : 1.0))
         .rotationEffect(.degrees(jiggleDeg))
         .zIndex(isDragging ? 10 : 0)
@@ -321,17 +386,26 @@ struct ToolboxHomeView: View {
                         y: myFrame.midY + value.translation.height
                     )
                     if let (tId, tFrame) = tileFrames.first(where: { $0.key != item.id && $0.value.contains(center) }) {
-                        let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.28 &&
-                                            abs(center.y - tFrame.midY) <= tFrame.height * 0.28
+                        let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.36 &&
+                                            abs(center.y - tFrame.midY) <= tFrame.height * 0.36
                         if inMergeCenter {
-                            mergeTargetId = tId
+                            if mergeTargetId != tId {
+                                mergeTargetId = tId
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
+                            edgeHoverTargetId = nil
                         } else {
                             mergeTargetId = nil
                             let now = Date()
-                            if now.timeIntervalSince(lastSwapTime) > 0.22,
-                               let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == item.id }),
-                               let toIdx = prefs.homeItems.firstIndex(where: { $0.id == tId }) {
+                            if edgeHoverTargetId != tId {
+                                edgeHoverTargetId = tId
+                                edgeHoverStartTime = now
+                            } else if now.timeIntervalSince(edgeHoverStartTime) >= 0.15,
+                                      now.timeIntervalSince(lastSwapTime) > 0.22,
+                                      let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == item.id }),
+                                      let toIdx = prefs.homeItems.firstIndex(where: { $0.id == tId }) {
                                 lastSwapTime = now
+                                edgeHoverTargetId = nil
                                 withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                                     prefs.moveHomeItem(from: fromIdx, to: toIdx)
                                 }
@@ -340,10 +414,11 @@ struct ToolboxHomeView: View {
                         }
                     } else {
                         mergeTargetId = nil
+                        edgeHoverTargetId = nil
                     }
                 }
                 .onEnded { _ in
-                    if let targetM = mergeTargetId,
+                    if let targetM = mergeReadyTargetId,
                        let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == item.id }),
                        let toIdx = prefs.homeItems.firstIndex(where: { $0.id == targetM }) {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
@@ -353,6 +428,7 @@ struct ToolboxHomeView: View {
                     }
                     draggedItemId = nil
                     mergeTargetId = nil
+                    mergeReadyTargetId = nil
                     dragTranslation = .zero
                 }
             : nil
@@ -459,8 +535,13 @@ struct ToolboxHomeView: View {
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             } else if iconType == "emoji", !iconValue.isEmpty {
+                let scaleFactor: CGFloat = iconValue.count <= 2 ? 0.50 : (iconValue.count <= 4 ? 0.34 : 0.26)
                 Text(iconValue)
-                    .font(.system(size: size * 0.54))
+                    .font(.system(size: size * scaleFactor, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, 2)
             } else if iconType == "symbol", !iconValue.isEmpty {
                 let sf = builtinSfSymbols.first(where: { $0.id == iconValue })?.sf ?? "star.fill"
                 Image(systemName: sf)
@@ -668,7 +749,7 @@ struct ToolboxHomeView: View {
                         Text("默认").tag("default")
                         Text("图片").tag("image")
                         Text("符号").tag("symbol")
-                        Text("Emoji").tag("emoji")
+                        Text("自定义文本或表情").tag("emoji")
                     }
                     .pickerStyle(.segmented)
 
@@ -696,22 +777,7 @@ struct ToolboxHomeView: View {
                         }
                         .padding(.vertical, 4)
                     } else if editIconType == "emoji" {
-                        TextField("输入 Emoji", text: $editIconValue)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 8) {
-                            ForEach(presetHomeEmojis, id: \.self) { em in
-                                Button {
-                                    editIconValue = em
-                                } label: {
-                                    Text(em)
-                                        .font(.system(size: 20))
-                                        .frame(width: 36, height: 36)
-                                        .background(editIconValue == em ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.08))
-                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
+                        TextField("输入自定义文本或表情（如：书、SSH、🚀）", text: $editIconValue)
                     }
                 }
             }

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +50,32 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Flight
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Build
@@ -92,6 +119,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -154,16 +182,37 @@ private val BUILTIN_SYMBOLS: List<Pair<String, ImageVector>> = listOf(
     "explore" to Icons.Rounded.Explore,
     "home" to Icons.Rounded.Home,
     "key" to Icons.Rounded.Key,
+    "lock" to Icons.Rounded.Lock,
+    "security" to Icons.Rounded.Security,
+    "wifi" to Icons.Rounded.Wifi,
+    "language" to Icons.Rounded.Language,
+    "link" to Icons.Rounded.Link,
+    "search" to Icons.Rounded.Search,
+    "camera" to Icons.Rounded.CameraAlt,
     "music" to Icons.Rounded.MusicNote,
     "video" to Icons.Rounded.Videocam,
+    "mic" to Icons.Rounded.Mic,
     "palette" to Icons.Rounded.Palette,
+    "games" to Icons.Rounded.SportsEsports,
+    "extension" to Icons.Rounded.Extension,
+    "memory" to Icons.Rounded.Memory,
+    "devices" to Icons.Rounded.Devices,
+    "calc" to Icons.Rounded.Calculate,
+    "alarm" to Icons.Rounded.Alarm,
+    "bell" to Icons.Rounded.Notifications,
+    "email" to Icons.Rounded.Email,
+    "location" to Icons.Rounded.LocationOn,
+    "flight" to Icons.Rounded.Flight,
+    "work" to Icons.Rounded.Work,
+    "bag" to Icons.Rounded.ShoppingBag,
+    "tag" to Icons.Rounded.Tag,
+    "attach" to Icons.Rounded.AttachFile,
+    "edit" to Icons.Rounded.Edit,
+    "sun" to Icons.Rounded.LightMode,
+    "moon" to Icons.Rounded.DarkMode,
+    "user" to Icons.Rounded.AccountCircle,
     "settings" to Icons.Rounded.Settings,
     "folder" to Icons.Rounded.Folder
-)
-
-private val PRESET_EMOJIS = listOf(
-    "🚀", "⭐", "⚡", "🔥", "📚", "🌐", "⬇️", "🛠️", "💻", "📦",
-    "🎬", "🎵", "🖼️", "🔑", "🧩", "❤️", "✨", "📁", "📱", "🎯"
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -225,7 +274,11 @@ fun ToolboxHomeScreen(
     var draggedId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var mergeTargetId by remember { mutableStateOf<String?>(null) }
+    var mergeReadyTargetId by remember { mutableStateOf<String?>(null) }
+    var mergeBlinkStep by remember { mutableIntStateOf(0) }
     var lastSwapTimeMs by remember { mutableLongStateOf(0L) }
+    var edgeHoverTargetId by remember { mutableStateOf<String?>(null) }
+    var edgeHoverStartMs by remember { mutableLongStateOf(0L) }
 
     var openedFolderId by remember { mutableStateOf<String?>(null) }
     var showStashedSheet by remember { mutableStateOf(false) }
@@ -250,6 +303,7 @@ fun ToolboxHomeScreen(
         isEditMode = false
         draggedId = null
         mergeTargetId = null
+        mergeReadyTargetId = null
         onDragActiveChange(false)
     }
 
@@ -263,6 +317,27 @@ fun ToolboxHomeScreen(
         ),
         label = "jiggleAngle"
     )
+
+    LaunchedEffect(mergeTargetId) {
+        val target = mergeTargetId
+        if (target == null) {
+            mergeBlinkStep = 0
+            mergeReadyTargetId = null
+        } else {
+            mergeReadyTargetId = null
+            mergeBlinkStep = 1
+            kotlinx.coroutines.delay(95L)
+            mergeBlinkStep = 2
+            kotlinx.coroutines.delay(95L)
+            mergeBlinkStep = 3
+            kotlinx.coroutines.delay(95L)
+            mergeBlinkStep = 4
+            kotlinx.coroutines.delay(95L)
+            mergeBlinkStep = 5
+            mergeReadyTargetId = target
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
 
     val latestOnMove by rememberUpdatedState(onMoveHomeItem)
     val latestOnMerge by rememberUpdatedState(onMergeHomeItems)
@@ -291,6 +366,7 @@ fun ToolboxHomeScreen(
                                 isEditMode = false
                                 draggedId = null
                                 mergeTargetId = null
+                                mergeReadyTargetId = null
                                 onDragActiveChange(false)
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -331,7 +407,19 @@ fun ToolboxHomeScreen(
                     val interactionSource = remember { MutableInteractionSource() }
                     val corner = if (columns >= 3) 20.dp else 26.dp
                     val isDragging = draggedId == item.id
-                    val isMergeTarget = mergeTargetId == item.id
+                    val isBlinkingDim = mergeTargetId == item.id && (mergeBlinkStep == 1 || mergeBlinkStep == 3)
+                    val isMergeTarget = mergeReadyTargetId == item.id
+                    val draggedToolForPreview = draggedId?.let { dId -> effectiveItems.firstOrNull { it.id == dId } }
+                    val previewItem = if (isMergeTarget && draggedToolForPreview != null) {
+                        val existingIds = if (item.isFolder) item.toolIds else listOf(item.toolId)
+                        val addIds = if (draggedToolForPreview.isFolder) draggedToolForPreview.toolIds else listOf(draggedToolForPreview.toolId)
+                        HomeGridItem(
+                            id = item.id,
+                            isFolder = true,
+                            folderName = if (item.isFolder) item.folderName else "文件夹",
+                            toolIds = (existingIds + addIds).distinct()
+                        )
+                    } else item
 
                     val custom = toolCustomizations[item.id]
                     val tool = if (!item.isFolder) catalog[item.toolId] else null
@@ -407,7 +495,7 @@ fun ToolboxHomeScreen(
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 },
                                                 onDragEnd = {
-                                                    val targetM = mergeTargetId
+                                                    val targetM = mergeReadyTargetId
                                                     val visibleItems = gridState.layoutInfo.visibleItemsInfo
                                                     val dInfo = visibleItems.firstOrNull { it.key == item.id }
                                                     val tInfo = targetM?.let { tid -> visibleItems.firstOrNull { it.key == tid } }
@@ -417,12 +505,14 @@ fun ToolboxHomeScreen(
                                                     }
                                                     draggedId = null
                                                     mergeTargetId = null
+                                                    mergeReadyTargetId = null
                                                     onDragActiveChange(false)
                                                     dragOffset = Offset.Zero
                                                 },
                                                 onDragCancel = {
                                                     draggedId = null
                                                     mergeTargetId = null
+                                                    mergeReadyTargetId = null
                                                     onDragActiveChange(false)
                                                     dragOffset = Offset.Zero
                                                 },
@@ -447,19 +537,31 @@ fun ToolboxHomeScreen(
                                                     }
 
                                                     if (targetInfo != null) {
+                                                        val tKey = targetInfo.key as? String
                                                         val cx = targetInfo.offset.x + targetInfo.size.width / 2f
                                                         val cy = targetInfo.offset.y + targetInfo.size.height / 2f
                                                         val inCenterMergeZone =
-                                                            kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.28f &&
-                                                            kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.28f
+                                                            kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.36f &&
+                                                            kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.36f
 
                                                         if (inCenterMergeZone) {
-                                                            mergeTargetId = targetInfo.key as? String
+                                                            if (mergeTargetId != tKey) {
+                                                                mergeTargetId = tKey
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            }
+                                                            edgeHoverTargetId = null
                                                         } else {
                                                             mergeTargetId = null
                                                             val now = SystemClock.elapsedRealtime()
-                                                            if (targetInfo.index != draggedInfo.index && now - lastSwapTimeMs > 220L) {
+                                                            if (edgeHoverTargetId != tKey) {
+                                                                edgeHoverTargetId = tKey
+                                                                edgeHoverStartMs = now
+                                                            } else if (targetInfo.index != draggedInfo.index &&
+                                                                now - edgeHoverStartMs >= 150L &&
+                                                                now - lastSwapTimeMs > 220L
+                                                            ) {
                                                                 lastSwapTimeMs = now
+                                                                edgeHoverTargetId = null
                                                                 latestOnMove(draggedInfo.index, targetInfo.index)
                                                                 dragOffset += Offset(
                                                                     x = (draggedInfo.offset.x - targetInfo.offset.x).toFloat(),
@@ -470,6 +572,7 @@ fun ToolboxHomeScreen(
                                                         }
                                                     } else {
                                                         mergeTargetId = null
+                                                        edgeHoverTargetId = null
                                                     }
                                                 }
                                             )
@@ -505,6 +608,7 @@ fun ToolboxHomeScreen(
                                     if (isEditMode && !isDragging) {
                                         rotationZ = jiggleAngle * phaseSign
                                     }
+                                    alpha = if (isBlinkingDim) 0.22f else 1f
                                     scaleX = floatScale
                                     scaleY = floatScale
                                 }
@@ -524,7 +628,7 @@ fun ToolboxHomeScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     HomeItemIconBox(
-                                        item = item,
+                                        item = previewItem,
                                         catalog = catalog,
                                         customization = custom,
                                         size = 52.dp,
@@ -566,7 +670,7 @@ fun ToolboxHomeScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     HomeItemIconBox(
-                                        item = item,
+                                        item = previewItem,
                                         catalog = catalog,
                                         customization = custom,
                                         size = if (columns == 4) 42.dp else 48.dp,
@@ -606,7 +710,7 @@ fun ToolboxHomeScreen(
                                 shadowElevation = 3.dp,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(4.dp)
+                                    .offset(x = 4.dp, y = (-4).dp)
                             ) {
                                 Text(
                                     text = "收纳",
@@ -809,7 +913,7 @@ fun ToolboxHomeScreen(
                                         },
                                         shape = RoundedCornerShape(50),
                                         color = MaterialTheme.colorScheme.secondaryContainer,
-                                        modifier = Modifier.align(Alignment.TopEnd)
+                                        modifier = Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp)
                                     ) {
                                         Text(
                                             text = "收纳",
@@ -920,7 +1024,7 @@ fun ToolboxHomeScreen(
                             "default" to "默认",
                             "image" to "自定义图片",
                             "symbol" to "符号",
-                            "emoji" to "Emoji"
+                            "emoji" to "自定义文本或表情"
                         ).forEach { (type, label) ->
                             FilterChip(
                                 selected = editIconType == type,
@@ -971,28 +1075,12 @@ fun ToolboxHomeScreen(
                         "emoji" -> {
                             OutlinedTextField(
                                 value = editIconValue,
-                                onValueChange = { editIconValue = it.take(4) },
-                                label = { Text("输入 Emoji") },
+                                onValueChange = { editIconValue = it.take(8) },
+                                label = { Text("输入自定义文本或表情") },
+                                placeholder = { Text("例如：书、SSH、🚀") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                PRESET_EMOJIS.forEach { em ->
-                                    Surface(
-                                        onClick = { editIconValue = em },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (editIconValue == em) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(em, fontSize = 18.sp)
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -1041,8 +1129,20 @@ private fun HomeItemIconBox(
                 }
             }
             iconType == "emoji" && iconValue.isNotBlank() -> {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Text(text = iconValue, fontSize = (size.value * 0.52f).sp)
+                val scaleFactor = when {
+                    iconValue.length <= 2 -> 0.50f
+                    iconValue.length <= 4 -> 0.34f
+                    else -> 0.26f
+                }
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp)) {
+                    Text(
+                        text = iconValue,
+                        fontSize = (size.value * scaleFactor).sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
             iconType == "symbol" && iconValue.isNotBlank() -> {
