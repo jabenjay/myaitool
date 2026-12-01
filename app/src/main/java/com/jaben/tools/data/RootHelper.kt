@@ -105,17 +105,15 @@ object RootHelper {
             if (!apkFile.exists()) return@withContext false to "安装包不存在"
             val escaped = apkFile.absolutePath.replace("'", "'\\''")
             val size = apkFile.length()
-            val installCmd = "(pm install -r -d '$escaped' || cat '$escaped' | pm install -r -d -S $size)"
-            val cmd = if (deleteAfterInstall) {
-                "nohup sh -c \"$installCmd && rm -f '$escaped'\" >/dev/null 2>&1 </dev/null &"
-            } else {
-                installCmd
-            }
+            val rmSource = if (deleteAfterInstall) "rm -f '$escaped'; " else ""
+            val tmpPath = "/data/local/tmp/jools_silent_${System.currentTimeMillis()}.apk"
+            // 先复制到 /data/local/tmp 确保 system_server 有 SELinux 读取权限，再同步执行 pm install（避免 nohup & 吞掉错误或被 su 会话杀掉）
+            val cmd = "cp '$escaped' '$tmpPath' && chmod 644 '$tmpPath' && { ${rmSource}(pm install -r -d '$tmpPath' || cat '$tmpPath' | pm install -r -d -S $size); rc=$?; rm -f '$tmpPath'; exit $rc; } || { rm -f '$tmpPath'; cat '$escaped' | pm install -r -d -S $size; rc=$?; ${rmSource}exit $rc; }"
             runCatching {
                 val process = ProcessBuilder("su", "-c", cmd)
                     .redirectErrorStream(true)
                     .start()
-                val finished = process.waitFor(90, TimeUnit.SECONDS)
+                val finished = process.waitFor(120, TimeUnit.SECONDS)
                 if (!finished) {
                     process.destroyForcibly()
                     return@withContext false to "静默安装超时"

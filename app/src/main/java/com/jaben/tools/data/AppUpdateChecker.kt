@@ -249,6 +249,9 @@ object AppUpdateChecker {
                             else -> null
                         }
                         if (apkFile != null && apkFile.exists()) {
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(appCtx, "下载完成，正在静默安装...", Toast.LENGTH_SHORT).show()
+                            }
                             val (ok, msg) = RootHelper.silentInstallApk(
                                 apkFile,
                                 deleteAfterInstall = autoDel || isTempCopy
