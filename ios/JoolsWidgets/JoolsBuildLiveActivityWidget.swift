@@ -24,12 +24,14 @@ struct JoolsBuildLiveActivityWidget: Widget {
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundColor(.white.opacity(0.86))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
 
                     HStack(spacing: 4) {
                         Text("\(context.state.shortBadge) · \(formatTime(context.state.updatedAt)) · 已构建")
                             .font(.system(size: 12))
                             .foregroundColor(.white.opacity(0.72))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                         if context.state.isCompleted {
                             Text("\(max(0, Int(context.state.updatedAt.timeIntervalSince(context.state.startedAt))))秒")
                                 .font(.system(size: 12, weight: .medium).monospacedDigit())
@@ -77,6 +79,7 @@ struct JoolsBuildLiveActivityWidget: Widget {
                         Text(workflowLine(for: context.state))
                             .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                         HStack(spacing: 4) {
                             Text("\(context.state.shortBadge) · \(formatTime(context.state.updatedAt)) · 已构建")
                                 .font(.system(size: 11.5))
@@ -139,10 +142,15 @@ struct JoolsBuildLiveActivityWidget: Widget {
     }
 
     private func workflowLine(for state: JoolsBuildActivityAttributes.ContentState) -> String {
+        let compactName = state.workflowName
+            .replacingOccurrences(of: "Build Android APK & iOS IPA", with: "APK & IPA")
+            .replacingOccurrences(of: "Build Android APK", with: "APK")
+            .replacingOccurrences(of: "Build iOS IPA", with: "IPA")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if state.runNumber > 0 {
-            return "#\(state.runNumber) · \(state.workflowName)"
+            return "#\(state.runNumber) · \(compactName)"
         }
-        return state.workflowName
+        return compactName
     }
 
     private func formatTime(_ date: Date) -> String {

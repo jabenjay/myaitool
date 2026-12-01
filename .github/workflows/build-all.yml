@@ -272,6 +272,10 @@ jobs:
           if [ -f ios_build/SourcePackages/checkouts/Citadel/Package.swift ]; then
             sed -i '' 's/\.iOS(\.v17)/.iOS(.v16)/g' ios_build/SourcePackages/checkouts/Citadel/Package.swift
           fi
+          RPF_FILE="ios_build/SourcePackages/checkouts/Citadel/Sources/Citadel/RemotePortForward/Client/RemotePortForward+Client.swift"
+          if [ -f "$RPF_FILE" ]; then
+            sed -i '' 's/withDiscardingTaskGroup/withTaskGroup(of: Void.self)/g' "$RPF_FILE"
+          fi
           xcodebuild -project ios/Jools.xcodeproj \
             -scheme Jools \
             -configuration "${{ needs.prepare.outputs.cfg }}" \

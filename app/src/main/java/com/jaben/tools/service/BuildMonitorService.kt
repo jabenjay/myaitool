@@ -212,10 +212,15 @@ class BuildMonitorService : Service() {
             val chipText = shortChipTextFor(subtitle)
             val dynamicTitle = "PushGit $chipText"
             val parts = subtitle.split("\n", limit = 2)
-            val buildName = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { "工作流构建" }
-            val buildDesc = parts.getOrNull(1)?.trim().orEmpty().ifEmpty { "持续监听构建状态" }
+            val rawName = parts.getOrNull(0)?.trim().orEmpty().ifEmpty { "工作流构建" }
+            val buildName = rawName
+                .replace("Build Android APK & iOS IPA", "APK & IPA")
+                .replace("Build Android APK", "APK")
+                .replace("Build iOS IPA", "IPA")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
             val startTime = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(sessionStartTimeMs))
-            val statusLine = "$startTime · 已构建 ${elapsedSec}秒 · $buildDesc"
+            val statusLine = "$startTime · 已构建 ${elapsedSec}秒"
             val formattedBody = "$buildName\n$statusLine"
             val systemAccent = resolveSystemAccentColor(context)
             if (Build.VERSION.SDK_INT >= 36 && useFluidCloud) {
