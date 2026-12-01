@@ -63,7 +63,7 @@ struct MainTabView: View {
                         case .tvbox: TvBoxView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) }, onOpenDownloader: { path.append(.tool(.downloader)) })
                         case .novelReader: LegadoReaderView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) })
                         case .downloader: DownloaderView(prefs: prefs) { url in path.append(.browserWithUrl(url)) }
-                        case .pushGit: PushGitView(prefs: prefs)
+                        case .pushGit: PushGitView(prefs: prefs, onOpenDownloader: { path.append(.tool(.downloader)) })
                         case .ssh: SshView(prefs: prefs)
                         }
                     case .browserWithUrl(let u):

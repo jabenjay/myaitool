@@ -1086,7 +1086,7 @@ object LegadoBookSourceManager {
     suspend fun fetchExploreBooks(
         source: LegadoBookSource,
         categoryUrl: String
-    ): List<LegadoSearchBook> = withContext(Dispatchers.IO.limitedParallelism(threads.coerceIn(1, 256))) {
+    ): List<LegadoSearchBook> = withContext(Dispatchers.IO) {
         runCatching {
             val (rawUrlPart, optJson) = splitUrlAndOptions(categoryUrl)
             val charsetName = optJson?.optString("charset", "utf-8")?.ifBlank { "utf-8" } ?: "utf-8"

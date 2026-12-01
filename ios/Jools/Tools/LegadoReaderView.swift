@@ -121,7 +121,7 @@ struct LegadoReaderView: View {
             hotBooks = await LegadoBookSourceManager.shared.fetchHotRank(boardKey: hotBoardKey)
             isLoadingHotRank = false
         }
-        .onChange(of: selectedTab) { _, tab in
+        .onChange(of: selectedTab) { tab in
             if tab == 1 { reloadBookshelf() }
         }
         .sheet(item: $editingShelfBook) { target in
@@ -157,7 +157,7 @@ struct LegadoReaderView: View {
                         }
                     }
                 }
-                .onChange(of: pickedCoverItem) { _, newItem in
+                .onChange(of: pickedCoverItem) { newItem in
                     guard let newItem else { return }
                     Task {
                         if let data = try? await newItem.loadTransferable(type: Data.self) {

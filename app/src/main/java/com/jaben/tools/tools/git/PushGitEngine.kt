@@ -89,6 +89,14 @@ data class RepoContentItem(
     val size: Long
 )
 
+data class WorkflowArtifactInfo(
+    val id: Long,
+    val name: String,
+    val sizeBytes: Long,
+    val archiveDownloadUrl: String,
+    val expired: Boolean
+)
+
 data class WorkflowRunInfo(
     val id: Long,
     val runNumber: Int,
@@ -751,6 +759,70 @@ class PushGitEngine(private val context: Context) {
                 runStartedAt = obj.optString("run_started_at"),
                 updatedAt = obj.optString("updated_at")
             )
+        }
+    }
+
+    suspend fun listRunArtifacts(
+        pat: String,
+        ownerRepoInput: String,
+        runId: Long
+    ): Result<List<WorkflowArtifactInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val repo = parseOwnerRepo(ownerRepoInput)
+            val resp = apiRequest(
+                "GET",
+                "https://api.github.com/repos/$repo/actions/runs/$runId/artifacts?per_page=50&_t=${System.currentTimeMillis()}",
+                pat,
+                null
+            )
+            val arr = JSONObject(resp).optJSONArray("artifacts") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val expired = obj.optBoolean("expired", false)
+                    val dlUrl = obj.optString("archive_download_url")
+                    if (!expired && dlUrl.isNotBlank()) {
+                        add(
+                            WorkflowArtifactInfo(
+                                id = obj.optLong("id"),
+                                name = obj.optString("name").ifBlank { "artifact_${obj.optLong("id")}" },
+                                sizeBytes = obj.optLong("size_in_bytes", 0L),
+                                archiveDownloadUrl = dlUrl,
+                                expired = expired
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun resolveArtifactDownloadUrl(
+        pat: String,
+        archiveDownloadUrl: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL(archiveDownloadUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15000
+                readTimeout = 15000
+                instanceFollowRedirects = false
+                setRequestProperty("Authorization", "Bearer ${pat.trim()}")
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                setRequestProperty("User-Agent", "Jools-PushGit/1.0")
+            }
+            try {
+                val code = conn.responseCode
+                val loc = conn.getHeaderField("Location")
+                if (code in 300..399 && !loc.isNullOrBlank()) {
+                    loc
+                } else {
+                    throw IllegalStateException("获取产物直链失败 (HTTP $code)")
+                }
+            } finally {
+                conn.disconnect()
+            }
         }
     }
 

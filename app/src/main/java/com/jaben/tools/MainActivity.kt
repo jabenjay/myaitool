@@ -597,6 +597,7 @@ fun PocketToolboxApp(
                     PushGitScreen(
                         initialOpenHistory = openHistory,
                         initialFocusRunId = runId.takeIf { it > 0L },
+                        onOpenDownloader = { safeNavigate("tool/downloader") },
                         onBack = { navController.popBackStack() }
                     )
                 }

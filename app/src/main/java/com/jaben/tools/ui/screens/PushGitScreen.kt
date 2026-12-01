@@ -1,5 +1,6 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.ui.components.isolatedVerticalBounce
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -128,6 +129,10 @@ import com.jaben.tools.tools.git.RepoContentItem
 import com.jaben.tools.tools.git.WorkflowInfo
 import com.jaben.tools.tools.git.WorkflowInputField
 import com.jaben.tools.tools.git.WorkflowRunInfo
+import com.jaben.tools.tools.git.WorkflowArtifactInfo
+import com.jaben.tools.tools.downloader.UniversalDownloaderEngine
+import com.jaben.tools.data.ProxyManager
+import com.jaben.tools.data.GfwRuleManager
 import kotlinx.coroutines.delay
 import com.jaben.tools.ui.theme.LocalAppThemeVisuals
 import com.jaben.tools.ui.theme.liquidGlassSurface
@@ -136,6 +141,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PushGitScreen(
     onBack: () -> Unit,
+    onOpenDownloader: () -> Unit = {},
     initialOpenHistory: Boolean = false,
     initialFocusRunId: Long? = null,
     modifier: Modifier = Modifier
@@ -797,6 +803,7 @@ fun PushGitScreen(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .isolatedVerticalBounce()
                                 .heightIn(max = 200.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -851,6 +858,7 @@ fun PushGitScreen(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .isolatedVerticalBounce()
                                 .heightIn(max = 160.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1095,7 +1103,8 @@ fun PushGitScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     displayRuns.forEach { run ->
@@ -1256,6 +1265,7 @@ fun PushGitScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .isolatedVerticalBounce()
                             .heightIn(max = 220.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -1302,6 +1312,7 @@ fun PushGitScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .isolatedVerticalBounce()
                         .heightIn(max = 280.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1404,6 +1415,11 @@ fun PushGitScreen(
         var flashingRunId by remember { mutableStateOf<Long?>(null) }
         val flashAlpha = remember { Animatable(0f) }
         var pendingSaveZipRun by remember { mutableStateOf<Pair<WorkflowRunInfo, ByteArray>?>(null) }
+        var fetchingArtifactsRunId by remember { mutableStateOf<Long?>(null) }
+        var artifactPickerRun by remember { mutableStateOf<Pair<WorkflowRunInfo, List<WorkflowArtifactInfo>>?>(null) }
+        var selectedArtifactIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+        var isEnqueuingArtifacts by remember { mutableStateOf(false) }
+        var noArtifactsAlertRun by remember { mutableStateOf<WorkflowRunInfo?>(null) }
         var customLogTreeUri by remember { mutableStateOf<Uri?>(null) }
         var customLogDirLabel by remember { mutableStateOf<String?>(null) }
         val logDirPicker = rememberLauncherForActivityResult(
@@ -1502,6 +1518,7 @@ fun PushGitScreen(
                             state = historyListState,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .isolatedVerticalBounce()
                                 .weight(1f),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -1517,6 +1534,7 @@ fun PushGitScreen(
                                 val isExpanded = expandedHistoryRunId == run.id
                                 val isRefreshingThis = refreshingRunId == run.id
                                 val isFetchingThisLog = loadingLogRunId == run.id
+                                val isFetchingThisArtifacts = fetchingArtifactsRunId == run.id
 
                                 val isActiveRun = run.status != "completed"
                                 val startIso = run.runStartedAt.ifBlank { run.createdAt }
@@ -1602,7 +1620,7 @@ fun PushGitScreen(
                                                 modifier = Modifier.padding(start = 12.dp, end = 10.dp, top = 2.dp, bottom = 6.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
-                                                if (isRefreshingThis || isFetchingThisLog) {
+                                                if (isRefreshingThis || isFetchingThisLog || isFetchingThisArtifacts) {
                                                     LinearProgressIndicator(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
@@ -1616,31 +1634,64 @@ fun PushGitScreen(
                                                     horizontalArrangement = Arrangement.End,
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Text(
-                                                        text = "刷新",
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                        color = if (isRefreshingThis) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-                                                        maxLines = 1,
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(6.dp))
-                                                            .clickable(enabled = !isRefreshingThis) {
-                                                                if (pat.isNotBlank()) {
-                                                                    refreshingRunId = run.id
-                                                                    scope.launch {
-                                                                        engine.getWorkflowRun(pat, targetRepo, run.id)
-                                                                            .onSuccess { updated ->
-                                                                                historyRuns = historyRuns.map { if (it.id == updated.id) updated else it }
-                                                                            }
-                                                                            .onFailure { err ->
-                                                                                Toast.makeText(context, "刷新状态失败: ${err.message}", Toast.LENGTH_SHORT).show()
-                                                                            }
-                                                                        if (refreshingRunId == run.id) refreshingRunId = null
+                                                    if (isActiveRun) {
+                                                        Text(
+                                                            text = "刷新",
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = if (isRefreshingThis) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                                            maxLines = 1,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clickable(enabled = !isRefreshingThis) {
+                                                                    if (pat.isNotBlank()) {
+                                                                        refreshingRunId = run.id
+                                                                        scope.launch {
+                                                                            engine.getWorkflowRun(pat, targetRepo, run.id)
+                                                                                .onSuccess { updated ->
+                                                                                    historyRuns = historyRuns.map { if (it.id == updated.id) updated else it }
+                                                                                }
+                                                                                .onFailure { err ->
+                                                                                    Toast.makeText(context, "刷新状态失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                                                }
+                                                                            if (refreshingRunId == run.id) refreshingRunId = null
+                                                                        }
                                                                     }
                                                                 }
-                                                            }
-                                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                                    )
+                                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = "下载成果",
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = if (isFetchingThisArtifacts) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                                            maxLines = 1,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clickable(enabled = !isFetchingThisArtifacts) {
+                                                                    if (pat.isNotBlank()) {
+                                                                        fetchingArtifactsRunId = run.id
+                                                                        scope.launch {
+                                                                            engine.listRunArtifacts(pat, targetRepo, run.id)
+                                                                                .onSuccess { list ->
+                                                                                    if (list.isEmpty()) {
+                                                                                        noArtifactsAlertRun = run
+                                                                                    } else {
+                                                                                        selectedArtifactIds = list.map { it.id }.toSet()
+                                                                                        artifactPickerRun = run to list
+                                                                                    }
+                                                                                }
+                                                                                .onFailure { err ->
+                                                                                    Toast.makeText(context, "获取构建产物失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                                                }
+                                                                            if (fetchingArtifactsRunId == run.id) fetchingArtifactsRunId = null
+                                                                        }
+                                                                    }
+                                                                }
+                                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        )
+                                                    }
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text(
                                                         text = "再次构建",
@@ -1754,6 +1805,118 @@ fun PushGitScreen(
                     }
                 }
             }
+        }
+
+        noArtifactsAlertRun?.let {
+            AlertDialog(
+                onDismissRequest = { noArtifactsAlertRun = null },
+                title = { Text("提示") },
+                text = { Text("本次构建没有成功生成任何文件。") },
+                confirmButton = {
+                    TextButton(onClick = { noArtifactsAlertRun = null }) { Text("确定") }
+                }
+            )
+        }
+
+        artifactPickerRun?.let { (run, artifacts) ->
+            AlertDialog(
+                onDismissRequest = { if (!isEnqueuingArtifacts) artifactPickerRun = null },
+                title = { Text("下载成果 (#${run.runNumber})") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "请选择要下载的构建文件（将分别添加到下载管理）：",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        artifacts.forEach { art ->
+                            val checked = art.id in selectedArtifactIds
+                            val sizeMb = String.format(java.util.Locale.US, "%.2f MB", art.sizeBytes / (1024.0 * 1024.0))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !isEnqueuingArtifacts) {
+                                        selectedArtifactIds = if (checked) {
+                                            selectedArtifactIds - art.id
+                                        } else {
+                                            selectedArtifactIds + art.id
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { on ->
+                                            if (!isEnqueuingArtifacts) {
+                                                selectedArtifactIds = if (on) selectedArtifactIds + art.id else selectedArtifactIds - art.id
+                                            }
+                                        }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(art.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(sizeMb, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                        if (isEnqueuingArtifacts) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.5.dp))
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = selectedArtifactIds.isNotEmpty() && !isEnqueuingArtifacts,
+                        onClick = {
+                            val chosen = artifacts.filter { it.id in selectedArtifactIds }
+                            isEnqueuingArtifacts = true
+                            scope.launch {
+                                val appCtx = context.applicationContext
+                                val dlEngine = UniversalDownloaderEngine.getInstance(
+                                    appCtx,
+                                    ProxyManager(appCtx, GfwRuleManager(appCtx))
+                                )
+                                var startedCount = 0
+                                for (art in chosen) {
+                                    val directUrl = engine.resolveArtifactDownloadUrl(pat, art.archiveDownloadUrl).getOrNull()
+                                    if (!directUrl.isNullOrBlank()) {
+                                        dlEngine.startOrEnqueueLink(
+                                            rawInput = directUrl,
+                                            threads = 8,
+                                            customFileName = "${art.name}.zip"
+                                        )
+                                        startedCount++
+                                    }
+                                }
+                                isEnqueuingArtifacts = false
+                                artifactPickerRun = null
+                                if (startedCount > 0) {
+                                    showRunHistoryDialog = false
+                                    onOpenDownloader()
+                                } else {
+                                    Toast.makeText(context, "获取下载链接失败", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    ) {
+                        Text("立即下载")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !isEnqueuingArtifacts,
+                        onClick = { artifactPickerRun = null }
+                    ) {
+                        Text("取消")
+                    }
+                }
+            )
         }
 
         pendingSaveZipRun?.let { (run, zipBytes) ->
@@ -1898,6 +2061,7 @@ fun PushGitScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f, fill = false)
+                                .isolatedVerticalBounce()
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -2420,6 +2584,7 @@ private fun RepoBrowserEditorDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .isolatedVerticalBounce()
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {

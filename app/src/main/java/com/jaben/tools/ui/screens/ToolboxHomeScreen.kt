@@ -1,5 +1,6 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.ui.components.isolatedVerticalBounce
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
@@ -1225,7 +1226,8 @@ fun ToolboxHomeScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
+                            .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         stashedTools.forEach { tid ->
@@ -1287,7 +1289,8 @@ fun ToolboxHomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
+                        .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     OutlinedTextField(

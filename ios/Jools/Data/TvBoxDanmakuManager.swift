@@ -53,6 +53,7 @@ final class TvBoxDanmakuManager: ObservableObject {
     private let customKey = "jools_tvbox_custom_danmaku_sources"
     private let activeKey = "jools_tvbox_active_danmaku_id"
     private let settingsKey = "jools_tvbox_danmaku_settings"
+    private let orderKey = "jools_tvbox_danmaku_order"
 
     // XOR-obfuscated default endpoint bytes so the real address never appears in UI, logs, or UserDefaults
     private static let secretKey: UInt8 = 0x5A
@@ -83,7 +84,13 @@ final class TvBoxDanmakuManager: ObservableObject {
            let decoded = try? JSONDecoder().decode([DanmakuSource].self, from: data) {
             customs = decoded.map { DanmakuSource(id: $0.id, name: $0.name, url: $0.url, isBuiltinHidden: false) }
         }
-        sources = [builtin] + customs
+        let all = [builtin] + customs
+        if let orderIds = defaults.stringArray(forKey: orderKey), !orderIds.isEmpty {
+            let byId = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+            sources = orderIds.compactMap { byId[$0] } + all.filter { !orderIds.contains($0.id) }
+        } else {
+            sources = all
+        }
         let savedActive = defaults.string(forKey: activeKey) ?? Self.builtinSourceId
         activeSourceId = sources.contains(where: { $0.id == savedActive }) ? savedActive : Self.builtinSourceId
 
@@ -91,6 +98,11 @@ final class TvBoxDanmakuManager: ObservableObject {
            let s = try? JSONDecoder().decode(DanmakuSettings.self, from: sData) {
             settings = s
         }
+    }
+
+    func moveSources(fromOffsets: IndexSet, toOffset: Int) {
+        sources.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        defaults.set(sources.map { $0.id }, forKey: orderKey)
     }
 
     func selectSource(_ id: String) {

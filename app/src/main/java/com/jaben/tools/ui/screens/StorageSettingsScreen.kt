@@ -1,5 +1,6 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.ui.components.isolatedVerticalBounce
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentUris
@@ -495,7 +496,8 @@ private fun AppFolderBrowserView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 380.dp)
-                            .verticalScroll(rememberScrollState())
+                            .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState())
                     ) {
                         Text(
                             text = text,

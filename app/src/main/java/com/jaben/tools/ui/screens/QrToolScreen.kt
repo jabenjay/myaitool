@@ -1,5 +1,6 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.ui.components.isolatedVerticalBounce
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -383,6 +384,7 @@ fun QrToolScreen(
                         state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .isolatedVerticalBounce()
                             .weight(1f)
                             .clipToBounds(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),

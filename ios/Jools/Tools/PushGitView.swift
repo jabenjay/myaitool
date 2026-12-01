@@ -250,6 +250,7 @@ final class IosBuildMonitorManager {
 
 struct PushGitView: View {
     @ObservedObject var prefs: AppPreferences
+    var onOpenDownloader: (() -> Void)? = nil
     @StateObject private var engine = PushGitEngine()
 
     @State private var pat = ""
@@ -368,6 +369,10 @@ struct PushGitView: View {
                 initialRuns: workflowRuns,
                 targetRunId: focusHistoryRunId,
                 focusTrigger: focusHistoryTrigger,
+                onOpenDownloader: {
+                    showHistorySheet = false
+                    onOpenDownloader?()
+                },
                 onRebuild: { run in
                     showHistorySheet = false
                     if let matched = workflows.first(where: { $0.name == run.name }) ?? workflows.first {
@@ -1284,6 +1289,7 @@ struct BuildHistorySheet: View {
     let initialRuns: [WorkflowRunInfo]
     let targetRunId: Int64?
     let focusTrigger: UUID
+    var onOpenDownloader: (() -> Void)? = nil
     var onRebuild: ((WorkflowRunInfo) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
@@ -1295,6 +1301,11 @@ struct BuildHistorySheet: View {
     @State private var refreshingRunId: Int64?
     @State private var fetchingLogRunId: Int64?
     @State private var pendingSaveZip: (run: WorkflowRunInfo, data: Data)?
+    @State private var fetchingArtifactsRunId: Int64?
+    @State private var artifactPickerRun: (run: WorkflowRunInfo, artifacts: [WorkflowArtifactInfo])?
+    @State private var selectedArtifactIds: Set<Int64> = []
+    @State private var isEnqueuingArtifacts = false
+    @State private var showNoArtifactsAlert = false
     @State private var saveToastMessage: String?
     @State private var customLogFolderUrl: URL?
     @State private var showLogDirPicker = false
@@ -1360,24 +1371,35 @@ struct BuildHistorySheet: View {
                         if expandedRunId == run.id {
                             let isRefreshingThis = refreshingRunId == run.id
                             let isFetchingLogThis = fetchingLogRunId == run.id
+                            let isFetchingArtifactsThis = fetchingArtifactsRunId == run.id
                             let isActiveRun = run.status != "completed"
                             let isQueued = run.status == "queued" || run.status == "waiting"
                             let rowTint: Color = isActiveRun ? (isQueued ? .orange : .blue) : (run.conclusion == "success" ? .green : .red)
                             VStack(alignment: .trailing, spacing: 5) {
-                                if isRefreshingThis || isFetchingLogThis {
+                                if isRefreshingThis || isFetchingLogThis || isFetchingArtifactsThis {
                                     ProgressView()
                                         .progressViewStyle(.linear)
                                         .tint(rowTint)
                                 }
                                 HStack(spacing: 14) {
                                     Spacer()
-                                    Button("刷新") {
-                                        refreshSingleRun(run)
+                                    if isActiveRun {
+                                        Button("刷新") {
+                                            refreshSingleRun(run)
+                                        }
+                                        .font(.system(size: 12, weight: .medium))
+                                        .buttonStyle(.plain)
+                                        .foregroundColor(isRefreshingThis ? .secondary : .accentColor)
+                                        .disabled(isRefreshingThis)
+                                    } else {
+                                        Button("下载成果") {
+                                            fetchRunArtifacts(for: run)
+                                        }
+                                        .font(.system(size: 12, weight: .medium))
+                                        .buttonStyle(.plain)
+                                        .foregroundColor(isFetchingArtifactsThis ? .secondary : .accentColor)
+                                        .disabled(isFetchingArtifactsThis)
                                     }
-                                    .font(.system(size: 12, weight: .medium))
-                                    .buttonStyle(.plain)
-                                    .foregroundColor(isRefreshingThis ? .secondary : .accentColor)
-                                    .disabled(isRefreshingThis)
 
                                     Button("再次构建") {
                                         onRebuild?(run)
@@ -1455,10 +1477,10 @@ struct BuildHistorySheet: View {
                     }
                 }
             }
-            .onChange(of: runs.map { $0.id }) { _, _ in
+            .onChange(of: runs.map { $0.id }) { _ in
                 triggerFocusIfNeeded(proxy: proxy)
             }
-            .onChange(of: focusTrigger) { _, _ in
+            .onChange(of: focusTrigger) { _ in
                 pendingFocusRunId = targetRunId
                 triggerFocusIfNeeded(proxy: proxy)
             }
@@ -1478,6 +1500,70 @@ struct BuildHistorySheet: View {
                 }
             }
             .overlay {
+                if let picked = artifactPickerRun {
+                    ZStack {
+                        Color.black.opacity(0.38)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                if !isEnqueuingArtifacts { artifactPickerRun = nil }
+                            }
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("下载成果 (#\(picked.run.runNumber))")
+                                .font(.system(size: 17, weight: .semibold))
+                            Text("请选择要下载的构建文件（将分别添加到下载管理）：")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(.secondary)
+                            VStack(spacing: 8) {
+                                ForEach(picked.artifacts) { art in
+                                    let isSel = selectedArtifactIds.contains(art.id)
+                                    let sizeMb = String(format: "%.2f MB", Double(art.sizeBytes) / (1024.0 * 1024.0))
+                                    Button {
+                                        guard !isEnqueuingArtifacts else { return }
+                                        if isSel { selectedArtifactIds.remove(art.id) }
+                                        else { selectedArtifactIds.insert(art.id) }
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: isSel ? "checkmark.square.fill" : "square")
+                                                .foregroundColor(isSel ? .accentColor : .secondary)
+                                                .font(.system(size: 18))
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(art.name).font(.system(size: 13.5, weight: .semibold)).foregroundColor(.primary).lineLimit(1)
+                                                Text(sizeMb).font(.system(size: 11)).foregroundColor(.secondary)
+                                            }
+                                            Spacer()
+                                        }
+                                        .padding(10)
+                                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                                        .cornerRadius(10)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            if isEnqueuingArtifacts {
+                                ProgressView().progressViewStyle(.linear)
+                            }
+                            HStack(spacing: 12) {
+                                Spacer()
+                                Button("取消") {
+                                    artifactPickerRun = nil
+                                }
+                                .foregroundColor(.secondary)
+                                .disabled(isEnqueuingArtifacts)
+                                Button("立即下载") {
+                                    enqueueSelectedArtifacts(picked.artifacts)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(selectedArtifactIds.isEmpty || isEnqueuingArtifacts)
+                            }
+                        }
+                        .padding(18)
+                        .background(Color(uiColor: .systemBackground))
+                        .cornerRadius(18)
+                        .shadow(color: .black.opacity(0.2), radius: 16, y: 6)
+                        .padding(.horizontal, 24)
+                    }
+                }
+
                 if let item = pendingSaveZip {
                     let fileName = "logs_\(item.run.id).zip"
                     let displayPath = customLogFolderUrl.map { "\($0.lastPathComponent)/\(fileName)" } ?? "Jools/files/\(fileName)"
@@ -1548,6 +1634,11 @@ struct BuildHistorySheet: View {
                     }
                 }
             }
+            .alert("提示", isPresented: $showNoArtifactsAlert) {
+                Button("确定", role: .cancel) {}
+            } message: {
+                Text("本次构建没有成功生成任何文件。")
+            }
             .sheet(isPresented: $showLogDirPicker) {
                 JoolsFolderPickerView { url in
                     showLogDirPicker = false
@@ -1566,6 +1657,52 @@ struct BuildHistorySheet: View {
                 Button("确定", role: .cancel) { saveToastMessage = nil }
             } message: {
                 Text(saveToastMessage ?? "")
+            }
+        }
+    }
+
+    private func fetchRunArtifacts(for run: WorkflowRunInfo) {
+        guard !pat.isEmpty, fetchingArtifactsRunId == nil else { return }
+        fetchingArtifactsRunId = run.id
+        Task {
+            do {
+                let list = try await engine.listRunArtifacts(pat, repo: repo, runId: run.id)
+                if list.isEmpty {
+                    showNoArtifactsAlert = true
+                } else {
+                    selectedArtifactIds = Set(list.map { $0.id })
+                    artifactPickerRun = (run, list)
+                }
+            } catch {
+                saveToastMessage = "获取构建产物失败: \(error.localizedDescription)"
+            }
+            if fetchingArtifactsRunId == run.id { fetchingArtifactsRunId = nil }
+        }
+    }
+
+    private func enqueueSelectedArtifacts(_ artifacts: [WorkflowArtifactInfo]) {
+        let chosen = artifacts.filter { selectedArtifactIds.contains($0.id) }
+        guard !chosen.isEmpty, !isEnqueuingArtifacts else { return }
+        isEnqueuingArtifacts = true
+        Task {
+            var started = 0
+            for art in chosen {
+                if let directUrl = try? await engine.resolveArtifactDownloadURL(pat, archiveDownloadURL: art.archiveDownloadURL),
+                   !directUrl.isEmpty {
+                    UniversalDownloaderEngine.shared.startOrEnqueueLink(
+                        rawInput: directUrl,
+                        threads: 8,
+                        customFileName: "\(art.name).zip"
+                    )
+                    started += 1
+                }
+            }
+            isEnqueuingArtifacts = false
+            artifactPickerRun = nil
+            if started > 0 {
+                onOpenDownloader?()
+            } else {
+                saveToastMessage = "获取下载链接失败"
             }
         }
     }

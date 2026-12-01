@@ -112,7 +112,7 @@ struct NovelReaderView: View {
             isFavorite = NovelReaderManager.shared.isFavorite(bookId: id)
             NovelReaderManager.shared.updateReadingProgress(bookTitle: bookTitle, chapter: chapter)
         }
-        .onChange(of: chapter.url) { _, _ in
+        .onChange(of: chapter.url) { _ in
             currentPage = 0
             let id = NovelReaderManager.shared.makeBookId(bookTitle: bookTitle, url: chapter.url)
             isFavorite = NovelReaderManager.shared.isFavorite(bookId: id)
@@ -649,7 +649,7 @@ struct NovelReaderView: View {
                             TextField("50", text: $cacheCountInput)
                                 .keyboardType(.numberPad)
                                 .textFieldStyle(.roundedBorder)
-                                .onChange(of: cacheCountInput) { _, nv in
+                                .onChange(of: cacheCountInput) { nv in
                                     let filtered = String(nv.filter { $0.isNumber }.prefix(4))
                                     if filtered != nv { cacheCountInput = filtered }
                                 }

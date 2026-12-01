@@ -1,5 +1,6 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.ui.components.isolatedVerticalBounce
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
@@ -1766,6 +1767,7 @@ fun BrowserScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .isolatedVerticalBounce()
                             .heightIn(max = 280.dp)
                     ) {
                         itemsIndexed(matchedBookmarks, key = { _, b -> "bm_${b.id}" }) { _, bItem ->
@@ -2104,7 +2106,8 @@ fun BrowserScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 360.dp)
-                            .verticalScroll(rememberScrollState()),
+                            .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         downloadItems.forEach { item ->
@@ -2304,7 +2307,8 @@ fun BrowserScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 300.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     proxyState.nodes.forEach { node ->
@@ -2458,6 +2462,7 @@ fun BrowserScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .isolatedVerticalBounce()
                         .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -2841,6 +2846,7 @@ fun BrowserScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .isolatedVerticalBounce()
                             .heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -3019,7 +3025,8 @@ fun BrowserScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(max = 200.dp)
-                                        .verticalScroll(rememberScrollState())
+                                        .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState())
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -3130,6 +3137,7 @@ fun BrowserScreen(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .isolatedVerticalBounce()
                                 .heightIn(max = 220.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -3243,6 +3251,7 @@ fun BrowserScreen(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .isolatedVerticalBounce()
                                 .heightIn(max = 240.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -3328,6 +3337,7 @@ fun BrowserScreen(
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .isolatedVerticalBounce()
                                     .heightIn(max = 260.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -3431,7 +3441,8 @@ fun BrowserScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     detectedVideos.forEachIndexed { idx, item ->
@@ -3663,7 +3674,8 @@ fun BrowserScreen(
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState())
+                    modifier = Modifier.isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState())
                 ) {
                     val previewUrl = target.linkUrl.ifBlank { target.imageUrl }
                     if (previewUrl.isNotBlank()) {
@@ -3897,6 +3909,7 @@ private fun BookmarkDropdownPanel(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .isolatedVerticalBounce()
                     .heightIn(max = 320.dp)
                     .clipToBounds()
             ) {

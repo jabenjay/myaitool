@@ -1,5 +1,6 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.ui.components.isolatedVerticalBounce
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -658,6 +659,7 @@ fun DownloaderScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .isolatedVerticalBounce()
                         .weight(1f)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)

@@ -1,5 +1,6 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.ui.components.isolatedVerticalBounce
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -1153,6 +1154,7 @@ fun LegadoReaderScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .isolatedVerticalBounce()
                             .heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -1372,6 +1374,7 @@ fun LegadoReaderScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .isolatedVerticalBounce()
                         .heightIn(max = 300.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -1426,8 +1429,10 @@ fun LegadoReaderScreen(
             text = {
                 LazyColumn(
                     state = listState,
+                    contentPadding = PaddingValues(vertical = 4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .isolatedVerticalBounce()
                         .heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1436,16 +1441,18 @@ fun LegadoReaderScreen(
                         val isDragging = draggingKey == item.key
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            shadowElevation = if (isDragging) 6.dp else 0.dp,
+                            shadowElevation = if (isDragging) 8.dp else 0.dp,
                             color = if (activeSourceName == item.name) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .zIndex(if (isDragging) 1f else 0f)
+                                .then(if (!isDragging) Modifier.animateItem() else Modifier)
+                                .zIndex(if (isDragging) 10f else 0f)
                                 .graphicsLayer {
                                     translationY = if (isDragging) dragOffsetY else 0f
                                     if (isDragging) {
                                         scaleX = 1.02f
                                         scaleY = 1.02f
+                                        alpha = 0.96f
                                     }
                                 }
                                 .pointerInput(item.key) {
@@ -1457,25 +1464,43 @@ fun LegadoReaderScreen(
                                         },
                                         onDrag = { change, dragAmount ->
                                             change.consume()
-                                            dragOffsetY += dragAmount.y
                                             val curIdx = orderedSubscriptions.indexOfFirst { it.key == item.key }
                                             if (curIdx >= 0) {
-                                                val visible = listState.layoutInfo.visibleItemsInfo
-                                                val curInfo = visible.firstOrNull { it.key == item.key }
+                                                val minOff = if (curIdx == 0) 0f else Float.NEGATIVE_INFINITY
+                                                val maxOff = if (curIdx == orderedSubscriptions.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
+                                                val layoutInfo = listState.layoutInfo
+                                                val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.key }
                                                 val itemH = (curInfo?.size ?: 140).toFloat()
-                                                if (dragOffsetY > itemH * 0.55f && curIdx < orderedSubscriptions.lastIndex) {
+                                                val spacing = layoutInfo.mainAxisItemSpacing.toFloat()
+                                                val step = itemH + spacing
+                                                val firstVisIdx = listState.firstVisibleItemIndex
+                                                val firstVisOff = listState.firstVisibleItemScrollOffset
+                                                if (dragOffsetY > step * 0.55f && curIdx < orderedSubscriptions.lastIndex) {
                                                     val mutable = orderedSubscriptions.toMutableList()
                                                     val moved = mutable.removeAt(curIdx)
                                                     mutable.add(curIdx + 1, moved)
                                                     orderedSubscriptions = mutable
-                                                    dragOffsetY -= itemH
+                                                    dragOffsetY = (dragOffsetY - step).coerceIn(
+                                                        if (curIdx + 1 == 0) 0f else Float.NEGATIVE_INFINITY,
+                                                        if (curIdx + 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                    )
+                                                    if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
+                                                        listState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                    }
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                } else if (dragOffsetY < -itemH * 0.55f && curIdx > 0) {
+                                                } else if (dragOffsetY < -step * 0.55f && curIdx > 0) {
                                                     val mutable = orderedSubscriptions.toMutableList()
                                                     val moved = mutable.removeAt(curIdx)
                                                     mutable.add(curIdx - 1, moved)
                                                     orderedSubscriptions = mutable
-                                                    dragOffsetY += itemH
+                                                    dragOffsetY = (dragOffsetY + step).coerceIn(
+                                                        if (curIdx - 1 == 0) 0f else Float.NEGATIVE_INFINITY,
+                                                        if (curIdx - 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                    )
+                                                    if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
+                                                        listState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                    }
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 }
                                             }

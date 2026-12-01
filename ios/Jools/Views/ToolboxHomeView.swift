@@ -871,7 +871,7 @@ struct ToolboxHomeView: View {
                     }
                 }
             }
-            .onChange(of: isFolderTitleFocused) { _, focused in
+            .onChange(of: isFolderTitleFocused) { focused in
                 if !focused && isRenamingFolderTitle {
                     commitFolderRename(folder: folder)
                 }
@@ -1054,7 +1054,7 @@ private struct HomeJiggleModifier: ViewModifier {
                     }
                 }
             }
-            .onChange(of: active) { _, nowActive in
+            .onChange(of: active) { nowActive in
                 if nowActive {
                     phase = false
                     DispatchQueue.main.async {

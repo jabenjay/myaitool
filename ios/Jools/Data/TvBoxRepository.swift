@@ -118,7 +118,7 @@ struct TvBoxWatchHistory: Identifiable, Codable, Equatable {
 final class TvBoxRepository: ObservableObject {
     static let shared = TvBoxRepository()
     static let presetFanTaiYingId = "preset_fantaiying"
-    static let presetFanTaiYingURL = "http://www.饭太硬.com/tv"
+    static let presetFanTaiYingURL = "http://www.饭太硬.cc/tv"
     private static let fanTaiYingFallbacks = [
         "http://www.xn--sss604efuw.com/tv",
         "http://www.饭太硬.com/tv",
@@ -157,8 +157,8 @@ final class TvBoxRepository: ObservableObject {
     ]
 
     private static let defaultBuiltinSources: [TvBoxSubscription] = [
-        TvBoxSubscription(id: builtinCmsDirectId, name: "精选直连片源", url: "builtin://cms_direct", isPreset: false),
         TvBoxSubscription(id: presetFanTaiYingId, name: "饭太硬", url: presetFanTaiYingURL, isPreset: false),
+        TvBoxSubscription(id: builtinCmsDirectId, name: "精选直连片源", url: "builtin://cms_direct", isPreset: false),
         TvBoxSubscription(id: "builtin_feimao", name: "肥猫多仓", url: "http://肥猫.com", isPreset: false),
         TvBoxSubscription(id: "builtin_xc", name: "采集直连源 (XC)", url: "https://raw.githubusercontent.com/hy5528/tvbox/main/XC.json", isPreset: false),
         TvBoxSubscription(id: "builtin_dianshi", name: "Qist 电视直连源", url: "https://raw.githubusercontent.com/qist/tvbox/master/dianshi.json", isPreset: false),
@@ -174,7 +174,10 @@ final class TvBoxRepository: ObservableObject {
         var existing: [TvBoxSubscription] = []
         if let data = defaults.data(forKey: subKey),
            let decoded = try? JSONDecoder().decode([TvBoxSubscription].self, from: data) {
-            existing = decoded.map { TvBoxSubscription(id: $0.id, name: $0.name, url: $0.url, isPreset: false) }
+            existing = decoded.map {
+                let u = ($0.id == Self.presetFanTaiYingId && $0.url == "http://www.饭太硬.com/tv") ? Self.presetFanTaiYingURL : $0.url
+                return TvBoxSubscription(id: $0.id, name: $0.name, url: u, isPreset: false)
+            }
         }
         if !defaults.bool(forKey: seededV2Key) {
             let existingIds = Set(existing.map { $0.id })
@@ -200,6 +203,11 @@ final class TvBoxRepository: ObservableObject {
         } else {
             watchHistory = []
         }
+    }
+
+    func moveSubscriptions(fromOffsets: IndexSet, toOffset: Int) {
+        subscriptions.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        saveSubscriptions(subscriptions)
     }
 
     func selectSubscription(_ id: String) {

@@ -115,6 +115,16 @@ struct UpdateSheet: View {
             .shadow(color: .black.opacity(0.22), radius: 20, y: 8)
             .padding(.horizontal, 28)
         }
-        .presentationBackground(.clear)
+        .modifier(ClearPresentationBackgroundCompat())
+    }
+}
+
+private struct ClearPresentationBackgroundCompat: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.presentationBackground(.clear)
+        } else {
+            content
+        }
     }
 }

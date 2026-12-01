@@ -966,7 +966,7 @@ struct SshView: View {
                 TextEditor(text: $keyPemInput)
                     .font(.system(size: 12, design: .monospaced))
                     .frame(height: 200)
-                    .onChange(of: keyPemInput) { _, nextVal in
+                    .onChange(of: keyPemInput) { nextVal in
                         if let derived = Self.derivePublicKey(from: nextVal) {
                             generatedPublicKey = derived
                         } else if nextVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1110,7 +1110,7 @@ struct SshView: View {
                 .onTapGesture {
                     isTerminalInputFocused = true
                 }
-                .onChange(of: terminalBlocks.count) { _, _ in
+                .onChange(of: terminalBlocks.count) { _ in
                     withAnimation { proxy.scrollTo("terminal_prompt_bottom", anchor: .bottom) }
                 }
             }

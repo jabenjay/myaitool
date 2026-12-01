@@ -174,7 +174,7 @@ struct FormatFactoryView: View {
         }
         .joolsPageBackground(prefs)
         .navigationTitle("格式工厂")
-        .onChange(of: selectedPhoto) { _, item in
+        .onChange(of: selectedPhoto) { item in
             Task {
                 if let data = try? await item?.loadTransferable(type: Data.self),
                    let img = UIImage(data: data) {
@@ -184,7 +184,7 @@ struct FormatFactoryView: View {
                 }
             }
         }
-        .onChange(of: selectedVideoPhoto) { _, item in
+        .onChange(of: selectedVideoPhoto) { item in
             guard let item else { return }
             Task {
                 if let data = try? await item.loadTransferable(type: Data.self) {

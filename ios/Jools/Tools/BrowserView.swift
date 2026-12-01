@@ -695,7 +695,7 @@ struct BrowserView: View {
                         GeometryReader { geo in
                             Color.clear
                                 .onAppear { webViewFrame = geo.frame(in: .named("browserRoot")) }
-                                .onChange(of: geo.size) { _, _ in webViewFrame = geo.frame(in: .named("browserRoot")) }
+                                .onChange(of: geo.size) { _ in webViewFrame = geo.frame(in: .named("browserRoot")) }
                         }
                     )
 
@@ -1302,7 +1302,7 @@ struct BrowserView: View {
                         .foregroundColor(.secondary)
                     TextField("搜索或输入网站名称", text: $urlInput)
                         .focused($addressFocused)
-                        .onChange(of: urlInput) { _, _ in
+                        .onChange(of: urlInput) { _ in
                             if addressFocused && isEditingAddress {
                                 hasTypedInAddress = true
                             }
@@ -1923,7 +1923,7 @@ struct BrowserView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)
-                        .onChange(of: adBlockEnabled) { _, v in
+                        .onChange(of: adBlockEnabled) { v in
                             UserDefaults.standard.set(v, forKey: "adblock_enabled")
                         }
 
@@ -2499,11 +2499,19 @@ struct BrowserView: View {
         return NavigationStack {
             Group {
                 if records.isEmpty {
-                    ContentUnavailableView(
-                        "暂无屏蔽记录",
-                        systemImage: "eye.slash",
-                        description: Text("长按网页中的广告元素并选择“屏蔽该则广告”后，记录会保存在这里。")
-                    )
+                    VStack(spacing: 10) {
+                        Image(systemName: "eye.slash")
+                            .font(.system(size: 36))
+                            .foregroundColor(.secondary)
+                        Text("暂无屏蔽记录")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text("长按网页中的广告元素并选择“屏蔽该则广告”后，记录会保存在这里。")
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {
                         ForEach(Array(records.enumerated()), id: \.offset) { _, rec in
@@ -2845,7 +2853,7 @@ private struct BrowserDownloadConfirmSheet: View {
                         TextField("输入或选择保存目录", text: $dirPath)
                             .autocapitalization(.none)
                             .disableAutocorrection(true)
-                            .onChange(of: dirPath) { _, newVal in
+                            .onChange(of: dirPath) { newVal in
                                 if let picked = pickedDirURL, newVal != picked.lastPathComponent {
                                     pickedDirURL = nil
                                 }

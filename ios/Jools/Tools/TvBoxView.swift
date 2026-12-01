@@ -237,14 +237,14 @@ struct TvBoxView: View {
         content
             .onAppear(perform: handleOnAppear)
             .onDisappear(perform: handleOnDisappear)
-            .onChange(of: scenePhase) { _, phase in
+            .onChange(of: scenePhase) { phase in
                 if phase != .active {
                     stopLongPressSeek()
                     player.pause()
                     isPlaying = false
                 }
             }
-            .onChange(of: isFullscreen) { _, fs in
+            .onChange(of: isFullscreen) { fs in
                 handleFullscreenChange(fs)
             }
             .onReceive(progressTimer) { _ in
@@ -1783,18 +1783,18 @@ struct TvBoxDanmakuCanvasView: View {
             anchorSec = currentTimeSec
             anchorDate = Date()
         }
-        .onChange(of: currentTimeSec) { _, newVal in
+        .onChange(of: currentTimeSec) { newVal in
             let projected = anchorSec + (isPlaying ? Date().timeIntervalSince(anchorDate) * Double(playbackRate) : 0)
             if abs(newVal - projected) > 0.38 || !isPlaying {
                 anchorSec = newVal
                 anchorDate = Date()
             }
         }
-        .onChange(of: isPlaying) { _, _ in
+        .onChange(of: isPlaying) { _ in
             anchorSec = currentTimeSec
             anchorDate = Date()
         }
-        .onChange(of: playbackRate) { _, _ in
+        .onChange(of: playbackRate) { _ in
             anchorSec = currentTimeSec
             anchorDate = Date()
         }
@@ -1975,6 +1975,9 @@ private struct TvBoxSettingsSheet: View {
                                 }
                             }
                         }
+                        .onMove { from, to in
+                            repo.moveSubscriptions(fromOffsets: from, toOffset: to)
+                        }
                     }
                     .listStyle(.insetGrouped)
                 } else if tab == 2 {
@@ -2070,6 +2073,9 @@ private struct TvBoxSettingsSheet: View {
                                     .tint(.blue)
                                 }
                             }
+                        }
+                        .onMove { from, to in
+                            danmakuMgr.moveSources(fromOffsets: from, toOffset: to)
                         }
                     }
                     .listStyle(.insetGrouped)
@@ -2664,7 +2670,7 @@ private struct TvBoxMarqueeText: View {
                             Color.clear.onAppear {
                                 textWidth = textGeo.size.width
                             }
-                            .onChange(of: text) { _, _ in
+                            .onChange(of: text) { _ in
                                 textWidth = textGeo.size.width
                                 restartAnimation()
                             }
@@ -2678,7 +2684,7 @@ private struct TvBoxMarqueeText: View {
                 containerWidth = geo.size.width
                 restartAnimation()
             }
-            .onChange(of: geo.size.width) { _, w in
+            .onChange(of: geo.size.width) { w in
                 containerWidth = w
                 restartAnimation()
             }

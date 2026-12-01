@@ -34,8 +34,10 @@ class TvBoxRepository(context: Context) {
 
     companion object {
         const val PRESET_FANTAIYING_ID = "preset_fantaiying"
-        const val PRESET_FANTAIYING_URL = "http://www.饭太硬.com/tv"
+        const val PRESET_FANTAIYING_URL = "http://www.饭太硬.cc/tv"
         private val FANTAIYING_FALLBACK_URLS = listOf(
+            "http://www.饭太硬.cc/tv",
+            "http://www.xn--z7x900a.cc/tv",
             "http://www.xn--z7x900a.com/tv",
             "http://www.饭太硬.com/tv",
             "http://xn--z7x900a.top/tv",
@@ -66,8 +68,8 @@ class TvBoxRepository(context: Context) {
         )
 
         private val DEFAULT_BUILTIN_SOURCES = listOf(
-            TvBoxSubscription(BUILTIN_CMS_DIRECT_ID, "精选直连片源", "builtin://cms_direct", isPreset = false),
             TvBoxSubscription(PRESET_FANTAIYING_ID, "饭太硬", PRESET_FANTAIYING_URL, isPreset = false),
+            TvBoxSubscription(BUILTIN_CMS_DIRECT_ID, "精选直连片源", "builtin://cms_direct", isPreset = false),
             TvBoxSubscription("builtin_feimao", "肥猫多仓", "http://肥猫.com", isPreset = false),
             TvBoxSubscription("builtin_xc", "采集直连源 (XC)", "https://raw.githubusercontent.com/hy5528/tvbox/main/XC.json", isPreset = false),
             TvBoxSubscription("builtin_dianshi", "Qist 电视直连源", "https://raw.githubusercontent.com/qist/tvbox/master/dianshi.json", isPreset = false),
@@ -87,7 +89,8 @@ class TvBoxRepository(context: Context) {
                     val name = o.optString("name")
                     val url = o.optString("url")
                     if (id.isNotBlank() && url.isNotBlank()) {
-                        add(TvBoxSubscription(id = id, name = name.ifBlank { "自定义影视源" }, url = url, isPreset = false))
+                        val fixedUrl = if (id == PRESET_FANTAIYING_ID && url == "http://www.饭太硬.com/tv") PRESET_FANTAIYING_URL else url
+                        add(TvBoxSubscription(id = id, name = name.ifBlank { "自定义影视源" }, url = fixedUrl, isPreset = false))
                     }
                 }
             }
@@ -110,6 +113,13 @@ class TvBoxRepository(context: Context) {
         val subs = getSubscriptions()
         val saved = prefs.getString(KEY_ACTIVE_SUB_ID, "").orEmpty()
         return subs.firstOrNull { it.id == saved }?.id ?: subs.firstOrNull()?.id ?: PRESET_FANTAIYING_ID
+    }
+
+    fun saveSubscriptionOrder(orderedIds: List<String>) {
+        val current = getSubscriptions()
+        val byId = current.associateBy { it.id }
+        val reordered = orderedIds.mapNotNull { byId[it] } + current.filter { it.id !in orderedIds }
+        saveCustomSubscriptions(reordered)
     }
 
     fun setActiveSubscriptionId(id: String) {

@@ -193,7 +193,7 @@ struct SettingsView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 20)
-        .onChange(of: bgPickerItem) { _, newItem in
+        .onChange(of: bgPickerItem) { newItem in
             guard let newItem else { return }
             Task {
                 if let data = try? await newItem.loadTransferable(type: Data.self) {

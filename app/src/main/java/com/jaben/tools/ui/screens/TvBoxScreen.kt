@@ -1,5 +1,6 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.ui.components.isolatedVerticalBounce
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -114,6 +115,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -929,7 +935,8 @@ fun TvBoxScreen(
                                 modifier = Modifier
                                     .weight(1.35f)
                                     .fillMaxHeight()
-                                    .verticalScroll(rememberScrollState()),
+                                    .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 TvBoxPlayerSection(
@@ -988,6 +995,7 @@ fun TvBoxScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .isolatedVerticalBounce()
                                 .verticalScroll(rememberScrollState())
                         ) {
                             TvBoxPlayerSection(
@@ -1558,6 +1566,14 @@ fun TvBoxScreen(
                 danmakuMgr.deleteCustomSource(id)
                 danmakuSources = danmakuMgr.getSources()
                 activeDanmakuSourceId = danmakuMgr.getActiveSourceId()
+            },
+            onReorderSubs = { orderedIds ->
+                repo.saveSubscriptionOrder(orderedIds)
+                subscriptions = repo.getSubscriptions()
+            },
+            onReorderDanmaku = { orderedIds ->
+                danmakuMgr.saveSourceOrder(orderedIds)
+                danmakuSources = danmakuMgr.getSources()
             }
         )
     }
@@ -1616,6 +1632,7 @@ fun TvBoxScreen(
                     Text("暂无观看记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     LazyColumn(
+                        .isolatedVerticalBounce()
                         modifier = Modifier.height(320.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -2510,7 +2527,9 @@ private fun TvBoxSettingsDialog(
     onSelectDanmaku: (String) -> Unit,
     onAddDanmaku: (String, String) -> Unit,
     onEditDanmaku: (String, String, String) -> Unit,
-    onDeleteDanmaku: (String) -> Unit
+    onDeleteDanmaku: (String) -> Unit,
+    onReorderSubs: (List<String>) -> Unit,
+    onReorderDanmaku: (List<String>) -> Unit
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var showEditorDialog by remember { mutableStateOf(false) }
@@ -2622,20 +2641,107 @@ private fun TvBoxSettingsDialog(
                         }
                     }
                 } else if (tab == 0) {
+                    val subListState = rememberLazyListState()
+                    val haptic = LocalHapticFeedback.current
+                    var orderedSubs by remember(subscriptions) { mutableStateOf(subscriptions) }
+                    var draggingSubId by remember { mutableStateOf<String?>(null) }
+                    var dragSubOffsetY by remember { mutableStateOf(0f) }
+
+                    Text(
+                        text = "长按条目可拖动排序",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     LazyColumn(
+                        state = subListState,
+                        contentPadding = PaddingValues(vertical = 4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .isolatedVerticalBounce()
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(subscriptions, key = { it.id }) { sub ->
+                        items(orderedSubs, key = { it.id }) { sub ->
                             val selected = sub.id == activeSubId
+                            val isDragging = draggingSubId == sub.id
                             Surface(
                                 onClick = { onSelectSub(sub) },
                                 shape = RoundedCornerShape(12.dp),
+                                shadowElevation = if (isDragging) 8.dp else 0.dp,
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (!isDragging) Modifier.animateItem() else Modifier)
+                                    .zIndex(if (isDragging) 10f else 0f)
+                                    .graphicsLayer {
+                                        translationY = if (isDragging) dragSubOffsetY else 0f
+                                        if (isDragging) {
+                                            scaleX = 1.02f
+                                            scaleY = 1.02f
+                                            alpha = 0.96f
+                                        }
+                                    }
+                                    .pointerInput(sub.id) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                draggingSubId = sub.id
+                                                dragSubOffsetY = 0f
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                val curIdx = orderedSubs.indexOfFirst { it.id == sub.id }
+                                                if (curIdx >= 0) {
+                                                    val minOff = if (curIdx == 0) 0f else Float.NEGATIVE_INFINITY
+                                                    val maxOff = if (curIdx == orderedSubs.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                    dragSubOffsetY = (dragSubOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
+                                                    val layoutInfo = subListState.layoutInfo
+                                                    val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == sub.id }
+                                                    val itemH = (curInfo?.size ?: 140).toFloat()
+                                                    val step = itemH + layoutInfo.mainAxisItemSpacing.toFloat()
+                                                    val firstVisIdx = subListState.firstVisibleItemIndex
+                                                    val firstVisOff = subListState.firstVisibleItemScrollOffset
+                                                    if (dragSubOffsetY > step * 0.55f && curIdx < orderedSubs.lastIndex) {
+                                                        val mutable = orderedSubs.toMutableList()
+                                                        val moved = mutable.removeAt(curIdx)
+                                                        mutable.add(curIdx + 1, moved)
+                                                        orderedSubs = mutable
+                                                        dragSubOffsetY = (dragSubOffsetY - step).coerceIn(
+                                                            if (curIdx + 1 == 0) 0f else Float.NEGATIVE_INFINITY,
+                                                            if (curIdx + 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                        )
+                                                        if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
+                                                            subListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                        }
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    } else if (dragSubOffsetY < -step * 0.55f && curIdx > 0) {
+                                                        val mutable = orderedSubs.toMutableList()
+                                                        val moved = mutable.removeAt(curIdx)
+                                                        mutable.add(curIdx - 1, moved)
+                                                        orderedSubs = mutable
+                                                        dragSubOffsetY = (dragSubOffsetY + step).coerceIn(
+                                                            if (curIdx - 1 == 0) 0f else Float.NEGATIVE_INFINITY,
+                                                            if (curIdx - 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                        )
+                                                        if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
+                                                            subListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                        }
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                draggingSubId = null
+                                                dragSubOffsetY = 0f
+                                                onReorderSubs(orderedSubs.map { it.id })
+                                            },
+                                            onDragCancel = {
+                                                draggingSubId = null
+                                                dragSubOffsetY = 0f
+                                            }
+                                        )
+                                    }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2666,20 +2772,107 @@ private fun TvBoxSettingsDialog(
                         }
                     }
                 } else {
+                    val dmListState = rememberLazyListState()
+                    val haptic = LocalHapticFeedback.current
+                    var orderedDm by remember(danmakuSources) { mutableStateOf(danmakuSources) }
+                    var draggingDmId by remember { mutableStateOf<String?>(null) }
+                    var dragDmOffsetY by remember { mutableStateOf(0f) }
+
+                    Text(
+                        text = "长按条目可拖动排序",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     LazyColumn(
+                        state = dmListState,
+                        contentPadding = PaddingValues(vertical = 4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .isolatedVerticalBounce()
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(danmakuSources, key = { it.id }) { src ->
+                        items(orderedDm, key = { it.id }) { src ->
                             val selected = src.id == activeDanmakuSourceId
+                            val isDragging = draggingDmId == src.id
                             Surface(
                                 onClick = { onSelectDanmaku(src.id) },
                                 shape = RoundedCornerShape(12.dp),
+                                shadowElevation = if (isDragging) 8.dp else 0.dp,
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (!isDragging) Modifier.animateItem() else Modifier)
+                                    .zIndex(if (isDragging) 10f else 0f)
+                                    .graphicsLayer {
+                                        translationY = if (isDragging) dragDmOffsetY else 0f
+                                        if (isDragging) {
+                                            scaleX = 1.02f
+                                            scaleY = 1.02f
+                                            alpha = 0.96f
+                                        }
+                                    }
+                                    .pointerInput(src.id) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                draggingDmId = src.id
+                                                dragDmOffsetY = 0f
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                val curIdx = orderedDm.indexOfFirst { it.id == src.id }
+                                                if (curIdx >= 0) {
+                                                    val minOff = if (curIdx == 0) 0f else Float.NEGATIVE_INFINITY
+                                                    val maxOff = if (curIdx == orderedDm.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                    dragDmOffsetY = (dragDmOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
+                                                    val layoutInfo = dmListState.layoutInfo
+                                                    val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == src.id }
+                                                    val itemH = (curInfo?.size ?: 140).toFloat()
+                                                    val step = itemH + layoutInfo.mainAxisItemSpacing.toFloat()
+                                                    val firstVisIdx = dmListState.firstVisibleItemIndex
+                                                    val firstVisOff = dmListState.firstVisibleItemScrollOffset
+                                                    if (dragDmOffsetY > step * 0.55f && curIdx < orderedDm.lastIndex) {
+                                                        val mutable = orderedDm.toMutableList()
+                                                        val moved = mutable.removeAt(curIdx)
+                                                        mutable.add(curIdx + 1, moved)
+                                                        orderedDm = mutable
+                                                        dragDmOffsetY = (dragDmOffsetY - step).coerceIn(
+                                                            if (curIdx + 1 == 0) 0f else Float.NEGATIVE_INFINITY,
+                                                            if (curIdx + 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                        )
+                                                        if (curIdx == 0 || curIdx + 1 == firstVisIdx) {
+                                                            dmListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                        }
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    } else if (dragDmOffsetY < -step * 0.55f && curIdx > 0) {
+                                                        val mutable = orderedDm.toMutableList()
+                                                        val moved = mutable.removeAt(curIdx)
+                                                        mutable.add(curIdx - 1, moved)
+                                                        orderedDm = mutable
+                                                        dragDmOffsetY = (dragDmOffsetY + step).coerceIn(
+                                                            if (curIdx - 1 == 0) 0f else Float.NEGATIVE_INFINITY,
+                                                            if (curIdx - 1 == mutable.lastIndex) 0f else Float.POSITIVE_INFINITY
+                                                        )
+                                                        if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
+                                                            dmListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                        }
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                draggingDmId = null
+                                                dragDmOffsetY = 0f
+                                                onReorderDanmaku(orderedDm.map { it.id })
+                                            },
+                                            onDragCancel = {
+                                                draggingDmId = null
+                                                dragDmOffsetY = 0f
+                                            }
+                                        )
+                                    }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2892,6 +3085,7 @@ fun TvBoxDanmakuSearchDialog(
                         Text("← 返回剧集列表 (${selectedAnime!!.title})", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     LazyColumn(
+                        .isolatedVerticalBounce()
                         modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 240.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -2919,6 +3113,7 @@ fun TvBoxDanmakuSearchDialog(
                     }
                 } else {
                     LazyColumn(
+                        .isolatedVerticalBounce()
                         modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -2979,7 +3174,8 @@ private fun TvBoxDanmakuStyleDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
+                        .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -3115,6 +3311,7 @@ private fun TvBoxEpisodeDownloadDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
+                        .isolatedVerticalBounce()
                         .heightIn(max = 260.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {

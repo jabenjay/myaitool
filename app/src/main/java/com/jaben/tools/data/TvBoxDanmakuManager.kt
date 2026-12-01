@@ -67,7 +67,22 @@ class TvBoxDanmakuManager(context: Context) {
                 }
             }
         }.getOrDefault(emptyList())
-        return listOf(builtin) + customs
+        val all = listOf(builtin) + customs
+        val orderRaw = prefs.getString(KEY_SOURCE_ORDER, null).orEmpty()
+        if (orderRaw.isBlank()) return all
+        val orderIds = runCatching {
+            val arr = JSONArray(orderRaw)
+            buildList { for (i in 0 until arr.length()) add(arr.optString(i)) }
+        }.getOrDefault(emptyList())
+        if (orderIds.isEmpty()) return all
+        val byId = all.associateBy { it.id }
+        return orderIds.mapNotNull { byId[it] } + all.filter { it.id !in orderIds }
+    }
+
+    fun saveSourceOrder(orderedIds: List<String>) {
+        val arr = JSONArray()
+        orderedIds.forEach { arr.put(it) }
+        prefs.edit().putString(KEY_SOURCE_ORDER, arr.toString()).apply()
     }
 
     fun getActiveSourceId(): String {

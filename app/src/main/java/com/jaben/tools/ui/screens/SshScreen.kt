@@ -1,5 +1,6 @@
 package com.jaben.tools.ui.screens
 
+import com.jaben.tools.ui.components.isolatedVerticalBounce
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -1108,7 +1109,8 @@ fun SshScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState())
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -1376,7 +1378,8 @@ fun SshScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState())
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
@@ -1575,7 +1578,8 @@ fun SshScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState())
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -1969,6 +1973,7 @@ fun SshScreen(
                             LazyColumn(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                                .isolatedVerticalBounce()
                                 modifier = Modifier.weight(1f)
                             ) {
                                 items(remoteFiles, key = { it.fullPath }) { item ->
@@ -2387,7 +2392,8 @@ fun SshScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState())
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
@@ -2684,7 +2690,8 @@ private fun SshKeyDetailDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(18.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .isolatedVerticalBounce()
+                                .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(

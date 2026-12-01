@@ -51,6 +51,22 @@ struct LatestReleaseStatus: Equatable {
     var defaultBuildIos: Bool { isPartial ? !hasIpa : true }
 }
 
+struct WorkflowArtifactInfo: Identifiable, Hashable {
+    let id: Int64
+    let name: String
+    let sizeBytes: Int64
+    let archiveDownloadURL: String
+    let expired: Bool
+}
+
+private final class RedirectStopperDelegate: NSObject, URLSessionTaskDelegate {
+    var capturedURL: String?
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        capturedURL = request.url?.absoluteString ?? response.value(forHTTPHeaderField: "Location")
+        completionHandler(nil)
+    }
+}
+
 struct WorkflowRunInfo: Identifiable, Equatable {
     let id: Int64
     let runNumber: Int
@@ -313,6 +329,40 @@ final class PushGitEngine: ObservableObject {
             runStartedAt: (r["run_started_at"] as? String) ?? "",
             updatedAt: (r["updated_at"] as? String) ?? ""
         )
+    }
+
+    func listRunArtifacts(_ pat: String, repo: String, runId: Int64) async throws -> [WorkflowArtifactInfo] {
+        let data = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/actions/runs/\(runId)/artifacts?per_page=50", pat: pat, body: nil)
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let arr = (obj?["artifacts"] as? [[String: Any]]) ?? []
+        return arr.compactMap { a in
+            guard let id = a["id"] as? Int64 else { return nil }
+            let expired = (a["expired"] as? Bool) ?? false
+            let url = (a["archive_download_url"] as? String) ?? ""
+            guard !expired, !url.isEmpty else { return nil }
+            let name = ((a["name"] as? String) ?? "").isEmpty ? "artifact_\(id)" : ((a["name"] as? String) ?? "")
+            let size = (a["size_in_bytes"] as? Int64) ?? Int64((a["size_in_bytes"] as? Int) ?? 0)
+            return WorkflowArtifactInfo(id: id, name: name, sizeBytes: size, archiveDownloadURL: url, expired: expired)
+        }
+    }
+
+    func resolveArtifactDownloadURL(_ pat: String, archiveDownloadURL: String) async throws -> String {
+        guard let url = URL(string: archiveDownloadURL) else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效的产物链接"])
+        }
+        var req = URLRequest(url: url, timeoutInterval: 20)
+        req.setValue("Bearer \(pat.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Jools-PushGit/1.0", forHTTPHeaderField: "User-Agent")
+        let delegate = RedirectStopperDelegate()
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (_, resp) = try await session.data(for: req)
+        if let loc = delegate.capturedURL, !loc.isEmpty {
+            return loc
+        }
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        throw NSError(domain: "PushGit", code: code, userInfo: [NSLocalizedDescriptionKey: "获取产物直链失败 (HTTP \(code))"])
     }
 
     func downloadRunLogsZip(_ pat: String, repo: String, runId: Int64) async throws -> Data {
