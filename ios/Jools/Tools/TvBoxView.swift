@@ -100,22 +100,22 @@ struct TvBoxView: View {
                                     if let localURL = downloadMgr.localFileURL(for: dlItem) {
                                         let titleClean = (dlItem.fileName as NSString).deletingPathExtension
                                         let fakeVod = VodItem(
-                                            siteKey: "__local__",
-                                            siteName: "本地下载",
                                             vodId: "local_\(dlItem.id)",
                                             vodName: titleClean,
                                             vodPic: "",
                                             vodRemarks: "本地已下载",
-                                            typeName: "本地",
                                             vodYear: "",
                                             vodArea: "",
                                             vodActor: "",
-                                            vodContent: ""
+                                            vodContent: "",
+                                            typeName: "本地",
+                                            siteKey: "__local__",
+                                            siteName: "本地下载"
                                         )
-                                        let fakeEp = VodEpisode(name: "本地播放", rawUrl: localURL.absoluteString)
+                                        let fakeEp = VodEpisode(name: "本地播放", url: localURL.absoluteString)
                                         selectedDetail = VodDetail(
                                             item: fakeVod,
-                                            playLines: [VodPlayLine(lineName: "本地文件", episodes: [fakeEp])]
+                                            playLines: [VodPlayLine(flag: "本地文件", episodes: [fakeEp])]
                                         )
                                         currentLineIndex = 0
                                         currentEpisodeIndex = 0
@@ -2196,11 +2196,12 @@ private struct TvBoxEpisodeDownloadSheet: View {
             for idx in targets {
                 guard episodes.indices.contains(idx) else { continue }
                 let ep = episodes[idx]
+                let rawUrl = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
                 let resolved: String
-                if let site {
-                    resolved = (try? await repo.resolvePlayUrl(site: site, rawUrl: ep.rawUrl)) ?? ep.rawUrl
+                if !rawUrl.hasPrefix("http://"), !rawUrl.hasPrefix("https://"), let playUrl = site?.playUrl, !playUrl.isEmpty {
+                    resolved = "\(playUrl)\(rawUrl)"
                 } else {
-                    resolved = ep.rawUrl
+                    resolved = rawUrl
                 }
                 if resolved.hasPrefix("http://") || resolved.hasPrefix("https://") {
                     let cleanVod = vodName.replacingOccurrences(of: "/", with: "_")

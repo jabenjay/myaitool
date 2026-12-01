@@ -758,7 +758,7 @@ fun BrowserScreen(
                                             isAddressFocused = focusState.isFocused
                                             if (!focusState.isFocused) hasTypedInAddress = false
                                             if (focusState.isFocused) {
-                                                showBookmarks = true
+                                                showBookmarks = false
                                             }
                                         }
                                 )
@@ -1728,16 +1728,26 @@ fun BrowserScreen(
                 }
             }
 
-            // Live history keyword suggestions when typing in address bar
+            // Live bookmark & history keyword suggestions when typing in address bar
+            val matchedBookmarks = remember(urlInput, hasTypedInAddress, isAddressFocused, bookmarks) {
+                if (isAddressFocused && hasTypedInAddress && urlInput.isNotBlank()) {
+                    val q = urlInput.trim().lowercase()
+                    bookmarks.filter {
+                        it.title.lowercase().contains(q) || it.url.lowercase().contains(q)
+                    }.take(4)
+                } else {
+                    emptyList()
+                }
+            }
             val matchedHistory = remember(urlInput, hasTypedInAddress, isAddressFocused, historyItems) {
                 if (isAddressFocused && hasTypedInAddress && urlInput.isNotBlank()) {
-                    historyManager.search(urlInput)
+                    historyManager.search(urlInput).take(6)
                 } else {
                     emptyList()
                 }
             }
             androidx.compose.animation.AnimatedVisibility(
-                visible = matchedHistory.isNotEmpty(),
+                visible = matchedBookmarks.isNotEmpty() || matchedHistory.isNotEmpty(),
                 enter = fadeIn(tween(120)),
                 exit = fadeOut(tween(120)),
                 modifier = Modifier
@@ -1756,9 +1766,45 @@ fun BrowserScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 260.dp)
+                            .heightIn(max = 280.dp)
                     ) {
-                        itemsIndexed(matchedHistory, key = { _, h -> h.id }) { _, hItem ->
+                        itemsIndexed(matchedBookmarks, key = { _, b -> "bm_${b.id}" }) { _, bItem ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        hasTypedInAddress = false
+                                        navigateTo(bItem.url)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Star,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFF9800),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = bItem.title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = bItem.url,
+                                        fontSize = 11.sp,
+                                        color = barFg.copy(alpha = 0.55f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        itemsIndexed(matchedHistory, key = { _, h -> "his_${h.id}" }) { _, hItem ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

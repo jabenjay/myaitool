@@ -197,7 +197,7 @@ fun BuiltInVideoPlayerOverlay(
     var aspectMode by remember { mutableStateOf(BrowserVideoAspectMode.FIT) }
     var longPressSeekMode by remember { mutableIntStateOf(0) } // -1 rewind 3x, 1 forward 3x, 0 none
     var wasPlayingBeforeLongPress by remember { mutableStateOf(true) }
-    val danmakuMgr = remember(context) { TvBoxDanmakuManager.getInstance(context) }
+    val danmakuMgr = remember(context) { TvBoxDanmakuManager(context) }
     var danmakuEnabled by remember { mutableStateOf(true) }
     var danmakuComments by remember { mutableStateOf<List<DanmakuComment>>(emptyList()) }
     var showDanmakuSearchDialog by remember { mutableStateOf(false) }

@@ -616,6 +616,7 @@ struct BrowserView: View {
 
     @State private var urlInput: String = ""
     @State private var isEditingAddress = false
+    @State private var hasTypedInAddress = false
     @FocusState private var addressFocused: Bool
 
     @State private var canGoBack = false
@@ -703,7 +704,7 @@ struct BrowserView: View {
                     }
 
                     // 地址输入实时联想浮层
-                    if isEditingAddress && !urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if isEditingAddress && hasTypedInAddress && !urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         suggestionsOverlay
                     }
 
@@ -1296,6 +1297,11 @@ struct BrowserView: View {
                         .foregroundColor(.secondary)
                     TextField("搜索或输入网站名称", text: $urlInput)
                         .focused($addressFocused)
+                        .onChange(of: urlInput) { _, _ in
+                            if addressFocused && isEditingAddress {
+                                hasTypedInAddress = true
+                            }
+                        }
                         .autocapitalization(.none)
                         .disableAutocorrection(true)
                         .keyboardType(.URL)
@@ -1319,6 +1325,7 @@ struct BrowserView: View {
 
                     Button("取消") {
                         urlInput = isBlank ? "" : currentUrl
+                        hasTypedInAddress = false
                         isEditingAddress = false
                         addressFocused = false
                     }
@@ -1327,6 +1334,7 @@ struct BrowserView: View {
                 } else {
                     Button {
                         urlInput = isBlank ? "" : currentUrl
+                        hasTypedInAddress = false
                         isEditingAddress = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                             addressFocused = true

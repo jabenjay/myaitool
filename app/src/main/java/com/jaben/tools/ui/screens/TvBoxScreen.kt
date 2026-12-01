@@ -150,6 +150,11 @@ import com.jaben.tools.data.DanmakuComment
 import com.jaben.tools.data.DanmakuEpisodeResult
 import com.jaben.tools.data.DanmakuSettings
 import com.jaben.tools.data.TvBoxDanmakuManager
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.input.pointer.pointerInput
+import com.jaben.tools.data.GfwRuleManager
+import com.jaben.tools.data.VodEpisode
+import com.jaben.tools.data.VodPlayLine
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -282,7 +287,7 @@ fun TvBoxScreen(
         }
     }
     val dm = remember(downloadManager, context) {
-        downloadManager ?: BrowserDownloadManager(context, ProxyManager(context))
+        downloadManager ?: BrowserDownloadManager(context, ProxyManager(context, GfwRuleManager(context)))
     }
     val allDownloadItems by dm.items.collectAsState()
     var homeTab by remember { mutableIntStateOf(0) } // 0 = 影视库, 1 = 已下载
@@ -1019,10 +1024,10 @@ fun TvBoxScreen(
                                             siteKey = "__local__",
                                             siteName = "本地下载"
                                         )
-                                        val fakeEp = VodEpisode(name = "本地播放", rawUrl = uri)
+                                        val fakeEp = VodEpisode(name = "本地播放", url = uri)
                                         selectedDetail = VodDetail(
                                             item = fakeVod,
-                                            playLines = listOf(VodPlayLine(lineName = "本地文件", episodes = listOf(fakeEp)))
+                                            playLines = listOf(VodPlayLine(flag = "本地文件", episodes = listOf(fakeEp)))
                                         )
                                         currentLineIndex = 0
                                         currentEpisodeIndex = 0
@@ -3018,9 +3023,10 @@ private fun TvBoxEpisodeDownloadDialog(
                                 var enqueued = 0
                                 for (idx in targets) {
                                     val ep = episodes.getOrNull(idx) ?: continue
-                                    val resolved = if (site != null) {
-                                        runCatching { repo.resolvePlayUrl(site, ep.rawUrl) }.getOrNull() ?: ep.rawUrl
-                                    } else ep.rawUrl
+                                    val rawUrl = ep.url.trim()
+                                    val resolved = if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://") && !site?.playUrl.isNullOrBlank()) {
+                                        "${site!!.playUrl}$rawUrl"
+                                    } else rawUrl
                                     if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
                                         val cleanVod = vodName.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
                                         val cleanEp = ep.name.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
