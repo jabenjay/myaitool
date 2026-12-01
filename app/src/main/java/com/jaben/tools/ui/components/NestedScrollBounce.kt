@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 fun Modifier.isolatedVerticalBounce(): Modifier = composed {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val maxBouncePx = with(density) { 20.dp.toPx() }
+    val maxBouncePx = with(density) { 16.dp.toPx() }
     val bounceOffset = remember { Animatable(0f) }
 
     val connection = remember(maxBouncePx) {
@@ -70,7 +70,7 @@ fun Modifier.isolatedVerticalBounce(): Modifier = composed {
                     bounceOffset.animateTo(
                         targetValue = 0f,
                         animationSpec = tween(
-                            durationMillis = 85,
+                            durationMillis = 55,
                             easing = FastOutSlowInEasing
                         )
                     )
