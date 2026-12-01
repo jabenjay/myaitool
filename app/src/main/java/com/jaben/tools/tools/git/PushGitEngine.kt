@@ -733,25 +733,6 @@ class PushGitEngine(private val context: Context) {
         }
     }
 
-    suspend fun cancelWorkflowRun(
-        pat: String,
-        ownerRepoInput: String,
-        runId: Long
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val repo = parseOwnerRepo(ownerRepoInput)
-            val resp = apiRequest(
-                "POST",
-                "https://api.github.com/repos/$repo/actions/runs/$runId/cancel",
-                pat,
-                "{}"
-            )
-            if (resp.code !in 200..299) {
-                throw IllegalStateException("HTTP ${resp.code}: ${resp.body}")
-            }
-        }
-    }
-
     suspend fun getWorkflowRun(
         pat: String,
         ownerRepoInput: String,
