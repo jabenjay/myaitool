@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -682,6 +683,12 @@ fun DownloaderScreen(
                                     selectedTaskIds + task.id
                                 }
                             },
+                            onLongPress = {
+                                if (!isSelectionMode) {
+                                    isSelectionMode = true
+                                }
+                                selectedTaskIds = selectedTaskIds + task.id
+                            },
                             onPause = { engine.pauseTask(task.id) },
                             onResume = { ensureNotifPermission(); engine.resumeTask(task.id) },
                             onDelete = {
@@ -818,12 +825,14 @@ fun DownloaderScreen(
     }
 }
 
+@kotlin.OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun DownloaderTaskCard(
     task: MultiDownloadTask,
     isSelectionMode: Boolean,
     isSelected: Boolean,
     onToggleSelect: () -> Unit,
+    onLongPress: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
@@ -863,10 +872,14 @@ private fun DownloaderTaskCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .liquidGlassSurface(14.dp)
-            .then(
-                if (isSelectionMode) Modifier.clickable { onToggleSelect() }
-                else if (canOpenFile) Modifier.clickable { onOpenFile() }
-                else Modifier
+            .combinedClickable(
+                onClick = {
+                    if (isSelectionMode) onToggleSelect()
+                    else if (canOpenFile) onOpenFile()
+                },
+                onLongClick = {
+                    onLongPress()
+                }
             )
     ) {
         Column(

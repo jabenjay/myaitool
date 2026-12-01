@@ -556,6 +556,12 @@ struct DownloaderView: View {
                 }
             }
         }
+        .onLongPressGesture(minimumDuration: 0.4) {
+            if !isSelectionMode {
+                isSelectionMode = true
+            }
+            selectedTaskIds.insert(task.id)
+        }
     }
 
     private var onlineParsersList: some View {
