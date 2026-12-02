@@ -24,17 +24,41 @@ struct TvBoxSite: Identifiable, Equatable {
     var ext: String = ""
     let playUrl: String
 
+    private var extHttpUrl: String {
+        let t = ext.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tl = t.lowercased()
+        if tl.hasPrefix("http://") || tl.hasPrefix("https://") { return t }
+        if t.hasPrefix("{"), let d = t.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            for k in ["url", "api", "site", "host", "主页url"] {
+                if let v = (obj[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    let vl = v.lowercased()
+                    if vl.hasPrefix("http://") || vl.hasPrefix("https://") { return v }
+                }
+            }
+        }
+        if t.count >= 12 && t.count <= 512 && !t.contains("{") && !t.contains(" "),
+           let decData = Data(base64Encoded: t, options: .ignoreUnknownCharacters),
+           let decStr = String(data: decData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            let dl = decStr.lowercased()
+            if dl.hasPrefix("http://") || dl.hasPrefix("https://") { return decStr }
+        }
+        return ""
+    }
+
     var isAppYsV2: Bool {
+        return api.lowercased().contains("appysv2") && !extHttpUrl.isEmpty
+    }
+
+    var isXbpqOrXyq: Bool {
         let a = api.lowercased()
-        let e = ext.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return a.contains("appysv2") && (e.hasPrefix("http://") || e.hasPrefix("https://"))
+        return (a.contains("xbpq") || a.contains("xyqhiker") || a.contains("xyq")) && !ext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var effectiveApi: String {
         let a = api.trimmingCharacters(in: .whitespacesAndNewlines)
-        let e = ext.trimmingCharacters(in: .whitespacesAndNewlines)
         if a.lowercased().hasPrefix("http://") || a.lowercased().hasPrefix("https://") { return a }
-        if e.lowercased().hasPrefix("http://") || e.lowercased().hasPrefix("https://") { return e }
+        if !extHttpUrl.isEmpty { return extHttpUrl }
         return a
     }
 
@@ -46,6 +70,10 @@ struct TvBoxSite: Identifiable, Equatable {
             api.lowercased().hasPrefix("http://") ||
             api.lowercased().hasPrefix("https://") ||
             ext.lowercased().contains("provide/vod")
+    }
+
+    var isAnySupported: Bool {
+        isHttpDirectSupported || isXbpqOrXyq
     }
 }
 
@@ -283,7 +311,7 @@ final class TvBoxRepository: ObservableObject {
     }
 
     func collectHttpDirectSites(currentSites: [TvBoxSite]) async -> [TvBoxSite] {
-        var result = currentSites.filter { $0.isHttpDirectSupported && $0.searchable }
+        var result = currentSites.filter { $0.isAnySupported && $0.searchable }
         var seen = Set(result.map { $0.effectiveApi })
         for s in Self.builtinDirectCmsSites {
             if seen.insert(s.effectiveApi).inserted {
@@ -300,7 +328,7 @@ final class TvBoxRepository: ObservableObject {
                 cfg = nil
             }
             if let sites = cfg?.sites {
-                for s in sites where s.isHttpDirectSupported && s.searchable {
+                for s in sites where s.isAnySupported && s.searchable {
                     if seen.insert(s.effectiveApi).inserted {
                         result.append(s)
                     }
@@ -334,7 +362,7 @@ final class TvBoxRepository: ObservableObject {
                 return out
             }
             for (sub, cfg) in loadedPairs {
-                for s in cfg.sites where s.isHttpDirectSupported && s.searchable {
+                for s in cfg.sites where s.isAnySupported && s.searchable {
                     if seen.insert(s.effectiveApi).inserted { result.append(s) }
                 }
                 for r in cfg.repos.prefix(6) { multiRepoTargets.append((sub, r)) }
@@ -359,7 +387,7 @@ final class TvBoxRepository: ObservableObject {
                 return out
             }
             for cfg in innerConfigs {
-                for s in cfg.sites where s.isHttpDirectSupported && s.searchable {
+                for s in cfg.sites where s.isAnySupported && s.searchable {
                     if seen.insert(s.effectiveApi).inserted { result.append(s) }
                 }
                 if result.count >= 240 { break }
@@ -386,7 +414,7 @@ final class TvBoxRepository: ObservableObject {
         threads: Int? = nil,
         onPartial: (@MainActor @Sendable ([VodItem]) -> Void)? = nil
     ) async -> [VodItem] {
-        let targets = Array(sites.filter { $0.isHttpDirectSupported && $0.searchable }.prefix(240))
+        let targets = Array(sites.filter { $0.isAnySupported && $0.searchable }.prefix(240))
         guard !targets.isEmpty else { return [] }
         let limit = max(32, min(64, threads ?? searchThreads))
         let normKw = normalizeSearchText(keyword)
@@ -963,7 +991,10 @@ final class TvBoxRepository: ObservableObject {
     // MARK: - Site VOD Fetching
 
     func fetchHomeAndCategories(site: TvBoxSite, timeout: TimeInterval = 8) async throws -> ([VodCategory], [VodItem]) {
-        guard site.isHttpDirectSupported else {
+        if !site.isHttpDirectSupported {
+            if site.isXbpqOrXyq, let res = await xbpqHome(site: site) {
+                return res
+            }
             throw NSError(domain: "TvBox", code: -3, userInfo: [NSLocalizedDescriptionKey: "站点「\(site.name)」为插件扩展源"])
         }
         if site.isAppYsV2 {
@@ -985,7 +1016,10 @@ final class TvBoxRepository: ObservableObject {
     }
 
     func fetchCategoryPage(site: TvBoxSite, typeId: String, page: Int = 1) async -> [VodItem] {
-        guard site.isHttpDirectSupported else { return [] }
+        if !site.isHttpDirectSupported {
+            if site.isXbpqOrXyq { return await xbpqCategory(site: site, tid: typeId, page: page) }
+            return []
+        }
         let enc = typeId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? typeId
         if site.isAppYsV2 {
             let base = site.effectiveApi.hasSuffix("/") ? site.effectiveApi : site.effectiveApi + "/"
@@ -1002,7 +1036,16 @@ final class TvBoxRepository: ObservableObject {
     }
 
     func searchSite(site: TvBoxSite, keyword: String, page: Int = 1) async -> [VodItem] {
-        guard site.isHttpDirectSupported, site.searchable else { return [] }
+        guard site.isAnySupported, site.searchable else { return [] }
+        if !site.isHttpDirectSupported {
+            if site.isXbpqOrXyq {
+                let start = Date()
+                let items = await xbpqSearch(site: site, keyword: keyword)
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                return items.map { var copy = $0; copy.latencyMs = ms; return copy }
+            }
+            return []
+        }
         let wd = keyword.trimmingCharacters(in: .whitespacesAndNewlines).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
         let start = Date()
         if site.isAppYsV2 {
@@ -1179,6 +1222,12 @@ final class TvBoxRepository: ObservableObject {
     }
 
     func fetchVodDetail(site: TvBoxSite, vodId: String) async throws -> VodDetail {
+        if !site.isHttpDirectSupported {
+            if site.isXbpqOrXyq, let d = await xbpqDetail(site: site, vodId: vodId) {
+                return d
+            }
+            throw NSError(domain: "TvBox", code: -4, userInfo: [NSLocalizedDescriptionKey: "未获取到插件影片详情"])
+        }
         let enc = vodId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? vodId
         if site.isAppYsV2 {
             let base = site.effectiveApi.hasSuffix("/") ? site.effectiveApi : site.effectiveApi + "/"
@@ -1344,6 +1393,148 @@ final class TvBoxRepository: ObservableObject {
             siteName: site.name,
             siteApi: site.effectiveApi
         )
+    }
+
+
+
+    // MARK: - XBPQ / XYQHiker 规则解析引擎 (iOS)
+
+    private func loadRuleJSON(site: TvBoxSite) async -> [String: Any]? {
+        var raw = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.lowercased().hasPrefix("http://") || raw.lowercased().hasPrefix("https://") {
+            raw = (try? await httpGetText(urlStr: raw, timeout: 6)) ?? ""
+        }
+        guard let d = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        return obj
+    }
+
+    private func extractByRule(_ html: String, rule: String) -> String {
+        guard !rule.isEmpty else { return "" }
+        let parts = rule.components(separatedBy: "&&")
+        if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
+           let sRange = html.range(of: parts[0]),
+           let eRange = html.range(of: parts[1], range: sRange.upperBound..<html.endIndex) {
+            let sub = String(html[sRange.upperBound..<eRange.lowerBound])
+            return sub.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
+    }
+
+    private func extractAllByRule(_ html: String, rule: String) -> [String] {
+        guard !rule.isEmpty else { return [] }
+        let parts = rule.components(separatedBy: "&&")
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return [] }
+        var out: [String] = []
+        var cur = html.startIndex
+        while cur < html.endIndex {
+            guard let sRange = html.range(of: parts[0], range: cur..<html.endIndex),
+                  let eRange = html.range(of: parts[1], range: sRange.upperBound..<html.endIndex) else { break }
+            out.append(String(html[sRange.upperBound..<eRange.lowerBound]))
+            cur = eRange.upperBound
+        }
+        return out
+    }
+
+    private func resolveRuleURL(base: String, rel: String) -> String {
+        let c = rel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if c.lowercased().hasPrefix("http://") || c.lowercased().hasPrefix("https://") { return c }
+        if let b = URL(string: base), let u = URL(string: c, relativeTo: b) { return u.absoluteString }
+        return c
+    }
+
+    private func parseRuleVodBlocks(html: String, baseUrl: String, rule: [String: Any], site: TvBoxSite) -> [VodItem] {
+        guard !html.isEmpty else { return [] }
+        let arrRule = (rule["数组"] as? String) ?? (rule["搜索数组"] as? String) ?? ""
+        let blocks = extractAllByRule(html, rule: arrRule)
+        let titleRule = (rule["标题"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "title=\"&&\""
+        let linkRule = (rule["链接"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "href=\"&&\""
+        let picRule = (rule["图片"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "data-original=\"&&\""
+        let remarkRule = (rule["副标题"] as? String) ?? ""
+        return blocks.compactMap { blk in
+            let name = extractByRule(blk, rule: titleRule)
+            let link = extractByRule(blk, rule: linkRule)
+            guard !name.isEmpty, !link.isEmpty else { return nil }
+            let picRaw = extractByRule(blk, rule: picRule)
+            let pic = picRaw.isEmpty ? "" : resolveRuleURL(base: baseUrl, rel: picRaw)
+            return VodItem(
+                vodId: resolveRuleURL(base: baseUrl, rel: link),
+                vodName: name,
+                vodPic: pic,
+                vodRemarks: extractByRule(blk, rule: remarkRule),
+                vodYear: "", vodArea: "", vodActor: "", vodContent: "", typeName: "",
+                siteKey: site.key, siteName: site.name, siteApi: site.effectiveApi
+            )
+        }
+    }
+
+    private func xbpqHome(site: TvBoxSite) async -> ([VodCategory], [VodItem])? {
+        guard let rule = await loadRuleJSON(site: site) else { return nil }
+        let homeUrl = ((rule["主页url"] as? String) ?? (rule["首页url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard homeUrl.lowercased().hasPrefix("http") else { return nil }
+        let cats: [VodCategory] = ((rule["分类"] as? String) ?? "")
+            .split(separator: "#")
+            .compactMap { part in
+                let segs = part.split(separator: "$", maxSplits: 1).map(String.init)
+                guard segs.count == 2 else { return nil }
+                return VodCategory(typeId: segs[1].trimmingCharacters(in: .whitespacesAndNewlines),
+                                   typeName: segs[0].trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        let html = (try? await httpGetText(urlStr: homeUrl, timeout: 7)) ?? ""
+        return (cats, parseRuleVodBlocks(html: html, baseUrl: homeUrl, rule: rule, site: site))
+    }
+
+    private func xbpqCategory(site: TvBoxSite, tid: String, page: Int) async -> [VodItem] {
+        guard let rule = await loadRuleJSON(site: site),
+              let tpl = (rule["分类url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !tpl.isEmpty else { return [] }
+        let url = tpl.replacingOccurrences(of: "{cateId}", with: tid).replacingOccurrences(of: "{catePg}", with: "\(page)")
+        let html = (try? await httpGetText(urlStr: url, timeout: 7)) ?? ""
+        return parseRuleVodBlocks(html: html, baseUrl: url, rule: rule, site: site)
+    }
+
+    private func xbpqSearch(site: TvBoxSite, keyword: String) async -> [VodItem] {
+        guard let rule = await loadRuleJSON(site: site),
+              let tpl = (rule["搜索url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !tpl.isEmpty else { return [] }
+        let wd = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
+        let url = tpl.replacingOccurrences(of: "{wd}", with: wd).replacingOccurrences(of: "{pg}", with: "1")
+        let html = (try? await httpGetText(urlStr: url, timeout: 5)) ?? ""
+        return parseRuleVodBlocks(html: html, baseUrl: url, rule: rule, site: site)
+    }
+
+    private func xbpqDetail(site: TvBoxSite, vodId: String) async -> VodDetail? {
+        guard let rule = await loadRuleJSON(site: site) else { return nil }
+        let homeUrl = ((rule["主页url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = vodId.lowercased().hasPrefix("http") ? vodId : resolveRuleURL(base: homeUrl, rel: vodId)
+        let html = (try? await httpGetText(urlStr: url, timeout: 7)) ?? ""
+        guard !html.isEmpty else { return nil }
+        let lineBlocks = extractAllByRule(html, rule: (rule["播放数组"] as? String) ?? "")
+        let flagNames = extractAllByRule(html, rule: (rule["线路数组"] as? String) ?? "").map {
+            $0.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let epRule = (rule["播放列表"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "<a&&</a>"
+        let lines: [VodPlayLine] = lineBlocks.enumerated().compactMap { idx, blk in
+            let eps: [VodEpisode] = extractAllByRule(blk, rule: epRule).compactMap { a in
+                let href = extractByRule(a, rule: "href=\"&&\"")
+                let epName = a.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !href.isEmpty else { return nil }
+                return VodEpisode(name: epName.isEmpty ? "正片" : epName, url: resolveRuleURL(base: url, rel: href))
+            }
+            guard !eps.isEmpty else { return nil }
+            let flag = idx < flagNames.count && !flagNames[idx].isEmpty ? flagNames[idx] : "线路 \(idx + 1)"
+            return VodPlayLine(flag: flag, episodes: eps)
+        }
+        guard !lines.isEmpty else { return nil }
+        let title = extractByRule(html, rule: "<h1&&</h1>")
+        let item = VodItem(
+            vodId: vodId, vodName: title.isEmpty ? site.name : title,
+            vodPic: "", vodRemarks: "", vodYear: "", vodArea: "", vodActor: "", vodContent: "", typeName: "",
+            siteKey: site.key, siteName: site.name, siteApi: site.effectiveApi
+        )
+        return VodDetail(item: item, playLines: lines)
     }
 
     private func parsePlayLines(playFrom: String, playUrl: String) -> [VodPlayLine] {

@@ -8,3 +8,6 @@
 
 -keep class com.jcraft.jsch.** { *; }
 -dontwarn com.jcraft.jsch.**
+
+-keep class com.github.catvod.** { *; }
+-dontwarn com.github.catvod.**

@@ -1,4 +1,5 @@
-# Android 更新日志 (v150)
+# Android 更新日志 (v153)
 
-### 修复
-- **修复 Android CI 编译报错**：`BrowserDownloadManager.kt` 补全 `android.net.Uri.fromFile(destFile)` 限定名，并为 `TvBoxEpisodeDownloadDialog` 补充 `showInGallery` 参数传递。
+### 优化与修复
+- **大幅提升剧集提前缓冲能力**：`DefaultLoadControl` 预缓冲时长提升至 `180s ~ 600s`（最多提前缓存 10 分钟后续分片）并保留 30s 回看缓冲，显著减少播放途中卡顿转圈。
+- **修复缓冲完成后不自动继续播放的问题**：状态轮询只要检测到 `STATE_READY` 且未手动暂停，即自动恢复 `playWhenReady = true` 并调用 `play()`。

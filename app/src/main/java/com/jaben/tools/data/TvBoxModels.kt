@@ -1,5 +1,8 @@
 package com.jaben.tools.data
 
+import android.util.Base64
+import org.json.JSONObject
+
 data class TvBoxSubscription(
     val id: String,
     val name: String,
@@ -22,18 +25,58 @@ data class TvBoxSite(
     val filterable: Boolean = false,
     val ext: String = "",
     val playUrl: String = "",
-    val categories: List<String> = emptyList()
+    val categories: List<String> = emptyList(),
+    val jar: String = ""
 ) {
+    private val extHttpUrl: String
+        get() {
+            val t = ext.trim()
+            if (t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true)) {
+                return t
+            }
+            if (t.startsWith("{")) {
+                val u = runCatching {
+                    val o = JSONObject(t)
+                    listOf("url", "api", "site", "host", "主页url")
+                        .firstNotNullOfOrNull { k ->
+                            o.optString(k).trim().takeIf {
+                                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+                            }
+                        }
+                }.getOrNull()
+                if (!u.isNullOrBlank()) return u
+            }
+            if (t.length in 12..512 && !t.contains("{") && !t.contains(" ")) {
+                val decoded = runCatching {
+                    String(Base64.decode(t, Base64.DEFAULT), Charsets.UTF_8).trim()
+                }.getOrNull()
+                if (!decoded.isNullOrBlank() &&
+                    (decoded.startsWith("http://", ignoreCase = true) || decoded.startsWith("https://", ignoreCase = true))
+                ) {
+                    return decoded
+                }
+            }
+            return ""
+        }
+
     val effectiveApi: String
         get() = when {
             api.startsWith("http://", ignoreCase = true) || api.startsWith("https://", ignoreCase = true) -> api
-            ext.startsWith("http://", ignoreCase = true) || ext.startsWith("https://", ignoreCase = true) -> ext
+            extHttpUrl.isNotEmpty() -> extHttpUrl
             else -> api
         }
 
     val isAppYsV2: Boolean
-        get() = api.contains("appysv2", ignoreCase = true) &&
-            (ext.trim().startsWith("http://", ignoreCase = true) || ext.trim().startsWith("https://", ignoreCase = true))
+        get() = api.contains("appysv2", ignoreCase = true) && extHttpUrl.isNotEmpty()
+
+    val isXbpqOrXyq: Boolean
+        get() {
+            val a = api.lowercase()
+            return (a.contains("xbpq") || a.contains("xyqhiker") || a.contains("xyq")) && ext.trim().isNotEmpty()
+        }
+
+    val isSpiderPlugin: Boolean
+        get() = api.trim().startsWith("csp_", ignoreCase = true)
 
     val isHttpDirectSupported: Boolean
         get() = isAppYsV2 || ((type == 0 || type == 1 || type == 4 ||
@@ -41,6 +84,9 @@ data class TvBoxSite(
             api.startsWith("https://", ignoreCase = true) ||
             ext.contains("provide/vod", ignoreCase = true)) &&
             effectiveApi.startsWith("http", ignoreCase = true))
+
+    val isAnySupported: Boolean
+        get() = isHttpDirectSupported || isSpiderPlugin || isXbpqOrXyq
 }
 
 data class TvBoxParse(
@@ -59,7 +105,8 @@ data class TvBoxParsedConfig(
     val sites: List<TvBoxSite> = emptyList(),
     val parses: List<TvBoxParse> = emptyList(),
     val lives: List<TvBoxLive> = emptyList(),
-    val wallpaper: String = ""
+    val wallpaper: String = "",
+    val spider: String = ""
 )
 
 data class VodCategory(

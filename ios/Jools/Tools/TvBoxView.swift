@@ -369,10 +369,21 @@ struct TvBoxView: View {
         if !userPaused && sniffingURL == nil && !resolvedStreamURL.isEmpty && longPressSeekMode == 0,
            let item = player.currentItem, item.status == .readyToPlay {
             let notEnded = durationSec <= 0 || currentTimeSec < durationSec - 1.5
-            if player.timeControlStatus == .paused && notEnded {
-                if item.isPlaybackLikelyToKeepUp {
+            let bufferedAhead: Double = {
+                for r in item.loadedTimeRanges {
+                    let tr = r.timeRangeValue
+                    let start = CMTimeGetSeconds(tr.start)
+                    let end = start + CMTimeGetSeconds(tr.duration)
+                    if currentTimeSec >= start - 0.5 && currentTimeSec <= end {
+                        return max(0, end - currentTimeSec)
+                    }
+                }
+                return 0
+            }()
+            if player.timeControlStatus != .playing && notEnded {
+                if item.isPlaybackLikelyToKeepUp || bufferedAhead >= 2.5 {
                     player.playImmediately(atRate: playbackRate)
-                } else {
+                } else if player.timeControlStatus == .paused {
                     player.play()
                 }
             }
@@ -518,9 +529,9 @@ struct TvBoxView: View {
                                         .lineLimit(1)
                                         .foregroundColor(activeSite?.key == site.key ? .accentColor : .primary)
                                     Spacer()
-                                    Text(site.isHttpDirectSupported ? "直连" : "插件")
+                                    Text(site.isAnySupported ? "直连" : "插件")
                                         .font(.system(size: 10, weight: .medium))
-                                        .foregroundColor(site.isHttpDirectSupported ? .accentColor : .secondary)
+                                        .foregroundColor(site.isAnySupported ? .accentColor : .secondary)
                                 }
                             }
                         }
@@ -1977,7 +1988,7 @@ struct TvBoxView: View {
         Task {
             isLoadingVod = true
             vodMessage = nil
-            if site.isHttpDirectSupported {
+            if site.isAnySupported {
                 do {
                     let (cats, items) = try await repo.fetchHomeAndCategories(site: site)
                     categories = cats
@@ -2002,7 +2013,7 @@ struct TvBoxView: View {
         selectedCategoryId = cat.typeId
         Task {
             isLoadingVod = true
-            if activeSite?.isHttpDirectSupported == true, let site = activeSite {
+            if activeSite?.isAnySupported == true, let site = activeSite {
                 vodItems = await repo.fetchCategoryPage(site: site, typeId: cat.typeId, page: 1)
             } else {
                 vodItems = await repo.fetchDoubanHot(type: cat.typeId)
@@ -2029,7 +2040,7 @@ struct TvBoxView: View {
             let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
             for s in httpSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
             let orderedSites: [TvBoxSite]
-            if let cur = activeSite, cur.isHttpDirectSupported {
+            if let cur = activeSite, cur.isAnySupported {
                 orderedSites = [cur] + httpSites.filter { $0.key != cur.key }
             } else {
                 orderedSites = httpSites
@@ -2644,7 +2655,7 @@ struct TvBoxView: View {
             asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         }
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 30.0
+        item.preferredForwardBufferDuration = 600.0
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         player.automaticallyWaitsToMinimizeStalling = true
         player.replaceCurrentItem(with: item)

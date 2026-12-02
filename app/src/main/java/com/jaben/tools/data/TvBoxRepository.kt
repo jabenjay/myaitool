@@ -36,6 +36,8 @@ class TvBoxRepository(context: Context) {
     private val prefs = context.getSharedPreferences("jools_tvbox_repo", Context.MODE_PRIVATE)
 
     private val appContext = context.applicationContext
+    private val spiderManager by lazy { TvBoxSpiderManager(appContext) }
+    private val siteSpiderJarMap = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private val searchLogBuffer = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val searchLogTimeFmt = java.text.SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT)
@@ -257,7 +259,7 @@ class TvBoxRepository(context: Context) {
     suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> = withContext(Dispatchers.IO) {
         val result = mutableListOf<TvBoxSite>()
         val seenKeys = mutableSetOf<String>()
-        currentSites.filter { it.isHttpDirectSupported && it.searchable }.forEach { s ->
+        currentSites.filter { it.isAnySupported && it.searchable }.forEach { s ->
             if (seenKeys.add(s.effectiveApi)) result.add(s)
         }
         BUILTIN_DIRECT_CMS_SITES.forEach { s ->
@@ -273,7 +275,7 @@ class TvBoxRepository(context: Context) {
                 uncachedSubs.add(sub)
                 null
             }
-            cfg?.sites?.filter { it.isHttpDirectSupported && it.searchable }?.forEach { s ->
+            cfg?.sites?.filter { it.isAnySupported && it.searchable }?.forEach { s ->
                 if (seenKeys.add(s.effectiveApi)) {
                     result.add(s)
                 }
@@ -308,7 +310,7 @@ class TvBoxRepository(context: Context) {
             jobs.forEach { it.cancel() }
             ch.close()
             for ((sub, cfg) in loadedPairs) {
-                cfg.sites.filter { it.isHttpDirectSupported && it.searchable }.forEach { s ->
+                cfg.sites.filter { it.isAnySupported && it.searchable }.forEach { s ->
                     if (seenKeys.add(s.effectiveApi)) result.add(s)
                 }
                 cfg.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
@@ -335,7 +337,7 @@ class TvBoxRepository(context: Context) {
             jobs.forEach { it.cancel() }
             ch.close()
             for (cfg in innerConfigs) {
-                cfg.sites.filter { it.isHttpDirectSupported && it.searchable }.forEach { s ->
+                cfg.sites.filter { it.isAnySupported && it.searchable }.forEach { s ->
                     if (seenKeys.add(s.effectiveApi)) result.add(s)
                 }
                 if (result.size >= 240) break
@@ -693,9 +695,11 @@ class TvBoxRepository(context: Context) {
                     is JSONObject -> extVal.toString()
                     else -> ""
                 }
+                val jar = so.optString("jar").trim()
+                val siteKey = key.ifBlank { "site_$i" }
                 sites.add(
                     TvBoxSite(
-                        key = key.ifBlank { "site_$i" },
+                        key = siteKey,
                         name = name,
                         type = type,
                         api = api,
@@ -704,7 +708,8 @@ class TvBoxRepository(context: Context) {
                         filterable = so.optInt("filterable", 0) != 0,
                         ext = extStr,
                         playUrl = so.optString("playUrl").trim(),
-                        categories = cats
+                        categories = cats,
+                        jar = jar
                     )
                 )
             }
@@ -733,12 +738,20 @@ class TvBoxRepository(context: Context) {
             }
         }
 
+        val spider = obj.optString("spider").trim()
+        if (spider.isNotBlank()) {
+            sites.forEach { s ->
+                val effectiveJar = s.jar.ifBlank { spider }
+                if (effectiveJar.isNotBlank()) siteSpiderJarMap[s.key] = effectiveJar
+            }
+        }
         return TvBoxParsedConfig(
             repos = repos,
             sites = sites,
             parses = parses,
             lives = lives,
-            wallpaper = obj.optString("wallpaper").trim()
+            wallpaper = obj.optString("wallpaper").trim(),
+            spider = spider
         )
     }
 
@@ -749,7 +762,12 @@ class TvBoxRepository(context: Context) {
         fastTimeout: Boolean = false
     ): Pair<List<VodCategory>, List<VodItem>> {
         if (!site.isHttpDirectSupported) {
-            throw IllegalStateException("站点「${site.name}」为插件扩展源 (type=${site.type})，请切换到 HTTP/CMS 站点或添加 JSON 源")
+            if (site.isAnySupported) {
+                val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
+                val res = spiderManager.homeContent(site, jarUrl)
+                if (res != null) return res
+            }
+            throw IllegalStateException("站点「${site.name}」插件加载失败或暂不支持当前规则 (type=${site.type})")
         }
         val cMs = if (fastTimeout) 3_000 else 8_000
         val rMs = if (fastTimeout) 4_000 else 12_000
@@ -767,7 +785,13 @@ class TvBoxRepository(context: Context) {
     }
 
     suspend fun fetchCategoryPage(site: TvBoxSite, typeId: String, page: Int): List<VodItem> {
-        if (!site.isHttpDirectSupported) return emptyList()
+        if (!site.isHttpDirectSupported) {
+            if (site.isAnySupported) {
+                val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
+                return spiderManager.categoryContent(site, jarUrl, typeId, page).orEmpty()
+            }
+            return emptyList()
+        }
         val q = if (typeId.isBlank()) "ac=detail&pg=$page" else "ac=detail&t=${URLEncoder.encode(typeId, "UTF-8")}&pg=$page"
         val raw = runCatching { httpGetText(appendQuery(site.effectiveApi, q)) }.getOrNull().orEmpty()
         val items = parseVodList(raw, site)
@@ -864,7 +888,7 @@ class TvBoxRepository(context: Context) {
         threads: Int = getSearchThreads(),
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
-        val targets = sites.filter { it.isHttpDirectSupported && it.searchable }.take(240)
+        val targets = sites.filter { it.isAnySupported && it.searchable }.take(240)
         appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=${threads.coerceIn(32, 64)}")
         if (targets.isEmpty()) return@withContext emptyList()
         val effectiveThreads = threads.coerceIn(32, 64)
@@ -912,9 +936,19 @@ class TvBoxRepository(context: Context) {
     }
 
     suspend fun searchSite(site: TvBoxSite, keyword: String, page: Int = 1): List<VodItem> {
-        if (!site.isHttpDirectSupported || !site.searchable) return emptyList()
-        val wd = URLEncoder.encode(keyword.trim(), "UTF-8")
+        if (!site.isAnySupported || !site.searchable) return emptyList()
         val startMs = System.currentTimeMillis()
+        if (!site.isHttpDirectSupported) {
+            val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
+            val res = runCatching { spiderManager.searchContent(site, jarUrl, keyword.trim()) }
+            val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+            val items = res.getOrDefault(emptyList())
+            if (items.isNotEmpty()) {
+                appendSearchLog("[OK-JAR] ${site.name} -> ${items.size}条 (${ms}ms)")
+            }
+            return items.map { it.copy(latencyMs = ms) }
+        }
+        val wd = URLEncoder.encode(keyword.trim(), "UTF-8")
         if (site.isAppYsV2) {
             val base = if (site.effectiveApi.endsWith("/")) site.effectiveApi else "${site.effectiveApi}/"
             val res = runCatching {
@@ -1125,9 +1159,20 @@ class TvBoxRepository(context: Context) {
         ranked
     }
 
+    suspend fun resolveSpiderPlayUrl(site: TvBoxSite, flag: String, id: String): String? {
+        if (site.isHttpDirectSupported) return null
+        val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
+        return spiderManager.playerContent(site, jarUrl, flag, id)
+    }
+
     suspend fun fetchVodDetail(site: TvBoxSite, vodId: String): VodDetail {
         if (!site.isHttpDirectSupported) {
-            throw IllegalStateException("该站点不支持 HTTP 直连详情")
+            if (site.isAnySupported) {
+                val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
+                val spDetail = spiderManager.detailContent(site, jarUrl, vodId)
+                if (spDetail != null) return spDetail
+            }
+            throw IllegalStateException("该插件站点暂未返回详情")
         }
         if (site.isAppYsV2) {
             val base = if (site.effectiveApi.endsWith("/")) site.effectiveApi else "${site.effectiveApi}/"

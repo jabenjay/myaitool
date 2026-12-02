@@ -171,7 +171,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.jaben.tools.data.DanmakuAnimeResult
@@ -346,10 +348,13 @@ fun TvBoxScreen(
             .setConnectTimeoutMs(8_000)
             .setReadTimeoutMs(12_000)
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(45_000, 120_000, 1_000, 2_000)
-            .setBackBuffer(15_000, true)
+            .setBufferDurationsMs(180_000, 600_000, 1_000, 2_000)
+            .setBackBuffer(30_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
@@ -358,6 +363,7 @@ fun TvBoxScreen(
             .build()
             .apply {
                 playWhenReady = true
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
             }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -479,7 +485,7 @@ fun TvBoxScreen(
         scope.launch {
             isLoadingVod = true
             vodMessage = null
-            if (site.isHttpDirectSupported) {
+            if (site.isAnySupported) {
                 val res = runCatching { repo.fetchHomeAndCategories(site) }
                 if (res.isSuccess) {
                     val (cats, items) = res.getOrThrow()
@@ -727,9 +733,30 @@ fun TvBoxScreen(
         failoverJob?.cancel()
 
         val rawUrl = ep.url.trim()
+        val curPlaySite = parsedConfig?.sites?.firstOrNull { it.key == detail.item.siteKey }
+            ?: knownSitesByKey[detail.item.siteKey]
+            ?: activeSite
         if (detail.item.siteKey == "__local__" || isDirectMediaUrl(rawUrl)) {
             sniffingWebUrl = null
             resolvedStreamUrl = if (rawUrl.startsWith("/")) android.net.Uri.fromFile(java.io.File(rawUrl)).toString() else rawUrl
+        } else if (curPlaySite != null && curPlaySite.isSpiderPlugin && !curPlaySite.isHttpDirectSupported) {
+            sharedExoPlayer.stop()
+            sharedExoPlayer.clearMediaItems()
+            resolvedStreamUrl = ""
+            sniffingWebUrl = null
+            val lineFlag = lines[safeLine].flag
+            scope.launch {
+                val spUrl = repo.resolveSpiderPlayUrl(curPlaySite, lineFlag, rawUrl)
+                if (activePlaybackToken == token) {
+                    if (!spUrl.isNullOrBlank()) {
+                        resolvedStreamUrl = spUrl
+                    } else {
+                        val parsePrefix = parsedConfig?.parses?.firstOrNull { it.type == 0 || it.type == 1 }?.url
+                            ?: curPlaySite.playUrl.takeIf { it.isNotBlank() }
+                        sniffingWebUrl = if (!parsePrefix.isNullOrBlank() && !rawUrl.startsWith(parsePrefix)) "$parsePrefix$rawUrl" else rawUrl
+                    }
+                }
+            }
         } else {
             val parsePrefix = parsedConfig?.parses?.firstOrNull { it.type == 0 || it.type == 1 }?.url
                 ?: activeSite?.playUrl?.takeIf { it.isNotBlank() }
@@ -1014,7 +1041,7 @@ fun TvBoxScreen(
             val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
             httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
             val cur = activeSite
-            val orderedSites = if (cur != null && cur.isHttpDirectSupported) {
+            val orderedSites = if (cur != null && cur.isAnySupported) {
                 listOf(cur) + httpSites.filterNot { it.key == cur.key }
             } else {
                 httpSites
@@ -2139,7 +2166,7 @@ fun TvBoxScreen(
                                                     currentPage = 1
                                                     scope.launch {
                                                         isLoadingVod = true
-                                                        if (activeSite?.isHttpDirectSupported == true) {
+                                                        if (activeSite?.isAnySupported == true) {
                                                             vodItems = repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
                                                         } else {
                                                             vodItems = repo.fetchDoubanHot(cat.typeId)
@@ -2377,7 +2404,7 @@ fun TvBoxScreen(
                                                     currentPage = 1
                                                     scope.launch {
                                                         isLoadingVod = true
-                                                        vodItems = if (activeSite?.isHttpDirectSupported == true) {
+                                                        vodItems = if (activeSite?.isAnySupported == true) {
                                                             repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
                                                         } else {
                                                             repo.fetchDoubanHot(cat.typeId)
@@ -2959,7 +2986,7 @@ private fun TvBoxPlayerSection(
                 durationMs = dur
                 barSliderRatio = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
             }
-            if (!latestUserPaused && !exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY && !exoPlayer.playWhenReady && streamUrl.isNotBlank() && !isSniffing) {
+            if (!latestUserPaused && !exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY && streamUrl.isNotBlank() && !isSniffing && !isBarSeeking && !isHorizontalDragging) {
                 exoPlayer.playWhenReady = true
                 exoPlayer.play()
             }
@@ -3858,6 +3885,7 @@ private fun TvBoxSettingsDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
+                            .verticalScroll(rememberScrollState())
                             .padding(vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
