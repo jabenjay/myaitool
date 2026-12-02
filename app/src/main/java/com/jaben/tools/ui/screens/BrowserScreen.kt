@@ -2931,7 +2931,7 @@ fun BrowserScreen(
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Delete,
+                                            imageVector = Icons.Rounded.DeleteOutline,
                                             contentDescription = "删除",
                                             tint = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.size(16.dp)
