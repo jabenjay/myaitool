@@ -3,6 +3,8 @@ package com.jaben.tools.data
 import android.content.Context
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -208,10 +210,13 @@ class TvBoxRepository(context: Context) {
     }
 
     suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> {
-        val result = currentSites.filter { it.isHttpDirectSupported && it.searchable }.toMutableList()
-        val seenKeys = result.map { it.effectiveApi }.toMutableSet()
-        // 优先保证内置高可用直连采集站靠前，确保搜索秒出结果且覆盖面广
+        val result = mutableListOf<TvBoxSite>()
+        val seenKeys = mutableSetOf<String>()
+        // 优先保证内置高可用直连采集站排在最前，确保搜索 0.5 秒内必出结果
         BUILTIN_DIRECT_CMS_SITES.forEach { s ->
+            if (seenKeys.add(s.effectiveApi)) result.add(s)
+        }
+        currentSites.filter { it.isHttpDirectSupported && it.searchable }.forEach { s ->
             if (seenKeys.add(s.effectiveApi)) result.add(s)
         }
         val subs = getSubscriptions()
@@ -239,43 +244,21 @@ class TvBoxRepository(context: Context) {
             }
         }
 
-        // 并发快速拉取未缓存订阅及多仓子仓（最多等 3.5 秒），确保所有单仓与多仓源站点全部参与搜索
-        if (uncachedSubs.isNotEmpty() && result.size < 240) {
-            val loadedPairs = withTimeoutOrNull(3_500L) {
-                coroutineScope {
-                    uncachedSubs.map { sub ->
-                        async(Dispatchers.IO) {
-                            sub to runCatching { loadConfig(sub) }.getOrNull()
-                        }
-                    }.awaitAll()
+        // 已有缓存/内置站点时直接秒开搜索，同时在后台异步预热未缓存订阅与多仓子仓供后续搜索使用
+        if (uncachedSubs.isNotEmpty() || multiRepoTargets.isNotEmpty()) {
+            kotlinx.coroutines.CoroutineScope(searchDispatcher).launch {
+                uncachedSubs.take(8).forEach { sub ->
+                    val cfg = runCatching { loadConfig(sub) }.getOrNull()
+                    cfg?.repos?.take(4)?.forEach { r ->
+                        runCatching { loadConfig(sub, overrideUrl = r.url) }
+                    }
                 }
-            }.orEmpty()
-            for ((sub, cfg) in loadedPairs) {
-                cfg?.sites?.filter { it.isHttpDirectSupported && it.searchable }?.forEach { s ->
-                    if (seenKeys.add(s.effectiveApi)) result.add(s)
+                multiRepoTargets.distinctBy { it.second.url }.take(8).forEach { (sub, r) ->
+                    runCatching { loadConfig(sub, overrideUrl = r.url) }
                 }
-                cfg?.repos?.take(6)?.forEach { r -> multiRepoTargets.add(sub to r) }
-                if (result.size >= 240) break
             }
         }
-        if (multiRepoTargets.isNotEmpty() && result.size < 240) {
-            val innerConfigs = withTimeoutOrNull(3_000L) {
-                coroutineScope {
-                    multiRepoTargets.distinctBy { it.second.url }.take(12).map { (sub, repoEntry) ->
-                        async(Dispatchers.IO) {
-                            runCatching { loadConfig(sub, overrideUrl = repoEntry.url) }.getOrNull()
-                        }
-                    }.awaitAll()
-                }
-            }.orEmpty()
-            for (cfg in innerConfigs) {
-                cfg?.sites?.filter { it.isHttpDirectSupported && it.searchable }?.forEach { s ->
-                    if (seenKeys.add(s.effectiveApi)) result.add(s)
-                }
-                if (result.size >= 240) break
-            }
-        }
-        return result.take(240)
+        return result.take(100)
     }
 
     fun getCachedConfig(subId: String): TvBoxParsedConfig? {
@@ -353,20 +336,25 @@ class TvBoxRepository(context: Context) {
         }
     }
 
-    private fun httpGetBytesOnce(
+    private fun httpGetBytesWithUa(
         rawUrl: String,
         connectTimeoutMs: Int,
-        readTimeoutMs: Int
-    ): ByteArray {
+        readTimeoutMs: Int,
+        userAgent: String
+    ): Pair<Int, ByteArray?> {
         var current = normalizeIdnUrl(rawUrl)
         var redirects = 0
         while (redirects < 5) {
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                if (this is javax.net.ssl.HttpsURLConnection) {
+                    tvBoxSslSocketFactory?.let { sslSocketFactory = it }
+                    hostnameVerifier = tvBoxHostnameVerifier
+                }
                 requestMethod = "GET"
                 instanceFollowRedirects = false
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
-                setRequestProperty("User-Agent", "okhttp/3.12.11")
+                setRequestProperty("User-Agent", userAgent)
                 setRequestProperty("Accept", "*/*")
             }
             try {
@@ -380,14 +368,34 @@ class TvBoxRepository(context: Context) {
                     }
                 }
                 if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code")
+                    return code to null
                 }
-                return conn.inputStream.use { it.readBytes() }
+                return code to conn.inputStream.use { it.readBytes() }
             } finally {
                 conn.disconnect()
             }
         }
         throw IllegalStateException("重定向次数过多")
+    }
+
+    private fun httpGetBytesOnce(
+        rawUrl: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int
+    ): ByteArray {
+        val (code1, bytes1) = httpGetBytesWithUa(rawUrl, connectTimeoutMs, readTimeoutMs, "okhttp/3.12.11")
+        if (bytes1 != null) return bytes1
+        if (code1 == 403 || code1 == 404) {
+            val (code2, bytes2) = httpGetBytesWithUa(
+                rawUrl,
+                connectTimeoutMs,
+                readTimeoutMs,
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+            )
+            if (bytes2 != null) return bytes2
+            throw IllegalStateException("HTTP $code2")
+        }
+        throw IllegalStateException("HTTP $code1")
     }
 
     private suspend fun httpGetText(
@@ -397,7 +405,13 @@ class TvBoxRepository(context: Context) {
         allowSchemeFallback: Boolean = true
     ): String {
         val bytes = httpGetBytes(rawUrl, connectTimeoutMs, readTimeoutMs, allowSchemeFallback)
-        return bytes.toString(Charsets.UTF_8).trimStart('\uFEFF')
+        val utf8 = bytes.toString(Charsets.UTF_8)
+        val text = if (utf8.count { it == '\uFFFD' } > (utf8.length / 40).coerceAtLeast(2)) {
+            runCatching { String(bytes, java.nio.charset.Charset.forName("GB18030")) }.getOrDefault(utf8)
+        } else {
+            utf8
+        }
+        return text.trimStart('\uFEFF')
     }
 
     /**
@@ -711,44 +725,47 @@ class TvBoxRepository(context: Context) {
         threads: Int = getSearchThreads(),
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
-        val targets = sites.filter { it.isHttpDirectSupported && it.searchable }.take(240)
+        val targets = sites.filter { it.isHttpDirectSupported && it.searchable }.take(100)
         if (targets.isEmpty()) return@withContext emptyList()
-        val effectiveThreads = threads.coerceIn(32, 64)
+        val effectiveThreads = threads.coerceIn(24, 48)
         val normKw = normalizeSearchText(keyword)
         val sem = Semaphore(effectiveThreads)
-        val mutex = Mutex()
-        val collected = mutableListOf<VodItem>()
-        var lastEmitAt = 0L
-
-        withTimeoutOrNull(10_000L) {
-            coroutineScope {
-                targets.map { site ->
-                    async {
-                        sem.withPermit {
-                            val part = withTimeoutOrNull(4_200L) {
-                                runCatching { searchSite(site, keyword) }.getOrDefault(emptyList())
-                            }.orEmpty()
-                            if (part.isNotEmpty()) {
-                                var snapshot: List<VodItem>? = null
-                                mutex.withLock {
-                                    collected.addAll(part)
-                                    val now = System.currentTimeMillis()
-                                    if (onPartialResults != null && now - lastEmitAt >= 200L) {
-                                        lastEmitAt = now
-                                        snapshot = rankSearchResults(collected, normKw)
-                                    }
-                                }
-                                if (snapshot != null) {
-                                    onPartialResults?.invoke(snapshot!!)
-                                }
-                            }
-                        }
+        val channel = Channel<List<VodItem>>(Channel.UNLIMITED)
+        val bgScope = kotlinx.coroutines.CoroutineScope(searchDispatcher)
+        val jobs = targets.map { site ->
+            bgScope.launch {
+                val part = runCatching {
+                    sem.withPermit {
+                        withTimeoutOrNull(4_000L) {
+                            searchSite(site, keyword)
+                        }.orEmpty()
                     }
-                }.awaitAll()
+                }.getOrDefault(emptyList())
+                channel.trySend(part)
             }
         }
 
-        val finalRanked = mutex.withLock { rankSearchResults(collected, normKw) }
+        val collected = mutableListOf<VodItem>()
+        var lastEmitAt = 0L
+        var receivedCount = 0
+        withTimeoutOrNull(7_500L) {
+            while (receivedCount < targets.size) {
+                val part = channel.receive()
+                receivedCount++
+                if (part.isNotEmpty()) {
+                    collected.addAll(part)
+                    val now = System.currentTimeMillis()
+                    if (onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 180L)) {
+                        lastEmitAt = now
+                        onPartialResults.invoke(rankSearchResults(collected, normKw))
+                    }
+                }
+            }
+        }
+        jobs.forEach { it.cancel() }
+        channel.close()
+
+        val finalRanked = rankSearchResults(collected, normKw)
         onPartialResults?.invoke(finalRanked)
         finalRanked
     }
@@ -844,6 +861,10 @@ class TvBoxRepository(context: Context) {
 
         val speedKbps = runCatching {
             val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                if (this is javax.net.ssl.HttpsURLConnection) {
+                    tvBoxSslSocketFactory?.let { sslSocketFactory = it }
+                    hostnameVerifier = tvBoxHostnameVerifier
+                }
                 connectTimeout = 2_200
                 readTimeout = 2_500
                 instanceFollowRedirects = true
