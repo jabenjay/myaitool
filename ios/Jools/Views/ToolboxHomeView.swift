@@ -803,8 +803,8 @@ struct ToolboxHomeView: View {
                     }
                 }
 
-            VStack(spacing: 18) {
-                // 文件夹上方标题（仿 iOS 桌面文件夹样式）
+            VStack(spacing: 14) {
+                // 文件夹标题与提示统一包含在文件夹卡片背景内部
                 VStack(spacing: 6) {
                     if isRenamingFolderTitle {
                         TextField("文件夹名称", text: $folderTitleDraft)
@@ -933,24 +933,24 @@ struct ToolboxHomeView: View {
                         }
                     }
                 }
-                .padding(20)
-                .frame(maxWidth: 340)
-                .background(.regularMaterial)
-                .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 32, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.20), radius: 24, x: 0, y: 10)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(
-                            key: FolderGridFramePrefKey.self,
-                            value: geo.frame(in: .named("FolderOverlaySpace"))
-                        )
-                    }
-                )
             }
+            .padding(20)
+            .frame(maxWidth: 340)
+            .background(.regularMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 32, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.20), radius: 24, x: 0, y: 10)
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: FolderGridFramePrefKey.self,
+                        value: geo.frame(in: .named("FolderOverlaySpace"))
+                    )
+                }
+            )
             .padding(.horizontal, 24)
             .opacity(folderExitedToHome ? 0.0 : 1.0)
             .allowsHitTesting(!folderExitedToHome)

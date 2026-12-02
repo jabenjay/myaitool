@@ -37,6 +37,7 @@ struct TvBoxView: View {
 
     @State private var player = AVPlayer()
     @State private var isPlaying = false
+    @State private var isBuffering = false
     @State private var currentTimeSec: Double = 0
     @State private var durationSec: Double = 0
     @State private var playbackRate: Float = 1.0
@@ -93,6 +94,7 @@ struct TvBoxView: View {
                     }
                     .navigationTitle(selectedDetail?.item.vodName ?? "影视")
                     .navigationBarTitleDisplayMode(.inline)
+                    .navigationBarBackButtonHidden(isShowingSearchResults && selectedDetail == nil && homeTab == 0)
                     .toolbar { toolbarContent }
                 )
             )
@@ -123,12 +125,17 @@ struct TvBoxView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
 
-            if isShowingSearchResults {
-                searchResultsPageView(isIPadWide: isIPadWide)
-            } else if homeTab == 1 {
+            if homeTab == 1 {
                 downloadedTabView
+            } else if isShowingSearchResults {
+                searchResultsPageView(isIPadWide: isIPadWide)
             } else {
                 browseView(isIPadWide: isIPadWide)
+            }
+        }
+        .onChange(of: homeTab) { tab in
+            if tab == 1 {
+                isShowingSearchResults = false
             }
         }
     }
@@ -203,6 +210,21 @@ struct TvBoxView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        if isShowingSearchResults && selectedDetail == nil && homeTab == 0 {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button {
+                    isShowingSearchResults = false
+                    searchQuery = ""
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text("影视库")
+                            .font(.system(size: 16))
+                    }
+                }
+            }
+        }
         ToolbarItemGroup(placement: .navigationBarTrailing) {
             if selectedDetail != nil {
                 Button {
@@ -307,6 +329,8 @@ struct TvBoxView: View {
             }
         }
         isPlaying = player.timeControlStatus == .playing
+        isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate ||
+            (player.currentItem?.isPlaybackBufferEmpty == true && player.timeControlStatus != .playing)
     }
 
     @ViewBuilder
@@ -995,12 +1019,24 @@ struct TvBoxView: View {
                                 isPlaying = true
                             }
                         } label: {
-                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: fullscreenMode ? 26 : 18))
-                                .foregroundColor(.white)
-                                .frame(width: fullscreenMode ? 54 : 40, height: fullscreenMode ? 54 : 40)
-                                .background(Color.black.opacity(0.5))
-                                .clipShape(Circle())
+                            Group {
+                                if isBuffering {
+                                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: false)) { tl in
+                                        let deg = (tl.date.timeIntervalSinceReferenceDate * 360.0).truncatingRemainder(dividingBy: 360.0)
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: fullscreenMode ? 24 : 17, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .rotationEffect(.degrees(deg))
+                                    }
+                                } else {
+                                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                        .font(.system(size: fullscreenMode ? 26 : 18))
+                                        .foregroundColor(.white)
+                                }
+                            }
+                            .frame(width: fullscreenMode ? 54 : 40, height: fullscreenMode ? 54 : 40)
+                            .background(Color.black.opacity(0.5))
+                            .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -1377,7 +1413,7 @@ struct TvBoxView: View {
                         Slider(value: Binding(
                             get: { danmakuMgr.settings.speedFactor },
                             set: { var s = danmakuMgr.settings; s.speedFactor = $0; danmakuMgr.saveSettings(s) }
-                        ), in: 0.6...1.8)
+                        ), in: 0.1...2.0, step: 0.1)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("时间偏移：\(String(format: "%+.1fs", danmakuMgr.settings.offsetSec))").font(.system(size: 13.5, weight: .medium))
@@ -1945,8 +1981,11 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
     final class Coordinator: NSObject {
         private weak var hostView: UIView?
         private var displayLink: CADisplayLink?
-        private var pool: [CATextLayer] = []
+        private var activeLayers: [Int: CATextLayer] = [:]
+        private var freePool: [CATextLayer] = []
         private var widthCache: [Int: CGFloat] = [:]
+        private var assignedTracks: [Int] = []
+        private var layoutSignature: String = ""
         private var comments: [DanmakuComment] = []
         private var settings = DanmakuSettings()
         private var isPlaying = true
@@ -1968,8 +2007,10 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
         func stop() {
             displayLink?.invalidate()
             displayLink = nil
-            pool.forEach { $0.removeFromSuperlayer() }
-            pool.removeAll()
+            activeLayers.values.forEach { $0.removeFromSuperlayer() }
+            freePool.forEach { $0.removeFromSuperlayer() }
+            activeLayers.removeAll()
+            freePool.removeAll()
         }
 
         func update(
@@ -1982,6 +2023,7 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
             if self.comments.count != comments.count || abs(self.cachedFontSize - CGFloat(settings.fontSize)) > 0.1 {
                 widthCache.removeAll(keepingCapacity: true)
                 cachedFontSize = CGFloat(settings.fontSize)
+                layoutSignature = ""
             }
             self.comments = comments
             self.settings = settings
@@ -2007,21 +2049,29 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
             }
         }
 
-        private func ensureLayer(at index: Int, in host: UIView) -> CATextLayer {
-            while pool.count <= index {
-                let layer = CATextLayer()
-                layer.contentsScale = UIScreen.main.scale
-                layer.alignmentMode = .left
-                layer.anchorPoint = .zero
-                layer.shadowColor = UIColor.black.cgColor
-                layer.shadowOffset = CGSize(width: 1, height: 1)
-                layer.shadowRadius = 1.5
-                layer.shadowOpacity = 0.85
-                layer.isHidden = true
-                host.layer.addSublayer(layer)
-                pool.append(layer)
+        private func acquireLayer(in host: UIView) -> CATextLayer {
+            if let reused = freePool.popLast() {
+                return reused
             }
-            return pool[index]
+            let layer = CATextLayer()
+            layer.contentsScale = UIScreen.main.scale
+            layer.alignmentMode = .left
+            layer.anchorPoint = .zero
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOffset = CGSize(width: 1, height: 1)
+            layer.shadowRadius = 1.5
+            layer.shadowOpacity = 0.85
+            layer.isHidden = true
+            host.layer.addSublayer(layer)
+            return layer
+        }
+
+        private func recycleAllActive() {
+            for (_, layer) in activeLayers {
+                layer.isHidden = true
+                freePool.append(layer)
+            }
+            activeLayers.removeAll(keepingCapacity: true)
         }
 
         private func measureWidth(for idx: Int, text: String, font: UIFont) -> CGFloat {
@@ -2031,16 +2081,74 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
             return w
         }
 
+        private func ensureAssignedTracks(size: CGSize, scrollDuration: Double, fixedDuration: Double, maxTracks: Int, halfTracks: Int, uiFont: UIFont) {
+            let sig = "\(comments.count)|\(Int(size.width))|\(maxTracks)|\(settings.preventOverlap)|\(Int(settings.speedFactor * 10))"
+            if sig == layoutSignature && assignedTracks.count == comments.count { return }
+            layoutSignature = sig
+            var tracks = [Int](repeating: -1, count: comments.count)
+            var trackTailClearT = [Double](repeating: -.greatestFiniteMagnitude, count: maxTracks)
+            var trackExitT = [Double](repeating: -.greatestFiniteMagnitude, count: maxTracks)
+            var topFreeAt = [Double](repeating: -.greatestFiniteMagnitude, count: halfTracks)
+            var bottomFreeAt = [Double](repeating: -.greatestFiniteMagnitude, count: halfTracks)
+
+            for i in 0..<comments.count {
+                let c = comments[i]
+                let tw = measureWidth(for: i, text: c.text, font: uiFont)
+                if c.mode == 5 {
+                    var chosen = -1
+                    if settings.preventOverlap {
+                        for t in 0..<halfTracks where c.timeSec >= topFreeAt[t] { chosen = t; break }
+                    } else {
+                        chosen = i % halfTracks
+                    }
+                    if chosen >= 0 {
+                        topFreeAt[chosen] = c.timeSec + fixedDuration
+                        tracks[i] = chosen
+                    }
+                } else if c.mode == 4 {
+                    var chosen = -1
+                    if settings.preventOverlap {
+                        for t in 0..<halfTracks where c.timeSec >= bottomFreeAt[t] { chosen = t; break }
+                    } else {
+                        chosen = i % halfTracks
+                    }
+                    if chosen >= 0 {
+                        bottomFreeAt[chosen] = c.timeSec + fixedDuration
+                        tracks[i] = chosen
+                    }
+                } else {
+                    let v = (Double(size.width) + Double(tw) + 32.0) / scrollDuration
+                    let tailClearT = c.timeSec + (Double(tw) + 18.0) / v
+                    let exitT = c.timeSec + scrollDuration
+                    var chosen = -1
+                    if settings.preventOverlap {
+                        for t in 0..<maxTracks where c.timeSec >= trackTailClearT[t] && exitT >= trackExitT[t] {
+                            chosen = t
+                            break
+                        }
+                    } else {
+                        chosen = i % maxTracks
+                    }
+                    if chosen >= 0 {
+                        trackTailClearT[chosen] = tailClearT
+                        trackExitT[chosen] = exitT
+                        tracks[i] = chosen
+                    }
+                }
+            }
+            assignedTracks = tracks
+        }
+
         private func renderFrame() {
             guard let host = hostView else { return }
             let size = host.bounds.size
             guard size.width > 0, size.height > 0, !comments.isEmpty else {
-                pool.forEach { $0.isHidden = true }
+                recycleAllActive()
                 return
             }
 
             let curSec = smoothSec + settings.offsetSec
-            let scrollDuration = 7.0 / max(settings.speedFactor, 0.2)
+            let scrollDuration = 7.0 / max(settings.speedFactor, 0.1)
             let fixedDuration = 4.0
             let fontPt = CGFloat(settings.fontSize)
             let lineHeight = fontPt + 8
@@ -2050,6 +2158,8 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
             let effectiveMaxCount = settings.maxCount > 0 ? settings.maxCount : min(48, max(12, maxTracks * 3))
             let uiFont = UIFont.systemFont(ofSize: fontPt, weight: .semibold)
             let textHeight = ceil(uiFont.lineHeight)
+
+            ensureAssignedTracks(size: size, scrollDuration: scrollDuration, fixedDuration: fixedDuration, maxTracks: maxTracks, halfTracks: halfTracks, uiFont: uiFont)
 
             let minT = curSec - scrollDuration
             var l = 0
@@ -2067,103 +2177,77 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
             }
             let endIdx = hiL - 1
             if endIdx < l {
-                pool.forEach { $0.isHidden = true }
+                recycleAllActive()
                 return
             }
 
-            var trackMinLeftX = [CGFloat](repeating: .greatestFiniteMagnitude, count: maxTracks)
-            var topUsed = [Bool](repeating: false, count: halfTracks)
-            var bottomUsed = [Bool](repeating: false, count: halfTracks)
-
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-
-            var drawn = 0
+            var nextIndices: [Int] = []
             var i = endIdx
-            while i >= l && drawn < effectiveMaxCount {
-                let c = comments[i]
-                let maxAge = (c.mode == 4 || c.mode == 5) ? fixedDuration : scrollDuration
-                let age = curSec - c.timeSec
-                if age >= 0 && age <= maxAge {
-                    let tw = measureWidth(for: i, text: c.text, font: uiFont)
-                    var targetX: CGFloat = 0
-                    var targetY: CGFloat = 0
-                    var accepted = false
-
-                    if c.mode == 5 {
-                        var chosen = -1
-                        if settings.preventOverlap {
-                            for t in 0..<halfTracks where !topUsed[t] { chosen = t; break }
-                        } else {
-                            chosen = i % halfTracks
-                        }
-                        if chosen >= 0 {
-                            topUsed[chosen] = true
-                            targetX = (size.width - tw) * 0.5
-                            targetY = CGFloat(chosen) * lineHeight + 8
-                            accepted = true
-                        }
-                    } else if c.mode == 4 {
-                        var chosen = -1
-                        if settings.preventOverlap {
-                            for t in 0..<halfTracks where !bottomUsed[t] { chosen = t; break }
-                        } else {
-                            chosen = i % halfTracks
-                        }
-                        if chosen >= 0 {
-                            bottomUsed[chosen] = true
-                            targetX = (size.width - tw) * 0.5
-                            targetY = size.height - CGFloat(chosen) * lineHeight - textHeight - 12
-                            accepted = true
-                        }
-                    } else {
-                        let progress = min(max(age / scrollDuration, 0), 1)
-                        let x = size.width - CGFloat(progress) * (size.width + tw + 32)
-                        var chosen = -1
-                        if settings.preventOverlap {
-                            for t in 0..<maxTracks where x + tw + 18 <= trackMinLeftX[t] {
-                                chosen = t
-                                break
-                            }
-                        } else {
-                            chosen = i % maxTracks
-                        }
-                        if chosen >= 0 {
-                            trackMinLeftX[chosen] = min(trackMinLeftX[chosen], x)
-                            targetX = x
-                            targetY = CGFloat(chosen) * lineHeight + 8
-                            accepted = true
-                        }
-                    }
-
-                    if accepted {
-                        let layer = ensureLayer(at: drawn, in: host)
-                        if (layer.string as? String) != c.text {
-                            layer.string = c.text
-                        }
-                        layer.font = uiFont
-                        layer.fontSize = fontPt
-                        layer.foregroundColor = UIColor(
-                            red: CGFloat((c.colorInt >> 16) & 0xFF) / 255.0,
-                            green: CGFloat((c.colorInt >> 8) & 0xFF) / 255.0,
-                            blue: CGFloat(c.colorInt & 0xFF) / 255.0,
-                            alpha: CGFloat(settings.opacity)
-                        ).cgColor
-                        layer.shadowOpacity = Float(0.85 * settings.opacity)
-                        layer.bounds = CGRect(x: 0, y: 0, width: tw + 4, height: textHeight + 2)
-                        layer.position = CGPoint(x: targetX, y: targetY)
-                        layer.isHidden = false
-                        drawn += 1
+            while i >= l && nextIndices.count < effectiveMaxCount {
+                if assignedTracks[i] >= 0 {
+                    let c = comments[i]
+                    let maxAge = (c.mode == 4 || c.mode == 5) ? fixedDuration : scrollDuration
+                    let age = curSec - c.timeSec
+                    if age >= 0 && age <= maxAge {
+                        nextIndices.append(i)
                     }
                 }
                 i -= 1
             }
 
-            if drawn < pool.count {
-                for idx in drawn..<pool.count {
-                    pool[idx].isHidden = true
+            let nextSet = Set(nextIndices)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+
+            for (idx, layer) in activeLayers where !nextSet.contains(idx) {
+                layer.isHidden = true
+                freePool.append(layer)
+                activeLayers.removeValue(forKey: idx)
+            }
+
+            for idx in nextIndices {
+                let c = comments[idx]
+                let track = assignedTracks[idx]
+                let maxAge = (c.mode == 4 || c.mode == 5) ? fixedDuration : scrollDuration
+                let age = curSec - c.timeSec
+                let tw = measureWidth(for: idx, text: c.text, font: uiFont)
+
+                let targetX: CGFloat
+                let targetY: CGFloat
+                if c.mode == 5 {
+                    targetX = (size.width - tw) * 0.5
+                    targetY = CGFloat(track) * lineHeight + 8
+                } else if c.mode == 4 {
+                    targetX = (size.width - tw) * 0.5
+                    targetY = size.height - CGFloat(track) * lineHeight - textHeight - 12
+                } else {
+                    let progress = min(max(age / scrollDuration, 0), 1)
+                    targetX = size.width - CGFloat(progress) * (size.width + tw + 32)
+                    targetY = CGFloat(track) * lineHeight + 8
+                }
+
+                if let existing = activeLayers[idx] {
+                    existing.position = CGPoint(x: targetX, y: targetY)
+                    existing.isHidden = false
+                } else {
+                    let layer = acquireLayer(in: host)
+                    layer.string = c.text
+                    layer.font = uiFont
+                    layer.fontSize = fontPt
+                    layer.foregroundColor = UIColor(
+                        red: CGFloat((c.colorInt >> 16) & 0xFF) / 255.0,
+                        green: CGFloat((c.colorInt >> 8) & 0xFF) / 255.0,
+                        blue: CGFloat(c.colorInt & 0xFF) / 255.0,
+                        alpha: CGFloat(settings.opacity)
+                    ).cgColor
+                    layer.shadowOpacity = Float(0.85 * settings.opacity)
+                    layer.bounds = CGRect(x: 0, y: 0, width: tw + 4, height: textHeight + 2)
+                    layer.position = CGPoint(x: targetX, y: targetY)
+                    layer.isHidden = false
+                    activeLayers[idx] = layer
                 }
             }
+
             CATransaction.commit()
         }
     }

@@ -1882,6 +1882,7 @@ private fun TvBoxPlayerSection(
 
 
     var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
@@ -1977,6 +1978,9 @@ private fun TvBoxPlayerSection(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
             }
             override fun onPlayerError(error: PlaybackException) {
                 playerError = error.localizedMessage ?: "视频播放失败"
@@ -2315,12 +2319,33 @@ private fun TvBoxPlayerSection(
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.5f))
                     ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "暂停" else "播放",
-                            tint = Color.White,
-                            modifier = Modifier.size(if (isFullscreen) 32.dp else 24.dp)
-                        )
+                        if (isBuffering) {
+                            val spinTransition = rememberInfiniteTransition(label = "bufferingSpin")
+                            val spinAngle by spinTransition.animateFloat(
+                                initialValue = 0f,
+                                targetValue = 360f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 900, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Restart
+                                ),
+                                label = "spinAngle"
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "加载中",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .size(if (isFullscreen) 30.dp else 22.dp)
+                                    .graphicsLayer { rotationZ = spinAngle }
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "暂停" else "播放",
+                                tint = Color.White,
+                                modifier = Modifier.size(if (isFullscreen) 32.dp else 24.dp)
+                            )
+                        }
                     }
                 }
 
@@ -2542,16 +2567,92 @@ fun TvBoxDanmakuOverlay(
             setShadowLayer(3.5f, 1.5f, 1.5f, android.graphics.Color.argb((215 * settings.opacity).toInt().coerceIn(0, 255), 0, 0, 0))
         }
     }
-    val widthCache = remember(comments, fontPx) { HashMap<Int, Float>(256) }
+    val widthCache = remember(comments, fontPx) { HashMap<Int, Float>(comments.size.coerceAtLeast(16)) }
+    var canvasWidthPx by remember { mutableFloatStateOf(0f) }
+    var canvasHeightPx by remember { mutableFloatStateOf(0f) }
 
-    Canvas(modifier = modifier.clipToBounds()) {
+    val scrollDuration = 7.0f / settings.speedFactor.coerceAtLeast(0.1f)
+    val fixedDuration = 4.0f
+    val maxTracks = if (canvasHeightPx > 0f) ((canvasHeightPx * settings.areaFraction) / lineHeightPx).toInt().coerceAtLeast(2) else 8
+    val halfTracks = (maxTracks / 2).coerceAtLeast(1)
+
+    // 按时间顺序预先为每条弹幕分配固定轨道，播放或倍速滚动中绝不跳轨/串文字
+    val assignedTracks = remember(comments, fontPx, scrollDuration, maxTracks, settings.preventOverlap, canvasWidthPx) {
+        val tracks = IntArray(comments.size) { -1 }
+        if (comments.isEmpty() || canvasWidthPx <= 0f) return@remember tracks
+        val trackTailClearT = FloatArray(maxTracks) { Float.NEGATIVE_INFINITY }
+        val trackExitT = FloatArray(maxTracks) { Float.NEGATIVE_INFINITY }
+        val topFreeAt = FloatArray(halfTracks) { Float.NEGATIVE_INFINITY }
+        val bottomFreeAt = FloatArray(halfTracks) { Float.NEGATIVE_INFINITY }
+
+        for (i in comments.indices) {
+            val c = comments[i]
+            val tw = widthCache.getOrPut(i) { textPaint.measureText(c.text) }
+            when (c.mode) {
+                5 -> {
+                    var chosen = -1
+                    if (settings.preventOverlap) {
+                        for (t in 0 until halfTracks) {
+                            if (c.timeSec >= topFreeAt[t]) { chosen = t; break }
+                        }
+                    } else {
+                        chosen = i % halfTracks
+                    }
+                    if (chosen >= 0) {
+                        topFreeAt[chosen] = c.timeSec + fixedDuration
+                        tracks[i] = chosen
+                    }
+                }
+                4 -> {
+                    var chosen = -1
+                    if (settings.preventOverlap) {
+                        for (t in 0 until halfTracks) {
+                            if (c.timeSec >= bottomFreeAt[t]) { chosen = t; break }
+                        }
+                    } else {
+                        chosen = i % halfTracks
+                    }
+                    if (chosen >= 0) {
+                        bottomFreeAt[chosen] = c.timeSec + fixedDuration
+                        tracks[i] = chosen
+                    }
+                }
+                else -> {
+                    val v = (canvasWidthPx + tw + 32f) / scrollDuration
+                    val tailClearT = c.timeSec + (tw + 18f) / v
+                    val exitT = c.timeSec + scrollDuration
+                    var chosen = -1
+                    if (settings.preventOverlap) {
+                        for (t in 0 until maxTracks) {
+                            if (c.timeSec >= trackTailClearT[t] && exitT >= trackExitT[t]) {
+                                chosen = t
+                                break
+                            }
+                        }
+                    } else {
+                        chosen = i % maxTracks
+                    }
+                    if (chosen >= 0) {
+                        trackTailClearT[chosen] = tailClearT
+                        trackExitT[chosen] = exitT
+                        tracks[i] = chosen
+                    }
+                }
+            }
+        }
+        tracks
+    }
+
+    Canvas(
+        modifier = modifier
+            .clipToBounds()
+            .onSizeChanged { sz ->
+                canvasWidthPx = sz.width.toFloat()
+                canvasHeightPx = sz.height.toFloat()
+            }
+    ) {
         if (size.width <= 0f || size.height <= 0f || comments.isEmpty()) return@Canvas
         val curSec = smoothPosMs / 1000f + settings.offsetSec
-        val scrollDuration = 7.0f / settings.speedFactor
-        val fixedDuration = 4.0f
-        val usableHeight = size.height * settings.areaFraction
-        val maxTracks = (usableHeight / lineHeightPx).toInt().coerceAtLeast(2)
-        val halfTracks = (maxTracks / 2).coerceAtLeast(1)
         val effectiveMaxCount = if (settings.maxCount > 0) settings.maxCount else (maxTracks * 3).coerceIn(12, 48)
 
         val minT = curSec - scrollDuration
@@ -2562,7 +2663,6 @@ fun TvBoxDanmakuOverlay(
             if (comments[m].timeSec < minT) l = m + 1 else r = m
         }
 
-        // 找到 <= curSec + 0.1f 的最后一条弹幕，从最新到最旧逆序调度，确保倍速时新弹幕永不延迟/饿死
         var hiL = l
         var hiR = comments.size
         while (hiL < hiR) {
@@ -2574,77 +2674,36 @@ fun TvBoxDanmakuOverlay(
 
         val nativeCanvas = drawContext.canvas.nativeCanvas
         val alphaInt = (255 * settings.opacity).toInt().coerceIn(0, 255)
-        val trackMinLeftX = FloatArray(maxTracks) { Float.POSITIVE_INFINITY }
-        val topUsed = BooleanArray(halfTracks)
-        val bottomUsed = BooleanArray(halfTracks)
-
         var drawn = 0
         var i = endIdx
         while (i >= l && drawn < effectiveMaxCount) {
-            val c = comments[i]
-            val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
-            val age = curSec - c.timeSec
-            if (age in 0f..maxAge) {
-                val tw = widthCache.getOrPut(i) { textPaint.measureText(c.text) }
-                when (c.mode) {
-                    5 -> {
-                        var chosen = -1
-                        if (settings.preventOverlap) {
-                            for (t in 0 until halfTracks) {
-                                if (!topUsed[t]) { chosen = t; break }
-                            }
-                        } else {
-                            chosen = i % halfTracks
-                        }
-                        if (chosen >= 0) {
-                            topUsed[chosen] = true
-                            textPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
+            val track = assignedTracks[i]
+            if (track >= 0) {
+                val c = comments[i]
+                val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
+                val age = curSec - c.timeSec
+                if (age in 0f..maxAge) {
+                    val tw = widthCache.getOrPut(i) { textPaint.measureText(c.text) }
+                    textPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
+                    when (c.mode) {
+                        5 -> {
                             val x = (size.width - tw) * 0.5f
-                            val y = chosen * lineHeightPx + fontPx + 8f
+                            val y = track * lineHeightPx + fontPx + 8f
                             nativeCanvas.drawText(c.text, x, y, textPaint)
-                            drawn++
                         }
-                    }
-                    4 -> {
-                        var chosen = -1
-                        if (settings.preventOverlap) {
-                            for (t in 0 until halfTracks) {
-                                if (!bottomUsed[t]) { chosen = t; break }
-                            }
-                        } else {
-                            chosen = i % halfTracks
-                        }
-                        if (chosen >= 0) {
-                            bottomUsed[chosen] = true
-                            textPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
+                        4 -> {
                             val x = (size.width - tw) * 0.5f
-                            val y = size.height - chosen * lineHeightPx - 16f
+                            val y = size.height - track * lineHeightPx - 16f
                             nativeCanvas.drawText(c.text, x, y, textPaint)
-                            drawn++
+                        }
+                        else -> {
+                            val progress = (age / scrollDuration).coerceIn(0f, 1f)
+                            val x = size.width - progress * (size.width + tw + 32f)
+                            val y = track * lineHeightPx + fontPx + 8f
+                            nativeCanvas.drawText(c.text, x, y, textPaint)
                         }
                     }
-                    else -> {
-                        val progress = (age / scrollDuration).coerceIn(0f, 1f)
-                        val x = size.width - progress * (size.width + tw + 32f)
-                        var chosen = -1
-                        if (settings.preventOverlap) {
-                            for (t in 0 until maxTracks) {
-                                if (x + tw + 18f <= trackMinLeftX[t]) {
-                                    chosen = t
-                                    break
-                                }
-                            }
-                        } else {
-                            chosen = i % maxTracks
-                        }
-                        if (chosen >= 0) {
-                            trackMinLeftX[chosen] = kotlin.math.min(trackMinLeftX[chosen], x)
-                            textPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
-                            val y = chosen * lineHeightPx + fontPx + 8f
-                            nativeCanvas.drawText(c.text, x, y, textPaint)
-                            drawn++
-                        }
-                    }
+                    drawn++
                 }
             }
             i--
@@ -3568,7 +3627,15 @@ private fun TvBoxDanmakuStyleDialog(
                     Slider(value = settings.areaFraction, onValueChange = { onChange(settings.copy(areaFraction = it)) }, valueRange = 0.25f..1.0f)
 
                     Text("弹幕速度：${String.format(Locale.US, "%.1fx", settings.speedFactor)}", fontSize = 12.sp)
-                    Slider(value = settings.speedFactor, onValueChange = { onChange(settings.copy(speedFactor = it)) }, valueRange = 0.6f..1.8f)
+                    Slider(
+                        value = settings.speedFactor,
+                        onValueChange = {
+                            val stepped = ((it * 10f).roundToInt() / 10f).coerceIn(0.1f, 2.0f)
+                            onChange(settings.copy(speedFactor = stepped))
+                        },
+                        valueRange = 0.1f..2.0f,
+                        steps = 18
+                    )
 
                     Text("时间偏移：${String.format(Locale.US, "%+.1fs", settings.offsetSec)}", fontSize = 12.sp)
                     Slider(value = settings.offsetSec, onValueChange = { onChange(settings.copy(offsetSec = it)) }, valueRange = -15f..15f)

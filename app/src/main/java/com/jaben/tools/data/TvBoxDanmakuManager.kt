@@ -151,7 +151,7 @@ class TvBoxDanmakuManager(context: Context) {
                 opacity = obj.optDouble("opacity", 0.85).toFloat().coerceIn(0.2f, 1.0f),
                 fontSizeSp = obj.optDouble("fontSizeSp", 16.0).toFloat().coerceIn(12f, 26f),
                 areaFraction = obj.optDouble("areaFraction", 0.5).toFloat().coerceIn(0.25f, 1.0f),
-                speedFactor = obj.optDouble("speedFactor", 1.0).toFloat().coerceIn(0.6f, 1.8f),
+                speedFactor = obj.optDouble("speedFactor", 1.0).toFloat().coerceIn(0.1f, 2.0f),
                 offsetSec = obj.optDouble("offsetSec", 0.0).toFloat().coerceIn(-30f, 30f),
                 preventOverlap = obj.optBoolean("preventOverlap", true),
                 maxCount = obj.optInt("maxCount", 0).coerceIn(0, 120)

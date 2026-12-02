@@ -1384,50 +1384,51 @@ fun ToolboxHomeScreen(
                     }
                 }
 
-                // 顶层无裁剪浮层渲染正在拖动的图标，避免被文件夹卡片或 Dialog 边界遮挡
-                val activeDragTid = folderDraggedTool
-                val activeDragBounds = activeDragTid?.let { folderToolBounds[it] }
-                val activeDragTool = activeDragTid?.let { catalog[it] }
-                if (activeDragTid != null && activeDragBounds != null && activeDragTool != null) {
-                    val tKey = "tool:$activeDragTid"
-                    val tCustom = toolCustomizations[tKey]
-                    val tTitle = tCustom?.customName?.ifBlank { activeDragTool.title } ?: activeDragTool.title
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .offset {
-                                IntOffset(
-                                    (activeDragBounds.left - overlayRootOrigin.x + folderDragOffset.x).roundToInt(),
-                                    (activeDragBounds.top - overlayRootOrigin.y + folderDragOffset.y).roundToInt()
-                                )
-                            }
-                            .width(82.dp)
-                            .graphicsLayer {
-                                scaleX = 1.08f
-                                scaleY = 1.08f
-                            }
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            HomeItemIconBox(
-                                item = HomeGridItem(id = tKey, isFolder = false, toolId = activeDragTid),
-                                catalog = catalog,
-                                customization = tCustom,
-                                size = 46.dp,
-                                corner = 14.dp
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = tTitle,
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
+            }
+
+            // 顶层无裁剪浮层渲染正在拖动的图标（独立于文件夹背景 alpha，拖出到桌面后依然清晰跟随手指）
+            val activeDragTid = folderDraggedTool
+            val activeDragBounds = activeDragTid?.let { folderToolBounds[it] }
+            val activeDragTool = activeDragTid?.let { catalog[it] }
+            if (activeDragTid != null && activeDragBounds != null && activeDragTool != null) {
+                val tKey = "tool:$activeDragTid"
+                val tCustom = toolCustomizations[tKey]
+                val tTitle = tCustom?.customName?.ifBlank { activeDragTool.title } ?: activeDragTool.title
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset {
+                            IntOffset(
+                                (activeDragBounds.left - overlayRootOrigin.x + folderDragOffset.x).roundToInt(),
+                                (activeDragBounds.top - overlayRootOrigin.y + folderDragOffset.y).roundToInt()
                             )
                         }
+                        .width(82.dp)
+                        .graphicsLayer {
+                            scaleX = 1.08f
+                            scaleY = 1.08f
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        HomeItemIconBox(
+                            item = HomeGridItem(id = tKey, isFolder = false, toolId = activeDragTid),
+                            catalog = catalog,
+                            customization = tCustom,
+                            size = 46.dp,
+                            corner = 14.dp
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = tTitle,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
             }

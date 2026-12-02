@@ -272,7 +272,6 @@ fun QrToolScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .nestedScroll(nestedScrollConnection)
                 ) {
                     // Continuous 1:1 interpolated pinned QR Preview Card (no layout jump!)
                     val qrSize = lerp(196.dp, 98.dp, collapseProgress)
@@ -385,6 +384,7 @@ fun QrToolScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .isolatedVerticalBounce()
+                            .nestedScroll(nestedScrollConnection)
                             .weight(1f)
                             .clipToBounds(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
