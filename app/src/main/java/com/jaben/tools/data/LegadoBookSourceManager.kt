@@ -1289,13 +1289,17 @@ object LegadoBookSourceManager {
         book: LegadoSearchBook
     ): LegadoBookDetail = withContext(Dispatchers.IO) {
         runCatching {
-            val (cleanBookUrl, _) = splitUrlAndOptions(book.bookUrl)
+            val (cleanBookUrl, bookOpts) = splitUrlAndOptions(book.bookUrl)
             val resolvedBookUrl = resolveUrl(source.bookSourceUrl, cleanBookUrl)
             if (!resolvedBookUrl.startsWith("http://") && !resolvedBookUrl.startsWith("https://")) {
                 return@runCatching LegadoBookDetail(book, emptyList())
             }
+            val bookMethod = bookOpts?.optString("method", "GET")?.uppercase() ?: "GET"
+            val bookBody = bookOpts?.optString("body", "") ?: ""
             var tocPageHtml = if (source.bookSourceUrl.contains("ixdzs8.com") || resolvedBookUrl.contains("ixdzs8.com")) {
                 httpGetIxdzs8(resolvedBookUrl, source.header)
+            } else if (bookMethod == "POST") {
+                httpPost(resolvedBookUrl, bookBody, source.header)
             } else {
                 httpGet(resolvedBookUrl, source.header)
             }
@@ -1341,7 +1345,21 @@ object LegadoBookSourceManager {
                     return@runCatching LegadoBookDetail(updatedBook, ixdzsChapters)
                 }
             }
-            val chapters = fetchAllTocPages(tocPageHtml, tocBaseUrl, source)
+            var chapters = fetchAllTocPages(tocPageHtml, tocBaseUrl, source)
+            if (chapters.isEmpty()) {
+                val tocLinkMatch = Regex(
+                    "<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>\\s*(?:查看全部章节|全部章节|章节目录|完整目录|展开全部|更多章节|全部目录|目录)\\s*</a>",
+                    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+                ).find(tocPageHtml)
+                val fallbackTocRel = tocLinkMatch?.groupValues?.getOrNull(1).orEmpty()
+                val fallbackTocUrl = resolveUrl(tocBaseUrl, fallbackTocRel)
+                if (fallbackTocUrl.startsWith("http") && fallbackTocUrl != tocBaseUrl) {
+                    val nextHtml = runCatching { httpGet(fallbackTocUrl, source.header) }.getOrNull().orEmpty()
+                    if (nextHtml.isNotBlank()) {
+                        chapters = fetchAllTocPages(nextHtml, fallbackTocUrl, source)
+                    }
+                }
+            }
             LegadoBookDetail(updatedBook, chapters)
         }.getOrElse { LegadoBookDetail(book, emptyList()) }
     }
@@ -1353,12 +1371,13 @@ object LegadoBookSourceManager {
         source: LegadoBookSource,
         seen: MutableSet<String>
     ): List<LegadoTocChapter> {
-        val listRule = source.ruleToc.chapterList.trim()
+        val rawListRule = source.ruleToc.chapterList.trim()
+        val isReversed = rawListRule.startsWith("-")
+        val listRule = rawListRule.trimStart('-', '+').trim()
         val items = if (listRule.isNotBlank()) {
             selectHtmlBlocks(html, listRule)
         } else {
-            Regex("<a\\b[^>]*href=[\"'][^\"']+[\"'][^>]*>.*?</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                .findAll(html).map { it.value }.toList()
+            emptyList()
         }
         val result = ArrayList<LegadoTocChapter>(items.size)
         for (item in items) {
@@ -1369,7 +1388,50 @@ object LegadoBookSourceManager {
                 result.add(LegadoTocChapter(title = title, url = url))
             }
         }
-        return result
+        if (result.isNotEmpty()) {
+            return if (isReversed) result.reversed() else result
+        }
+        // 兜底：若规则未匹配到目录项，尝试常见目录容器与章节链接特征提取
+        val containerSelectors = listOf("#list a", ".listmain a", "#chapterlist a", ".chapter-list a", ".zjlist a", "#catalog a", ".mulu a", ".dir a")
+        var fallbackAnchors: List<String> = emptyList()
+        for (sel in containerSelectors) {
+            val found = selectHtmlBlocks(html, sel)
+            if (found.size >= 3) {
+                fallbackAnchors = found
+                break
+            }
+        }
+        if (fallbackAnchors.isEmpty()) {
+            val chapterTitlePat = Regex("^(?:第[0-9零一二三四五六七八九十百千万两]+[章节回话卷集]|\\d+[.、\\s]|正文\\s|番外|序章|楔子)")
+            val allAnchors = Regex("<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
+                .findAll(html).toList()
+            val matched = allAnchors.filter { m ->
+                val t = stripHtml(m.groupValues[2]).trim()
+                val h = m.groupValues[1].trim().lowercase()
+                t.isNotBlank() && !h.startsWith("javascript:") && !h.startsWith("#") && chapterTitlePat.containsMatchIn(t)
+            }
+            if (matched.isNotEmpty()) {
+                for (m in matched) {
+                    val t = stripHtml(m.groupValues[2]).trim()
+                    val u = resolveUrl(baseUrl, m.groupValues[1])
+                    if (t.isNotBlank() && u.startsWith("http") && seen.add(u)) {
+                        result.add(LegadoTocChapter(title = t, url = u))
+                    }
+                }
+                return result
+            }
+            fallbackAnchors = allAnchors.map { it.value }
+        }
+        val skipTitles = setOf("首页", "书架", "我的书架", "加入书架", "上一页", "下一页", "上一章", "下一章", "目录", "返回目录", "报错", "推荐", "投票", "登录", "注册", "历史记录", "最新章节")
+        for (item in fallbackAnchors) {
+            val title = stripHtml(item).trim()
+            val rawHref = extractAttr(item, "href")
+            val url = resolveUrl(baseUrl, rawHref)
+            if (title.length in 2..80 && title !in skipTitles && url.startsWith("http") && seen.add(url)) {
+                result.add(LegadoTocChapter(title = title, url = url))
+            }
+        }
+        return if (isReversed) result.reversed() else result
     }
 
     private fun extractNextTocUrls(html: String, baseUrl: String, source: LegadoBookSource): List<String> {
@@ -1552,7 +1614,7 @@ object LegadoBookSourceManager {
                 if (linkText.isBlank()) continue
                 val score = when {
                     linkText == targetNorm -> 3
-                    linkText.contains(targetNorm) || targetNorm.contains(linkText) -> 1
+                    targetNorm.length >= 2 && linkText.contains(targetNorm) -> 2
                     else -> 0
                 }
                 if (score > bestScore) {
@@ -1561,7 +1623,7 @@ object LegadoBookSourceManager {
                     if (score == 3) break
                 }
             }
-            if (!bestBid.isNullOrBlank()) {
+            if (!bestBid.isNullOrBlank() && bestScore >= 2) {
                 val u = "https://bookcover.yuewen.com/qdbimg/349573/$bestBid/150"
                 scrapedCoverCache[cacheKey] = u
                 return@withContext u
@@ -1680,19 +1742,21 @@ object LegadoBookSourceManager {
             val q = runCatching { URLEncoder.encode(kw, "UTF-8") }.getOrElse { encodedTitle }
             val html = httpGet("https://cn.bing.com/images/search?q=$q&first=1", "")
             val itemRegex = Regex("murl&quot;:&quot;(https?://[^&]+)&quot;[\\s\\S]{0,600}?t&quot;:&quot;([^&]*)&quot;", RegexOption.IGNORE_CASE)
-            var fallbackMurl: String? = null
+            var matchedMurl: String? = null
             for (m in itemRegex.findAll(html)) {
                 val murl = m.groupValues[1].replace("&amp;", "&")
                 val itemTitle = norm(m.groupValues[2])
-                if (fallbackMurl == null) fallbackMurl = murl
-                if (itemTitle.contains(targetNorm)) {
-                    scrapedCoverCache[cacheKey] = murl
-                    return@withContext murl
+                if (targetNorm.length >= 2 && itemTitle.contains(targetNorm)) {
+                    if (authorNorm.isBlank() || itemTitle.contains(authorNorm)) {
+                        scrapedCoverCache[cacheKey] = murl
+                        return@withContext murl
+                    }
+                    if (matchedMurl == null) matchedMurl = murl
                 }
             }
-            if (!fallbackMurl.isNullOrBlank()) {
-                scrapedCoverCache[cacheKey] = fallbackMurl
-                return@withContext fallbackMurl
+            if (!matchedMurl.isNullOrBlank()) {
+                scrapedCoverCache[cacheKey] = matchedMurl
+                return@withContext matchedMurl
             }
         }
 
@@ -1983,7 +2047,13 @@ object LegadoBookSourceManager {
     }
 
     private fun selectSingleRuleBranch(html: String, rule: String): List<String> {
-        var cleanRule = rule.substringBefore("##").trim()
+        var cleanRule = rule
+            .replace(Regex("<js>[\\s\\S]*?</js>", RegexOption.IGNORE_CASE), "")
+            .substringBefore("@js:")
+            .substringBefore("##")
+            .trim()
+            .trimStart('-', '+')
+            .trim()
         if (cleanRule.startsWith("@css:", ignoreCase = true)) {
             cleanRule = cleanRule.substring(5).trim()
         }
@@ -1992,6 +2062,7 @@ object LegadoBookSourceManager {
         }
         cleanRule = cleanRule
             .replace(">", " ")
+            .replace(Regex("\\[[^\\]]*\\]"), "")
             .replace(Regex(":(?:nth-child|first-child|last-child|eq|gt|lt)\\([^)]*\\)|:(?:first-child|last-child)", RegexOption.IGNORE_CASE), "")
         val atChain = cleanRule.split("@").map { it.trim() }.filter { it.isNotBlank() }
         val expandedChain = ArrayList<String>()
@@ -2107,11 +2178,11 @@ object LegadoBookSourceManager {
             else -> findElementsByTag(html, Regex.escape(basePart))
         }
         val filtered = if (excludeSet.isEmpty()) matches else matches.filterIndexed { i, _ -> i !in excludeSet }
-        return if (indexFilter != null && indexFilter in filtered.indices) {
-            listOf(filtered[indexFilter])
-        } else {
-            filtered
+        if (indexFilter != null) {
+            val resolvedIdx = if (indexFilter < 0) filtered.size + indexFilter else indexFilter
+            if (resolvedIdx in filtered.indices) return listOf(filtered[resolvedIdx])
         }
+        return filtered
     }
 
     private fun findElementsByAttr(html: String, attr: String, valueRegex: String): List<String> {

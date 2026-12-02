@@ -898,6 +898,7 @@ fun LegadoReaderScreen(
                                             }
                                             HotBookCoverThumb(
                                                 title = item.title,
+                                                author = item.author,
                                                 coverUrl = item.coverUrl,
                                                 modifier = Modifier.size(width = 38.dp, height = 52.dp)
                                             )
@@ -2424,11 +2425,12 @@ private fun BookSpineCover(title: String, modifier: Modifier = Modifier) {
 @Composable
 private fun HotBookCoverThumb(
     title: String,
+    author: String = "",
     coverUrl: String,
     modifier: Modifier = Modifier
 ) {
-    var bmp by remember(title, coverUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    LaunchedEffect(title, coverUrl) {
+    var bmp by remember(title, author, coverUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(title, author, coverUrl) {
         bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             fun isValidCoverBitmap(b: android.graphics.Bitmap?): Boolean {
                 if (b == null || b.width < 24 || b.height < 24) return false
@@ -2486,7 +2488,7 @@ private fun HotBookCoverThumb(
             }
             var decoded = tryDecode(coverUrl)
             if (decoded == null && title.isNotBlank() && !Regex("^第?\\s*[\\d零一二三四五六七八九十百千万两]+\\s*[章节回话]").containsMatchIn(title)) {
-                val scraped = LegadoBookSourceManager.scrapeCoverUrlByTitle(title)
+                val scraped = LegadoBookSourceManager.scrapeCoverUrlByTitle(title, author)
                 if (scraped.isNotBlank() && scraped != coverUrl) {
                     decoded = tryDecode(scraped)
                 }

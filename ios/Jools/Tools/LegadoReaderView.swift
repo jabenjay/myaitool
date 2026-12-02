@@ -566,19 +566,7 @@ struct LegadoReaderView: View {
                 .frame(width: 24, height: 24)
                 .background(rankColor.opacity(0.15))
                 .clipShape(Circle())
-            if let url = URL(string: book.coverUrl), !book.coverUrl.isEmpty {
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image {
-                        img.resizable().scaledToFill()
-                    } else {
-                        bookSpine(title: book.title, width: 38, height: 52)
-                    }
-                }
-                .frame(width: 38, height: 52)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            } else {
-                bookSpine(title: book.title, width: 38, height: 52)
-            }
+            SmartCoverThumbView(title: book.title, author: book.author, coverUrl: book.coverUrl, width: 38, height: 52)
             VStack(alignment: .leading, spacing: 2) {
                 Text(book.title)
                     .font(.system(size: 14.5, weight: .bold))
@@ -1573,6 +1561,7 @@ struct LegadoReaderView: View {
 
 private struct SmartCoverThumbView: View {
     let title: String
+    var author: String = ""
     let coverUrl: String
     let width: CGFloat
     let height: CGFloat
@@ -1597,7 +1586,7 @@ private struct SmartCoverThumbView: View {
             }
             let isChap = title.range(of: "^第?\\s*[\\d零一二三四五六七八九十百千万两]+\\s*[章节回话]", options: .regularExpression) != nil
             if !isChap {
-                let scraped = await LegadoBookSourceManager.shared.scrapeCoverUrlByTitle(title: title)
+                let scraped = await LegadoBookSourceManager.shared.scrapeCoverUrlByTitle(title: title, author: author)
                 if !scraped.isEmpty, scraped != coverUrl, let img = await Self.fetchValidImage(urlStr: scraped) {
                     loadedImage = img
                 }

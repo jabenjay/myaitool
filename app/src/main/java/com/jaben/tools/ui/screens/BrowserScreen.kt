@@ -24,6 +24,8 @@ import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import androidx.compose.material.icons.rounded.AutoAwesome
 import com.jaben.tools.data.AdBlockManager
+import com.jaben.tools.data.ProxyManager
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.MenuBook
 import com.jaben.tools.data.NovelChapterData
 import com.jaben.tools.data.NovelReaderManager
@@ -258,6 +260,7 @@ private fun formatVideoDuration(sec: Double): String {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowserScreen(
+    proxyManager: ProxyManager? = null,
     initialUrl: String = DEFAULT_HOME_URL,
     onOpenNovelBookshelf: () -> Unit = {},
     onOpenDownloader: () -> Unit = {},
@@ -363,6 +366,8 @@ fun BrowserScreen(
     var showProxyDialog by remember { mutableStateOf(false) }
     var showDownloadsDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
+    var showBookmarksDialog by remember { mutableStateOf(false) }
+    var showDownloadsOverlay by remember { mutableStateOf(false) }
     var isHistoryMultiSelect by remember { mutableStateOf(false) }
     var selectedHistoryIds by remember { mutableStateOf(setOf<String>()) }
     var isAddressFocused by remember { mutableStateOf(false) }
@@ -2544,7 +2549,11 @@ fun BrowserScreen(
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
                                 showMenuSheet = false
-                                onOpenDownloader()
+                                if (proxyManager != null) {
+                                    showDownloadsOverlay = true
+                                } else {
+                                    onOpenDownloader()
+                                }
                             }
                             .padding(vertical = 10.dp)
                     ) {
@@ -2783,11 +2792,181 @@ fun BrowserScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
+                    // 书签
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                showMenuSheet = false
+                                showBookmarksDialog = true
+                            }
+                            .padding(vertical = 10.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.size(46.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bookmarks,
+                                    contentDescription = "书签",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "书签",
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(modifier = Modifier.weight(1f))
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }
+        }
+    }
+
+    if (showBookmarksDialog) {
+        AlertDialog(
+            onDismissRequest = { showBookmarksDialog = false },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "书签 (${bookmarks.size})",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            showBookmarksDialog = false
+                            val curTab = tabs.firstOrNull { it.id == activeTabId }
+                            val curUrl = curTab?.url.orEmpty()
+                            if (curUrl.isNotBlank() && curUrl != BLANK_TAB_URL) {
+                                onAddBookmark(curTab?.title.orEmpty().ifBlank { curUrl }, curUrl)
+                                Toast.makeText(context, "已收藏当前网页", Toast.LENGTH_SHORT).show()
+                            } else {
+                                showAddBookmarkDialog = true
+                            }
+                        }
+                    ) {
+                        Text(if (tabs.firstOrNull { it.id == activeTabId }?.url.let { !it.isNullOrBlank() && it != BLANK_TAB_URL }) "收藏当前页" else "添加书签")
+                    }
+                }
+            },
+            text = {
+                if (bookmarks.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("暂无书签", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .isolatedVerticalBounce()
+                            .heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        itemsIndexed(bookmarks, key = { _, item -> item.id }) { _, bItem ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showBookmarksDialog = false
+                                        navigateTo(bItem.url)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = bItem.title.ifBlank { bItem.url },
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = bItem.url,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            showBookmarksDialog = false
+                                            editingBookmark = bItem
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = "编辑",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteBookmark(bItem.id) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "删除",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBookmarksDialog = false }) {
+                    Text("关闭")
+                }
+            }
+        )
+    }
+
+    if (showDownloadsOverlay && proxyManager != null) {
+        androidx.activity.compose.BackHandler(enabled = true) {
+            showDownloadsOverlay = false
+        }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            DownloaderScreen(
+                proxyManager = proxyManager,
+                onOpenInBrowser = { targetUrl ->
+                    showDownloadsOverlay = false
+                    navigateTo(targetUrl)
+                },
+                onBack = { showDownloadsOverlay = false }
+            )
         }
     }
 

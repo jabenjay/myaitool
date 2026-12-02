@@ -1945,6 +1945,30 @@ struct BrowserView: View {
 
                         Button {
                             showMenuSheet = false
+                            librarySegment = 0
+                            showLibrarySheet = true
+                        } label: {
+                            HStack {
+                                Label("书签", systemImage: "bookmark")
+                                    .font(.system(size: 15))
+                                Spacer()
+                                Text("\(bookmarkManager.bookmarks.count)")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .foregroundColor(.primary)
+
+                        Divider().padding(.leading, 46)
+
+                        Button {
+                            showMenuSheet = false
                             extractedCookiesText = nil
                             showDevToolsSheet = true
                         } label: {

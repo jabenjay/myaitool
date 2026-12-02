@@ -911,48 +911,48 @@ final class LegadoBookSourceManager {
         switch boardKey {
         case "hotsales":
             return [
-                LegadoHotRankBook(rank: 1, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1042108416/150"),
+                LegadoHotRankBook(rank: 1, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。", coverUrl: ""),
                 LegadoHotRankBook(rank: 2, title: "玄鉴仙族", author: "季越人", category: "仙侠", intro: "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1036370336/150"),
                 LegadoHotRankBook(rank: 3, title: "没钱修什么仙？", author: "熊狼狗", category: "仙侠", intro: "少年逆境崛起，誓要踏上仙途巅峰。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1038467367/150"),
                 LegadoHotRankBook(rank: 4, title: "夜无疆", author: "辰东", category: "玄幻", intro: "那一天太阳落下再也没有升起。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039604542/150"),
-                LegadoHotRankBook(rank: 5, title: "让仙门再次伟大", author: "鹤守月满池", category: "玄幻", intro: "王平成为修士后的修仙日常与吐槽之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041246537/150"),
-                LegadoHotRankBook(rank: 6, title: "原来我是仙道天骄", author: "醋六香", category: "仙侠", intro: "陈拙考入炼丹职业技术学院，开启意外修仙之旅。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041891234/150"),
-                LegadoHotRankBook(rank: 7, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1049836819/150"),
-                LegadoHotRankBook(rank: 8, title: "武道！", author: "田隶", category: "玄幻", intro: "李修文穿越香海，在江湖余温中走出高武之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1040265981/150"),
+                LegadoHotRankBook(rank: 5, title: "让仙门再次伟大", author: "鹤守月满池", category: "玄幻", intro: "王平成为修士后的修仙日常与吐槽之路。", coverUrl: ""),
+                LegadoHotRankBook(rank: 6, title: "原来我是仙道天骄", author: "醋六香", category: "仙侠", intro: "陈拙考入炼丹职业技术学院，开启意外修仙之旅。", coverUrl: ""),
+                LegadoHotRankBook(rank: 7, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。", coverUrl: ""),
+                LegadoHotRankBook(rank: 8, title: "武道！", author: "田隶", category: "玄幻", intro: "李修文穿越香海，在江湖余温中走出高武之路。", coverUrl: ""),
                 LegadoHotRankBook(rank: 9, title: "诡秘之主", author: "爱潜水的乌贼", category: "玄幻", intro: "蒸汽与机械的浪潮中，谁能触及非凡？", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1010868264/150"),
-                LegadoHotRankBook(rank: 10, title: "重生高考前99天", author: "柳岸花又明", category: "都市", intro: "陈着重生高三那年，开启全新人生。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039391096/150"),
+                LegadoHotRankBook(rank: 10, title: "重生高考前99天", author: "柳岸花又明", category: "都市", intro: "陈着重生高三那年，开启全新人生。", coverUrl: ""),
                 LegadoHotRankBook(rank: 11, title: "神秘复苏", author: "佛前献花", category: "悬疑", intro: "一张诡异的羊皮卷，一只窥视黑暗的眼睛。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1012237441/150"),
                 LegadoHotRankBook(rank: 12, title: "元始法则", author: "飞天鱼", category: "玄幻", intro: "星空中的道城，修行最初的萌芽之地。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1036675602/150")
             ]
         case "recom":
             return [
                 LegadoHotRankBook(rank: 1, title: "夜无疆", author: "辰东", category: "玄幻", intro: "那一天太阳落下再也没有升起。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039604542/150"),
-                LegadoHotRankBook(rank: 2, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1042108416/150"),
-                LegadoHotRankBook(rank: 3, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1049836819/150"),
+                LegadoHotRankBook(rank: 2, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。", coverUrl: ""),
+                LegadoHotRankBook(rank: 3, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。", coverUrl: ""),
                 LegadoHotRankBook(rank: 4, title: "玄鉴仙族", author: "季越人", category: "仙侠", intro: "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1036370336/150"),
                 LegadoHotRankBook(rank: 5, title: "异度旅社", author: "远瞳", category: "科幻", intro: "在日常之下，在理性尽头，探索熟悉世界之外的风景。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039491343/150"),
                 LegadoHotRankBook(rank: 6, title: "诡秘之主", author: "爱潜水的乌贼", category: "玄幻", intro: "蒸汽与机械的浪潮中，谁能触及非凡？", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1010868264/150"),
-                LegadoHotRankBook(rank: 7, title: "廓晋", author: "榴弹怕水", category: "历史", intro: "既至东晋十六国，当中流击水，矢志北伐。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041010123/150"),
-                LegadoHotRankBook(rank: 8, title: "无人死寂", author: "滚开", category: "仙侠", intro: "万物死寂即将到来，觉醒宿慧应对层层劫难。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1042874102/150"),
-                LegadoHotRankBook(rank: 9, title: "青山", author: "会说话的肘子", category: "玄幻", intro: "当今名利已斩天下九分侠气，这是最后一分侠气的故事。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039512894/150"),
-                LegadoHotRankBook(rank: 10, title: "临圣", author: "卖报小郎君", category: "仙侠", intro: "这天下谁在执棋，谁在局里？", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041553201/150"),
-                LegadoHotRankBook(rank: 11, title: "千秋契", author: "姬叉", category: "仙侠", intro: "拜入最强女修门下，与通讯玉符对面的妹妹相见。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1042001235/150"),
-                LegadoHotRankBook(rank: 12, title: "北望江山", author: "孤独麦客", category: "历史", intro: "现代人来到元朝末年，在乱世中艰难挣扎。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1040882314/150")
+                LegadoHotRankBook(rank: 7, title: "廓晋", author: "榴弹怕水", category: "历史", intro: "既至东晋十六国，当中流击水，矢志北伐。", coverUrl: ""),
+                LegadoHotRankBook(rank: 8, title: "无人死寂", author: "滚开", category: "仙侠", intro: "万物死寂即将到来，觉醒宿慧应对层层劫难。", coverUrl: ""),
+                LegadoHotRankBook(rank: 9, title: "青山", author: "会说话的肘子", category: "玄幻", intro: "当今名利已斩天下九分侠气，这是最后一分侠气的故事。", coverUrl: ""),
+                LegadoHotRankBook(rank: 10, title: "临圣", author: "卖报小郎君", category: "仙侠", intro: "这天下谁在执棋，谁在局里？", coverUrl: ""),
+                LegadoHotRankBook(rank: 11, title: "千秋契", author: "姬叉", category: "仙侠", intro: "拜入最强女修门下，与通讯玉符对面的妹妹相见。", coverUrl: ""),
+                LegadoHotRankBook(rank: 12, title: "北望江山", author: "孤独麦客", category: "历史", intro: "现代人来到元朝末年，在乱世中艰难挣扎。", coverUrl: "")
             ]
         default:
             return [
-                LegadoHotRankBook(rank: 1, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1042108416/150"),
+                LegadoHotRankBook(rank: 1, title: "神宠供应商", author: "轻泉流响", category: "轻小说", intro: "海洋纪元，人类与变异海兽共存。", coverUrl: ""),
                 LegadoHotRankBook(rank: 2, title: "玄鉴仙族", author: "季越人", category: "仙侠", intro: "陆江仙残魂附在青灰色铜镜上，开启家族修仙路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1036370336/150"),
                 LegadoHotRankBook(rank: 3, title: "夜无疆", author: "辰东", category: "玄幻", intro: "那一天太阳落下再也没有升起。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039604542/150"),
                 LegadoHotRankBook(rank: 4, title: "诡秘之主", author: "爱潜水的乌贼", category: "玄幻", intro: "蒸汽与机械的浪潮中，谁能触及非凡？", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1010868264/150"),
-                LegadoHotRankBook(rank: 5, title: "请勿高考时渡劫", author: "最白的乌鸦", category: "都市", intro: "妖魔鬼怪与修士藏在现代社会，享受科技便利。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041332211/150"),
-                LegadoHotRankBook(rank: 6, title: "让仙门再次伟大", author: "鹤守月满池", category: "玄幻", intro: "王平成为修士后的修仙日常与吐槽之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041246537/150"),
+                LegadoHotRankBook(rank: 5, title: "请勿高考时渡劫", author: "最白的乌鸦", category: "都市", intro: "妖魔鬼怪与修士藏在现代社会，享受科技便利。", coverUrl: ""),
+                LegadoHotRankBook(rank: 6, title: "让仙门再次伟大", author: "鹤守月满池", category: "玄幻", intro: "王平成为修士后的修仙日常与吐槽之路。", coverUrl: ""),
                 LegadoHotRankBook(rank: 7, title: "没钱修什么仙？", author: "熊狼狗", category: "仙侠", intro: "少年逆境崛起，誓要踏上仙途巅峰。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1038467367/150"),
-                LegadoHotRankBook(rank: 8, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1049836819/150"),
+                LegadoHotRankBook(rank: 8, title: "剑烛大荒", author: "爱潜水的乌贼", category: "玄幻", intro: "烛龙、相柳、肥遗……大荒神兽与剑修之路。", coverUrl: ""),
                 LegadoHotRankBook(rank: 9, title: "异度旅社", author: "远瞳", category: "科幻", intro: "在日常之下，在理性尽头，探索熟悉世界之外的风景。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1039491343/150"),
-                LegadoHotRankBook(rank: 10, title: "1984：从川菜馆开始", author: "轻语江湖", category: "都市", intro: "美食博主重生1984，接盘破产川菜馆的烟火日常。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1040998812/150"),
-                LegadoHotRankBook(rank: 11, title: "廓晋", author: "榴弹怕水", category: "历史", intro: "既至东晋十六国，当中流击水，矢志北伐。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041010123/150"),
-                LegadoHotRankBook(rank: 12, title: "有仙则名", author: "金色茉莉花", category: "轻小说", intro: "看见灵气与会发光的树，开启都市修道奇遇。", coverUrl: "https://bookcover.yuewen.com/qdbimg/349573/1041774512/150")
+                LegadoHotRankBook(rank: 10, title: "1984：从川菜馆开始", author: "轻语江湖", category: "都市", intro: "美食博主重生1984，接盘破产川菜馆的烟火日常。", coverUrl: ""),
+                LegadoHotRankBook(rank: 11, title: "廓晋", author: "榴弹怕水", category: "历史", intro: "既至东晋十六国，当中流击水，矢志北伐。", coverUrl: ""),
+                LegadoHotRankBook(rank: 12, title: "有仙则名", author: "金色茉莉花", category: "轻小说", intro: "看见灵气与会发光的树，开启都市修道奇遇。", coverUrl: "")
             ]
         }
     }
@@ -1117,14 +1117,16 @@ final class LegadoBookSourceManager {
     }
 
     func fetchBookDetailAndToc(source: LegadoBookSource, book: LegadoSearchBook) async -> (book: LegadoSearchBook, toc: [LegadoTocChapter]) {
-        let (cleanBookUrl, _) = splitUrlAndOptions(book.bookUrl)
+        let (cleanBookUrl, bookOpts) = splitUrlAndOptions(book.bookUrl)
         let resolvedBookUrl = resolveUrl(base: source.bookSourceUrl, rel: cleanBookUrl)
+        let bookMethod = ((bookOpts?["method"] as? String) ?? "GET").uppercased()
+        let bookBody = bookOpts?["body"] as? String
         let detailHtmlOpt: String?
         if resolvedBookUrl.hasPrefix("http") {
             if source.bookSourceUrl.contains("ixdzs8.com") || resolvedBookUrl.contains("ixdzs8.com") {
                 detailHtmlOpt = try? await httpFetchIxdzs8(urlStr: resolvedBookUrl, headersJson: source.header)
             } else {
-                detailHtmlOpt = try? await httpFetch(urlStr: resolvedBookUrl, method: "GET", body: nil, headersJson: source.header)
+                detailHtmlOpt = try? await httpFetch(urlStr: resolvedBookUrl, method: bookMethod == "POST" ? "POST" : "GET", body: bookBody, headersJson: source.header)
             }
         } else {
             detailHtmlOpt = nil
@@ -1172,19 +1174,25 @@ final class LegadoBookSourceManager {
                 return (updatedBook, ixdzsChapters)
             }
         }
-        let chapters = await fetchAllTocPages(firstHtml: html, firstUrl: tocBase, source: source)
+        var chapters = await fetchAllTocPages(firstHtml: html, firstUrl: tocBase, source: source)
+        if chapters.isEmpty {
+            if let fallbackRel = firstMatch(in: html, pattern: #"<a\b[^>]*href=["']([^"']+)["'][^>]*>\s*(?:查看全部章节|全部章节|章节目录|完整目录|展开全部|更多章节|全部目录|目录)\s*</a>"#) {
+                let fallbackUrl = resolveUrl(base: tocBase, rel: fallbackRel)
+                if fallbackUrl.hasPrefix("http"), fallbackUrl != tocBase,
+                   let nextHtml = try? await httpFetch(urlStr: fallbackUrl, method: "GET", body: nil, headersJson: source.header) {
+                    chapters = await fetchAllTocPages(firstHtml: nextHtml, firstUrl: fallbackUrl, source: source)
+                }
+            }
+        }
         return (updatedBook, chapters)
     }
 
 
     private func extractChaptersFromHtml(_ html: String, baseUrl: String, source: LegadoBookSource, seen: inout Set<String>) -> [LegadoTocChapter] {
-        let listRule = source.ruleToc.chapterList.trimmingCharacters(in: .whitespacesAndNewlines)
-        let items: [String]
-        if !listRule.isEmpty {
-            items = selectHtmlBlocks(html: html, rule: listRule)
-        } else {
-            items = regexMatches(html, pattern: #"<a\b[^>]*href=["'][^"']+["'][^>]*>.*?</a>"#)
-        }
+        let rawListRule = source.ruleToc.chapterList.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isReversed = rawListRule.hasPrefix("-")
+        let listRule = rawListRule.trimmingCharacters(in: CharacterSet(charactersIn: "-+")).trimmingCharacters(in: .whitespacesAndNewlines)
+        let items = !listRule.isEmpty ? selectHtmlBlocks(html: html, rule: listRule) : []
         var out: [LegadoTocChapter] = []
         for item in items {
             var title = evaluateRuleText(html: item, rule: source.ruleToc.chapterName)
@@ -1197,7 +1205,51 @@ final class LegadoBookSourceManager {
                 out.append(LegadoTocChapter(title: title, url: url))
             }
         }
-        return out
+        if !out.isEmpty {
+            return isReversed ? out.reversed() : out
+        }
+        // 兜底：常见目录容器与章节链接特征提取
+        let containerSelectors = ["#list a", ".listmain a", "#chapterlist a", ".chapter-list a", ".zjlist a", "#catalog a", ".mulu a", ".dir a"]
+        var fallbackAnchors: [String] = []
+        for sel in containerSelectors {
+            let found = selectHtmlBlocks(html: html, rule: sel)
+            if found.count >= 3 {
+                fallbackAnchors = found
+                break
+            }
+        }
+        if fallbackAnchors.isEmpty {
+            let allAnchors = regexMatches(html, pattern: #"<a\b[^>]*href=["'][^"']+["'][^>]*>[\s\S]*?</a>"#)
+            let matched = allAnchors.filter { a in
+                let t = stripHtml(a).trimmingCharacters(in: .whitespacesAndNewlines)
+                let h = extractAttr(a, attr: "href").lowercased()
+                guard !t.isEmpty, !h.hasPrefix("javascript:"), !h.hasPrefix("#") else { return false }
+                return t.range(of: #"^(?:第[0-9零一二三四五六七八九十百千万两]+[章节回话卷集]|\d+[.、\s]|正文\s|番外|序章|楔子)"#, options: .regularExpression) != nil
+            }
+            if !matched.isEmpty {
+                for a in matched {
+                    let t = stripHtml(a).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let u = resolveUrl(base: baseUrl, rel: extractAttr(a, attr: "href"))
+                    if !t.isEmpty && u.hasPrefix("http") && !seen.contains(u) {
+                        seen.insert(u)
+                        out.append(LegadoTocChapter(title: t, url: u))
+                    }
+                }
+                return out
+            }
+            fallbackAnchors = allAnchors
+        }
+        let skipTitles: Set<String> = ["首页", "书架", "我的书架", "加入书架", "上一页", "下一页", "上一章", "下一章", "目录", "返回目录", "报错", "推荐", "投票", "登录", "注册", "历史记录", "最新章节"]
+        for item in fallbackAnchors {
+            let title = stripHtml(item).trimmingCharacters(in: .whitespacesAndNewlines)
+            let href = extractAttr(item, attr: "href")
+            let url = resolveUrl(base: baseUrl, rel: href)
+            if title.count >= 2 && title.count <= 80 && !skipTitles.contains(title) && url.hasPrefix("http") && !seen.contains(url) {
+                seen.insert(url)
+                out.append(LegadoTocChapter(title: title, url: url))
+            }
+        }
+        return isReversed ? out.reversed() : out
     }
 
     private func extractNextTocUrls(_ html: String, baseUrl: String, source: LegadoBookSource) -> [String] {
@@ -1368,7 +1420,7 @@ final class LegadoBookSourceManager {
                 guard !linkText.isEmpty else { continue }
                 let score: Int
                 if linkText == targetNorm { score = 3 }
-                else if linkText.contains(targetNorm) || targetNorm.contains(linkText) { score = 1 }
+                else if targetNorm.count >= 2 && linkText.contains(targetNorm) { score = 2 }
                 else { score = 0 }
                 if score > bestScore {
                     bestScore = score
@@ -1376,7 +1428,7 @@ final class LegadoBookSourceManager {
                     if score == 3 { break }
                 }
             }
-            if let bestBid {
+            if let bestBid, bestScore >= 2 {
                 let u = "https://bookcover.yuewen.com/qdbimg/349573/\(bestBid)/150"
                 scrapedCoverCache[cacheKey] = u
                 return u
@@ -1478,19 +1530,21 @@ final class LegadoBookSourceManager {
         let bingQ = rawKw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? enc
         if let html = try? await httpFetch(urlStr: "https://cn.bing.com/images/search?q=\(bingQ)&first=1", method: "GET", body: nil, headersJson: "") {
             let pairs = regexMatches(html, pattern: #"murl&quot;:&quot;https?://[^&]+&quot;[\s\S]{0,600}?t&quot;:&quot;[^&]*&quot;"#)
-            var fallbackMurl: String? = nil
+            var matchedMurl: String? = nil
             for p in pairs {
                 guard let murl = firstMatch(in: p, pattern: #"murl&quot;:&quot;(https?://[^&]+)&quot;"#)?.replacingOccurrences(of: "&amp;", with: "&") else { continue }
-                if fallbackMurl == nil { fallbackMurl = murl }
                 let itemTitle = norm(firstMatch(in: p, pattern: #"t&quot;:&quot;([^&]*)&quot;"#) ?? "")
-                if itemTitle.contains(targetNorm) {
-                    scrapedCoverCache[cacheKey] = murl
-                    return murl
+                if targetNorm.count >= 2 && itemTitle.contains(targetNorm) {
+                    if authorNorm.isEmpty || itemTitle.contains(authorNorm) {
+                        scrapedCoverCache[cacheKey] = murl
+                        return murl
+                    }
+                    if matchedMurl == nil { matchedMurl = murl }
                 }
             }
-            if let fallbackMurl {
-                scrapedCoverCache[cacheKey] = fallbackMurl
-                return fallbackMurl
+            if let matchedMurl {
+                scrapedCoverCache[cacheKey] = matchedMurl
+                return matchedMurl
             }
         }
         return ""
@@ -1823,10 +1877,18 @@ final class LegadoBookSourceManager {
     }
 
     private func selectSingleRuleBranch(html: String, rule: String) -> [String] {
-        var cleanRule = rule.components(separatedBy: "##").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var cleanRule = rule.replacingOccurrences(of: #"<js>[\s\S]*?</js>"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .components(separatedBy: "@js:").first?
+            .components(separatedBy: "##").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-+"))
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if cleanRule.lowercased().hasPrefix("@css:") {
             cleanRule = String(cleanRule.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        cleanRule = cleanRule.replacingOccurrences(of: ">", with: " ")
+            .replacingOccurrences(of: #"\[[^\]]*\]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #":(?:nth-child|first-child|last-child|eq|gt|lt)\([^)]*\)|:(?:first-child|last-child)"#, with: "", options: [.regularExpression, .caseInsensitive])
         let terminalTokens = Set(["text", "textnodes", "html", "href", "src", "owntext"])
         let atChain = cleanRule.components(separatedBy: "@").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         var expanded: [String] = []
@@ -1877,8 +1939,11 @@ final class LegadoBookSourceManager {
         } else {
             matches = findElementsByTag(html: html, tagRegex: NSRegularExpression.escapedPattern(for: basePart))
         }
-        if let idx = indexFilter, idx >= 0, idx < matches.count {
-            return [matches[idx]]
+        if let idx = indexFilter {
+            let resolvedIdx = idx < 0 ? (matches.count + idx) : idx
+            if resolvedIdx >= 0 && resolvedIdx < matches.count {
+                return [matches[resolvedIdx]]
+            }
         }
         return matches
     }
