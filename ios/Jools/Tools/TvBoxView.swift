@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import WebKit
+import Network
 
 struct TvBoxView: View {
     @ObservedObject var prefs: AppPreferences
@@ -936,6 +937,14 @@ struct TvBoxView: View {
                                         }
                                     }
                                     Spacer(minLength: 4)
+                                    let epInfoText = cand.episodeCount > 0 ? "共\(cand.episodeCount)集" : cand.vodRemarks
+                                    if !epInfoText.isEmpty {
+                                        Text(epInfoText)
+                                            .font(.system(size: 10.5))
+                                            .foregroundColor(.white.opacity(0.78))
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
                                     HStack(spacing: 5) {
                                         if !cand.resolutionLabel.isEmpty {
                                             Text(cand.resolutionLabel)
@@ -1258,6 +1267,14 @@ struct TvBoxView: View {
                                                             .background(Color.accentColor.opacity(0.85))
                                                             .clipShape(RoundedRectangle(cornerRadius: 4))
                                                     }
+                                                }
+                                                Spacer(minLength: 4)
+                                                let epInfoText = cand.episodeCount > 0 ? "共\(cand.episodeCount)集" : cand.vodRemarks
+                                                if !epInfoText.isEmpty {
+                                                    Text(epInfoText)
+                                                        .font(.system(size: 10.5))
+                                                        .foregroundColor(.white.opacity(0.78))
+                                                        .lineLimit(1)
                                                 }
                                                 Spacer(minLength: 4)
                                                 HStack(spacing: 5) {
@@ -2340,7 +2357,9 @@ struct TvBoxView: View {
             sniffingURL = target
         }
 
-        scheduleFailoverWatchdog(token: token, detail: detail, epIdx: safeEp, seekSec: seekSec)
+        if detail.item.siteKey != "__local__" {
+            scheduleFailoverWatchdog(token: token, detail: detail, epIdx: safeEp, seekSec: seekSec)
+        }
 
         repo.saveHistory(TvBoxWatchHistory(
             siteKey: detail.item.siteKey, siteName: detail.item.siteName,
@@ -2474,12 +2493,16 @@ struct TvBoxView: View {
 
     private func openFullscreenSourcePicker(detail: VodDetail) {
         let title = detail.item.vodName
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let existing = searchResultItems.filter {
-            $0.vodName.caseInsensitiveCompare(title) == .orderedSame && $0.siteKey != "__douban_hot__"
+            $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanTitle) == .orderedSame && $0.siteKey != "__douban_hot__"
         }
+        let curEpCount = detail.playLines.map { $0.episodes.count }.max() ?? detail.item.episodeCount
+        var curItemWithEp = detail.item
+        if curEpCount > 0 { curItemWithEp.episodeCount = curEpCount }
         var initialList = sortSourceCandidatesBySpeed(existing)
         if !initialList.contains(where: { $0.siteKey == detail.item.siteKey && $0.vodId == detail.item.vodId }) {
-            initialList.insert(detail.item, at: 0)
+            initialList.insert(curItemWithEp, at: 0)
         }
         fullscreenSourceCandidates = initialList
         showFullscreenSourcePicker = true
@@ -2496,13 +2519,17 @@ struct TvBoxView: View {
         let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
         for s in httpSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
         let searched = await repo.searchSitesConcurrently(sites: httpSites, keyword: title)
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let exact = searched.filter {
-            $0.vodName.caseInsensitiveCompare(title) == .orderedSame || $0.vodName.localizedCaseInsensitiveContains(title)
+            $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanTitle) == .orderedSame
         }
         let probed = await repo.probeSearchResultsMetrics(items: exact, sites: httpSites, keyword: title)
+        let curEpCount = detail.playLines.map { $0.episodes.count }.max() ?? detail.item.episodeCount
+        var curItemWithEp = detail.item
+        if curEpCount > 0 { curItemWithEp.episodeCount = curEpCount }
         var merged = probed
         if !merged.contains(where: { $0.siteKey == detail.item.siteKey && $0.vodId == detail.item.vodId }) {
-            merged.insert(detail.item, at: 0)
+            merged.insert(curItemWithEp, at: 0)
         }
         fullscreenSourceCandidates = sortSourceCandidatesBySpeed(merged)
         isLoadingFullscreenSources = false
@@ -2537,8 +2564,32 @@ struct TvBoxView: View {
     private func loadStreamInPlayer(urlStr: String, seekSec: Double) {
         resolvedStreamURL = urlStr
         guard let url = URL(string: urlStr) else { return }
-        let headers = ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"]
-        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        if url.isFileURL && url.pathExtension.lowercased() == "ts" {
+            let token = activePlaybackToken
+            Task { @MainActor in
+                guard let hlsURL = await LocalTsHlsServer.shared.url(for: url),
+                      activePlaybackToken == token else { return }
+                let asset = AVURLAsset(url: hlsURL)
+                let item = AVPlayerItem(asset: asset)
+                player.automaticallyWaitsToMinimizeStalling = true
+                player.replaceCurrentItem(with: item)
+                if seekSec > 0 {
+                    player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
+                }
+                if !userPaused {
+                    player.play()
+                    player.playImmediately(atRate: playbackRate)
+                }
+            }
+            return
+        }
+        let asset: AVURLAsset
+        if url.isFileURL {
+            asset = AVURLAsset(url: url)
+        } else {
+            let headers = ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"]
+            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        }
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 30.0
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
@@ -4013,5 +4064,220 @@ private struct TvBoxMarqueeText: View {
                 offsetX = -overflow - 8
             }
         }
+    }
+}
+
+
+private final class LocalTsHlsServer: @unchecked Sendable {
+    static let shared = LocalTsHlsServer()
+
+    private let queue = DispatchQueue(label: "com.jaben.jools.localtshls")
+    private let lock = NSLock()
+    private var listener: NWListener?
+    private var boundPort: UInt16 = 0
+    private var filesByToken: [String: URL] = [:]
+    private var tokenByPath: [String: String] = [:]
+
+    func url(for fileURL: URL) async -> URL? {
+        let port = await startIfNeeded()
+        guard port > 0 else { return nil }
+        let token: String = lock.withLock {
+            if let existing = tokenByPath[fileURL.path] {
+                return existing
+            }
+            let fresh = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            tokenByPath[fileURL.path] = fresh
+            filesByToken[fresh] = fileURL
+            return fresh
+        }
+        return URL(string: "http://127.0.0.1:\(port)/play/\(token)/index.m3u8")
+    }
+
+    private func startIfNeeded() async -> UInt16 {
+        let currentPort: UInt16 = lock.withLock { boundPort }
+        if currentPort > 0 { return currentPort }
+
+        return await withCheckedContinuation { cont in
+            queue.async { [weak self] in
+                guard let self else { cont.resume(returning: 0); return }
+                let existing: UInt16 = self.lock.withLock { self.boundPort }
+                if existing > 0 { cont.resume(returning: existing); return }
+
+                let params = NWParameters.tcp
+                params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+                guard let newListener = try? NWListener(using: params) else {
+                    cont.resume(returning: 0)
+                    return
+                }
+                var resumed = false
+                newListener.stateUpdateHandler = { [weak self] state in
+                    guard let self else { return }
+                    switch state {
+                    case .ready:
+                        let p = newListener.port?.rawValue ?? 0
+                        self.lock.withLock {
+                            self.listener = newListener
+                            self.boundPort = p
+                        }
+                        if !resumed {
+                            resumed = true
+                            cont.resume(returning: p)
+                        }
+                    case .failed, .cancelled:
+                        if !resumed {
+                            resumed = true
+                            cont.resume(returning: 0)
+                        }
+                    default:
+                        break
+                    }
+                }
+                newListener.newConnectionHandler = { [weak self] conn in
+                    self?.handleConnection(conn)
+                }
+                newListener.start(queue: self.queue)
+            }
+        }
+    }
+
+    private func handleConnection(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        readRequest(conn: conn, buffer: Data())
+    }
+
+    private func readRequest(conn: NWConnection, buffer: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
+            guard let self else { conn.cancel(); return }
+            if let error {
+                _ = error
+                conn.cancel()
+                return
+            }
+            var acc = buffer
+            if let data { acc.append(data) }
+            if let range = acc.range(of: Data("\r\n\r\n".utf8)) {
+                let headerData = acc.subdata(in: 0..<range.lowerBound)
+                let reqStr = String(data: headerData, encoding: .utf8) ?? ""
+                self.dispatchRequest(reqStr, conn: conn)
+                return
+            }
+            if isComplete || acc.count > 65536 {
+                conn.cancel()
+                return
+            }
+            self.readRequest(conn: conn, buffer: acc)
+        }
+    }
+
+    private func dispatchRequest(_ reqStr: String, conn: NWConnection) {
+        let lines = reqStr.components(separatedBy: "\r\n")
+        guard let firstLine = lines.first else { conn.cancel(); return }
+        let parts = firstLine.split(separator: " ")
+        guard parts.count >= 2 else { conn.cancel(); return }
+        let method = String(parts[0]).uppercased()
+        let rawPath = String(parts[1]).split(separator: "?").first.map(String.init) ?? ""
+        let pathComps = rawPath.split(separator: "/").map(String.init)
+        guard pathComps.count >= 3, pathComps[0] == "play",
+              let fileURL: URL = lock.withLock({ filesByToken[pathComps[1]] }) else {
+            let notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            conn.send(content: Data(notFound.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
+
+        let target = pathComps[2]
+        if target == "index.m3u8" {
+            let m3u8 = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:7200\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:7200.0,\nvideo.ts\n#EXT-X-ENDLIST\n"
+            let body = Data(m3u8.utf8)
+            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            var resp = Data(hdr.utf8)
+            if method != "HEAD" { resp.append(body) }
+            conn.send(content: resp, completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
+
+        if target == "video.ts" {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+                  let totalSize = (attrs[.size] as? NSNumber)?.int64Value,
+                  totalSize > 0,
+                  let fh = try? FileHandle(forReadingFrom: fileURL) else {
+                let notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                conn.send(content: Data(notFound.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                return
+            }
+
+            var startByte: Int64 = 0
+            var endByte: Int64 = totalSize - 1
+            var isPartial = false
+            for line in lines.dropFirst() {
+                if line.lowercased().hasPrefix("range:") {
+                    let val = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                    if val.lowercased().hasPrefix("bytes=") {
+                        let rangePart = String(val.dropFirst(6))
+                        let bounds = rangePart.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+                        if bounds.count == 2 {
+                            if let s = Int64(bounds[0]) {
+                                startByte = max(0, min(s, totalSize - 1))
+                                if let e = Int64(bounds[1]), e >= startByte {
+                                    endByte = min(e, totalSize - 1)
+                                }
+                                isPartial = true
+                            }
+                        }
+                    }
+                    break
+                }
+            }
+
+            let contentLen = max(0, endByte - startByte + 1)
+            let statusLine = isPartial ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK"
+            var hdr = "\(statusLine)\r\nContent-Type: video/mp2t\r\nAccept-Ranges: bytes\r\nContent-Length: \(contentLen)\r\n"
+            if isPartial {
+                hdr += "Content-Range: bytes \(startByte)-\(endByte)/\(totalSize)\r\n"
+            }
+            hdr += "Connection: close\r\n\r\n"
+
+            if method == "HEAD" {
+                try? fh.close()
+                conn.send(content: Data(hdr.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                return
+            }
+
+            try? fh.seek(toOffset: UInt64(startByte))
+            conn.send(content: Data(hdr.utf8), completion: .contentProcessed { [weak self] err in
+                if err != nil {
+                    try? fh.close()
+                    conn.cancel()
+                    return
+                }
+                self?.streamFileChunks(conn: conn, fh: fh, remaining: contentLen)
+            })
+            return
+        }
+
+        conn.cancel()
+    }
+
+    private func streamFileChunks(conn: NWConnection, fh: FileHandle, remaining: Int64) {
+        if remaining <= 0 {
+            try? fh.close()
+            conn.cancel()
+            return
+        }
+        let toRead = Int(min(Int64(262_144), remaining))
+        let chunk = (try? fh.read(upToCount: toRead)) ?? Data()
+        if chunk.isEmpty {
+            try? fh.close()
+            conn.cancel()
+            return
+        }
+        let nextRem = remaining - Int64(chunk.count)
+        conn.send(content: chunk, completion: .contentProcessed { [weak self] err in
+            if err != nil {
+                try? fh.close()
+                conn.cancel()
+                return
+            }
+            self?.streamFileChunks(conn: conn, fh: fh, remaining: nextRem)
+        })
     }
 }

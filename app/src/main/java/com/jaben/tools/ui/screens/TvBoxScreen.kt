@@ -1040,9 +1040,12 @@ fun TvBoxScreen(
             val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
             httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
             val searched = repo.searchSitesConcurrently(sites = httpSites, keyword = title, threads = tvSearchThreads)
+            val cleanTitle = title.trim()
             val exact = searched.filter {
-                it.vodName.equals(title, ignoreCase = true) || it.vodName.contains(title, ignoreCase = true)
+                it.vodName.trim().equals(cleanTitle, ignoreCase = true)
             }
+            val curEpCount = detail.playLines.maxOfOrNull { it.episodes.size } ?: detail.item.episodeCount
+            val curItemWithEp = if (curEpCount > 0) detail.item.copy(episodeCount = curEpCount) else detail.item
             val probed = repo.probeSearchResultsMetrics(
                 items = exact,
                 sites = httpSites,
@@ -1051,7 +1054,7 @@ fun TvBoxScreen(
                     withContext(Dispatchers.Main) {
                         val list = updated.toMutableList()
                         if (list.none { it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId }) {
-                            list.add(0, detail.item)
+                            list.add(0, curItemWithEp)
                         }
                         fullscreenSourceCandidates = sortSourceCandidatesBySpeed(list)
                     }
@@ -1059,7 +1062,7 @@ fun TvBoxScreen(
             )
             val finalList = probed.toMutableList()
             if (finalList.none { it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId }) {
-                finalList.add(0, detail.item)
+                finalList.add(0, curItemWithEp)
             }
             fullscreenSourceCandidates = sortSourceCandidatesBySpeed(finalList)
             isLoadingFullscreenSources = false
@@ -1068,12 +1071,15 @@ fun TvBoxScreen(
 
     fun openFullscreenSourcePicker(detail: VodDetail) {
         val title = detail.item.vodName
+        val cleanTitle = title.trim()
         val existing = searchResultItems.filter {
-            it.vodName.equals(title, ignoreCase = true) && it.siteKey != "__douban_hot__"
+            it.vodName.trim().equals(cleanTitle, ignoreCase = true) && it.siteKey != "__douban_hot__"
         }
+        val curEpCount = detail.playLines.maxOfOrNull { it.episodes.size } ?: detail.item.episodeCount
+        val curItemWithEp = if (curEpCount > 0) detail.item.copy(episodeCount = curEpCount) else detail.item
         val initialList = sortSourceCandidatesBySpeed(existing).toMutableList()
         if (initialList.none { it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId }) {
-            initialList.add(0, detail.item)
+            initialList.add(0, curItemWithEp)
         }
         fullscreenSourceCandidates = initialList
         showFullscreenSourcePicker = true
@@ -1359,6 +1365,21 @@ fun TvBoxScreen(
                                                             )
                                                         }
                                                     }
+                                                }
+                                                val epInfoText = when {
+                                                    cand.episodeCount > 0 -> "共${cand.episodeCount}集"
+                                                    cand.vodRemarks.isNotBlank() -> cand.vodRemarks
+                                                    else -> ""
+                                                }
+                                                if (epInfoText.isNotBlank()) {
+                                                    Text(
+                                                        text = epInfoText,
+                                                        color = Color.White.copy(alpha = 0.78f),
+                                                        fontSize = 10.5.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.widthIn(max = 78.dp)
+                                                    )
                                                 }
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
@@ -1793,6 +1814,21 @@ fun TvBoxScreen(
                                                                         )
                                                                     }
                                                                 }
+                                                            }
+                                                            val epInfoText = when {
+                                                                cand.episodeCount > 0 -> "共${cand.episodeCount}集"
+                                                                cand.vodRemarks.isNotBlank() -> cand.vodRemarks
+                                                                else -> ""
+                                                            }
+                                                            if (epInfoText.isNotBlank()) {
+                                                                Text(
+                                                                    text = epInfoText,
+                                                                    color = Color.White.copy(alpha = 0.78f),
+                                                                    fontSize = 10.5.sp,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.widthIn(max = 78.dp)
+                                                                )
                                                             }
                                                             Row(
                                                                 verticalAlignment = Alignment.CenterVertically,

@@ -85,6 +85,7 @@ struct VodItem: Identifiable, Equatable {
     var speedKbps: Double = -1.0
     var resolutionLabel: String = ""
     var siteApi: String = ""
+    var episodeCount: Int = 0
 }
 
 struct VodEpisode: Identifiable, Equatable {
@@ -1116,22 +1117,23 @@ final class TvBoxRepository: ObservableObject {
             return item
         }
 
-        var seenSites = Set<String>()
+        var seenItems = Set<String>()
         var candidates: [VodItem] = []
         for item in initial {
             if item.siteKey == "__douban_hot__" || item.vodId.hasPrefix("douban_") { continue }
-            if seenSites.insert(item.siteKey).inserted {
+            if seenItems.insert("\(item.siteKey)_\(item.vodId)").inserted {
                 candidates.append(item)
-                if candidates.count >= 14 { break }
+                if candidates.count >= 20 { break }
             }
         }
         guard !candidates.isEmpty else { return initial }
 
-        let metrics = await withTaskGroup(of: (String, String, Double, String)?.self) { group in
+        let metrics = await withTaskGroup(of: (String, String, Double, String, Int)?.self) { group in
             for item in candidates {
                 guard let site = (!item.siteApi.isEmpty ? siteApiMap[item.siteApi] : nil) ?? siteMap[item.siteKey] else { continue }
                 group.addTask {
                     guard let detail = try? await self.fetchVodDetail(site: site, vodId: item.vodId) else { return nil }
+                    let epCount = detail.playLines.map { $0.episodes.count }.max() ?? 0
                     let streamUrl = detail.playLines
                         .flatMap { $0.episodes }
                         .map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1139,12 +1141,14 @@ final class TvBoxRepository: ObservableObject {
                             let l = $0.lowercased()
                             return l.contains(".m3u8") || l.contains(".mp4") || l.contains(".flv") || l.hasSuffix(".ts")
                         }
-                    guard let streamUrl else { return nil }
+                    guard let streamUrl else {
+                        return (item.siteKey, item.vodId, -1.0, "", epCount)
+                    }
                     let (kbps, res) = await self.probeStreamSpeedAndResolution(streamUrl: streamUrl)
-                    return (item.siteKey, item.vodId, kbps, res)
+                    return (item.siteKey, item.vodId, kbps, res, epCount)
                 }
             }
-            var out: [(String, String, Double, String)] = []
+            var out: [(String, String, Double, String, Int)] = []
             for await res in group {
                 if let r = res { out.append(r) }
             }
@@ -1153,15 +1157,18 @@ final class TvBoxRepository: ObservableObject {
 
         var siteSpeedMap: [String: Double] = [:]
         var itemResMap: [String: String] = [:]
-        for (sKey, vId, kbps, res) in metrics {
+        var itemEpCountMap: [String: Int] = [:]
+        for (sKey, vId, kbps, res, epCount) in metrics {
             if kbps > 0 { siteSpeedMap[sKey] = kbps }
             if !res.isEmpty { itemResMap["\(sKey)_\(vId)"] = res }
+            if epCount > 0 { itemEpCountMap["\(sKey)_\(vId)"] = epCount }
         }
 
         let enriched = initial.map { item -> VodItem in
             var copy = item
             if let kbps = siteSpeedMap[item.siteKey] { copy.speedKbps = kbps }
             if let res = itemResMap["\(item.siteKey)_\(item.vodId)"], !res.isEmpty { copy.resolutionLabel = res }
+            if let ep = itemEpCountMap["\(item.siteKey)_\(item.vodId)"], ep > 0 { copy.episodeCount = ep }
             return copy
         }
         return rankSearchResults(enriched, normKw: normKw)

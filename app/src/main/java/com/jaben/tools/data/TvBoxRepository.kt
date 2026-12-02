@@ -1064,12 +1064,13 @@ class TvBoxRepository(context: Context) {
 
         val candidates = initial
             .filter { it.siteKey != "__douban_hot__" && !it.vodId.startsWith("douban_") }
-            .distinctBy { it.siteKey }
-            .take(16)
+            .distinctBy { "${it.siteKey}_${it.vodId}" }
+            .take(20)
         if (candidates.isEmpty()) return@withContext initial
 
         val siteSpeedMap = java.util.concurrent.ConcurrentHashMap<String, Double>()
         val itemResMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val itemEpCountMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
         val sem = Semaphore(6)
 
         withTimeoutOrNull(6_500L) {
@@ -1079,6 +1080,10 @@ class TvBoxRepository(context: Context) {
                         sem.withPermit {
                             val site = (if (item.siteApi.isNotEmpty()) siteApiMap[item.siteApi] else null) ?: siteMap[item.siteKey] ?: return@withPermit
                             val detail = runCatching { fetchVodDetail(site, item.vodId) }.getOrNull() ?: return@withPermit
+                            val epCount = detail.playLines.maxOfOrNull { it.episodes.size } ?: 0
+                            if (epCount > 0) {
+                                itemEpCountMap["${item.siteKey}_${item.vodId}"] = epCount
+                            }
                             val streamUrl = detail.playLines
                                 .flatMap { it.episodes }
                                 .map { it.url.trim() }
@@ -1102,8 +1107,9 @@ class TvBoxRepository(context: Context) {
         val enriched = initial.map { item ->
             val kbps = siteSpeedMap[item.siteKey] ?: item.speedKbps
             val res = itemResMap["${item.siteKey}_${item.vodId}"] ?: item.resolutionLabel
-            if (kbps != item.speedKbps || res != item.resolutionLabel) {
-                item.copy(speedKbps = kbps, resolutionLabel = res)
+            val epCount = itemEpCountMap["${item.siteKey}_${item.vodId}"] ?: item.episodeCount
+            if (kbps != item.speedKbps || res != item.resolutionLabel || epCount != item.episodeCount) {
+                item.copy(speedKbps = kbps, resolutionLabel = res, episodeCount = epCount)
             } else item
         }
         val ranked = rankSearchResults(enriched, normKw)
