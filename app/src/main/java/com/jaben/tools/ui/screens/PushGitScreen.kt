@@ -2541,8 +2541,7 @@ private fun RepoBrowserEditorDialog(
         while (start < n) {
             var end = (start + targetSize).coerceAtMost(n)
             if (end < n) {
-                val nl = text.indexOf('
-', end)
+                val nl = text.indexOf('\n', end)
                 end = if (nl != -1 && nl - start <= targetSize * 2) nl + 1 else end
             }
             out.add(text.substring(start, end))
