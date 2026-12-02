@@ -735,6 +735,17 @@ fun ToolboxHomeScreen(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .then(
+                                    if (columns >= 2) {
+                                        Modifier.height(
+                                            when (columns) {
+                                                4 -> 114.dp
+                                                3 -> 124.dp
+                                                else -> 146.dp
+                                            }
+                                        )
+                                    } else Modifier
+                                )
                                 .graphicsLayer {
                                     if (isDragging) {
                                         translationX = dragOffset.x
@@ -897,7 +908,7 @@ fun ToolboxHomeScreen(
                 }
             }
         }
-    }
+    
 
     // 文件夹展开浮层（同窗口全屏无裁剪，拖出文件夹后立即自动隐去并无缝在桌面继续拖动排序或合并）
     val liveActiveFolder = effectiveItems.firstOrNull { it.id == openedFolderId && it.isFolder }
@@ -1024,7 +1035,7 @@ fun ToolboxHomeScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = if (folderExitedToHome) 0f else 1f }
-                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = if (folderExitedToHome) 0f else 0.42f))
+                    .background(androidx.compose.ui.graphics.Color.Transparent)
                     .clickable(
                         enabled = !folderExitedToHome,
                         interactionSource = bgInteraction,
@@ -1422,6 +1433,8 @@ fun ToolboxHomeScreen(
     }
 
     // 取消编辑后点击底部药丸展开：已收纳工具列表
+    }
+
     if (showStashedSheet) {
         AlertDialog(
             onDismissRequest = { showStashedSheet = false },

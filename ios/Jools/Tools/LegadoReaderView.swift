@@ -262,9 +262,24 @@ struct LegadoReaderView: View {
                         .submitLabel(.search)
                         .onSubmit { runSearch() }
                         .onChange(of: isSearchFocused) { focused in
-                            if focused && !legadoSearchHistory.isEmpty {
-                                showLegadoSearchHistory = true
-                                legadoHistoryExpanded = false
+                            if focused {
+                                if !legadoSearchHistory.isEmpty {
+                                    showLegadoSearchHistory = true
+                                    legadoHistoryExpanded = false
+                                }
+                            } else {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                                    if !isSearchFocused {
+                                        showLegadoSearchHistory = false
+                                    }
+                                }
+                            }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                if !isSearchFocused {
+                                    showLegadoSearchHistory = false
+                                }
                             }
                         }
                     if !searchQuery.isEmpty {
@@ -285,6 +300,7 @@ struct LegadoReaderView: View {
                 .background(Color.primary.opacity(0.05))
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .onTapGesture {
+                    isSearchFocused = true
                     if !legadoSearchHistory.isEmpty {
                         showLegadoSearchHistory = true
                     }

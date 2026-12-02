@@ -615,6 +615,7 @@ struct ToolboxHomeView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, colsCount == 4 ? 14 : 16)
                 .padding(.horizontal, colsCount == 4 ? 6 : 10)
+                .frame(height: colsCount == 4 ? 112 : (colsCount == 3 ? 124 : 148), alignment: .top)
                 .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: corner)
             }
         }

@@ -536,9 +536,24 @@ struct TvBoxView: View {
                                 .submitLabel(.search)
                                 .onSubmit { performSearch() }
                                 .onChange(of: isSearchFocused) { focused in
-                                    if focused && !tvSearchHistory.isEmpty {
-                                        showTvSearchHistory = true
-                                        tvHistoryExpanded = false
+                                    if focused {
+                                        if !tvSearchHistory.isEmpty {
+                                            showTvSearchHistory = true
+                                            tvHistoryExpanded = false
+                                        }
+                                    } else {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                                            if !isSearchFocused {
+                                                showTvSearchHistory = false
+                                            }
+                                        }
+                                    }
+                                }
+                                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                        if !isSearchFocused {
+                                            showTvSearchHistory = false
+                                        }
                                     }
                                 }
                             if !searchQuery.isEmpty {
@@ -552,6 +567,7 @@ struct TvBoxView: View {
                         .background(Color(.secondarySystemBackground))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .onTapGesture {
+                            isSearchFocused = true
                             if !tvSearchHistory.isEmpty {
                                 showTvSearchHistory = true
                             }

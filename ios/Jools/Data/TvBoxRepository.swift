@@ -515,18 +515,68 @@ final class TvBoxRepository: ObservableObject {
         return comps?.url
     }
 
-    private func httpGetData(urlStr: String, timeout: TimeInterval = 12) async throws -> Data {
-        guard let url = makeURL(urlStr) else {
-            throw NSError(domain: "TvBox", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效接口地址"])
+    private final class TvBoxTrustSessionDelegate: NSObject, URLSessionDelegate {
+        func urlSession(
+            _ session: URLSession,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+               let trust = challenge.protectionSpace.serverTrust {
+                completionHandler(.useCredential, URLCredential(trust: trust))
+                return
+            }
+            completionHandler(.performDefaultHandling, nil)
         }
+    }
+
+    private lazy var tvBoxTrustDelegate = TvBoxTrustSessionDelegate()
+    private lazy var tvBoxSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.tlsMinimumSupportedProtocolVersion = .TLSv10
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 30
+        return URLSession(configuration: cfg, delegate: tvBoxTrustDelegate, delegateQueue: nil)
+    }()
+
+    private func performGet(url: URL, userAgent: String, timeout: TimeInterval) async throws -> Data {
         var req = URLRequest(url: url, timeoutInterval: timeout)
-        req.setValue("okhttp/3.12.11", forHTTPHeaderField: "User-Agent")
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("*/*", forHTTPHeaderField: "Accept")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await tvBoxSession.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NSError(domain: "TvBox", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
         }
         return data
+    }
+
+    private func httpGetData(urlStr: String, timeout: TimeInterval = 12) async throws -> Data {
+        guard let url = makeURL(urlStr) else {
+            throw NSError(domain: "TvBox", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效接口地址"])
+        }
+        do {
+            return try await performGet(url: url, userAgent: "okhttp/3.12.11", timeout: timeout)
+        } catch {
+            let nsErr = error as NSError
+            // 若被站点 WAF/CDN 拦截返回 403/404，改用常规浏览器 UA 重试
+            if nsErr.domain == "TvBox" && (nsErr.code == 403 || nsErr.code == 404) {
+                if let retryData = try? await performGet(
+                    url: url,
+                    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1",
+                    timeout: timeout
+                ) {
+                    return retryData
+                }
+            }
+            // 若 HTTPS 仍遇到 TLS 握手错误且原链接为 https://，尝试回退 http://
+            let tlsCodes: Set<Int> = [-1200, -1201, -1202, -1203, -1204, -1205, -1206]
+            if urlStr.lowercased().hasPrefix("https://"),
+               nsErr.domain == NSURLErrorDomain && tlsCodes.contains(nsErr.code),
+               let httpUrl = makeURL("http://" + urlStr.dropFirst(8)) {
+                return try await performGet(url: httpUrl, userAgent: "okhttp/3.12.11", timeout: timeout)
+            }
+            throw error
+        }
     }
 
     private func httpGetText(urlStr: String, timeout: TimeInterval = 10) async throws -> String {
