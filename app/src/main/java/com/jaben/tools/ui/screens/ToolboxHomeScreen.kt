@@ -1019,25 +1019,23 @@ fun ToolboxHomeScreen(
                 .fillMaxSize()
                 .zIndex(200f)
         ) {
+            val bgInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = if (folderExitedToHome) 0f else 1f }
-                    .background(Color.Black.copy(alpha = if (folderExitedToHome) 0f else 0.42f))
-                    .then(
-                        if (!folderExitedToHome) {
-                            Modifier.clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (folderDraggedTool == null) {
-                                    commitFolderRename()
-                                    openedFolderId = null
-                                    cachedActiveFolder = null
-                                }
-                            }
-                        } else Modifier
-                    ),
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = if (folderExitedToHome) 0f else 0.42f))
+                    .clickable(
+                        enabled = !folderExitedToHome,
+                        interactionSource = bgInteraction,
+                        indication = null
+                    ) {
+                        if (folderDraggedTool == null) {
+                            commitFolderRename()
+                            openedFolderId = null
+                            cachedActiveFolder = null
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
