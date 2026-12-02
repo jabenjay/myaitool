@@ -375,7 +375,8 @@ final class TvBoxRepository: ObservableObject {
                 return VodItem(
                     vodId: item.vodId, vodName: item.vodName, vodPic: sharedPic,
                     vodRemarks: item.vodRemarks, vodYear: item.vodYear, vodArea: item.vodArea,
-                    vodContent: item.vodContent, siteKey: item.siteKey, siteName: item.siteName
+                    vodActor: item.vodActor, vodContent: item.vodContent, typeName: item.typeName,
+                    siteKey: item.siteKey, siteName: item.siteName
                 )
             }
             return item
