@@ -8,7 +8,10 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.widget.Toast
 import android.os.Environment
+import android.os.Build
+import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import com.jaben.tools.tools.downloader.MultiDownloadStatus
@@ -227,9 +230,16 @@ object AppUpdateChecker {
                 if (finished.status == MultiDownloadStatus.COMPLETED) {
                     val uriStr = finished.savedUri ?: return@launch
                     val uri = Uri.parse(uriStr)
-                    val silent = RootHelper.isSilentInstallEnabled(appCtx)
                     val autoDel = RootHelper.isAutoDeleteApkEnabled(appCtx)
-                    if (silent) {
+                    if (autoDel) {
+                        RootHelper.savePendingCleanup(
+                            context = appCtx,
+                            path = if (uri.scheme == "file") uri.path.orEmpty() else "",
+                            uriStr = uriStr
+                        )
+                    }
+                    val hasRoot = RootHelper.isSilentInstallEnabled(appCtx) || RootHelper.checkRootAccess().isRooted
+                    if (hasRoot) {
                         var isTempCopy = false
                         val apkFile: File? = when (uri.scheme) {
                             "file" -> uri.path?.let { File(it) }?.takeIf { it.exists() }
@@ -259,8 +269,8 @@ object AppUpdateChecker {
                             )
                             AppLogManager.log("Update", "Silent install: ok=$ok msg=$msg")
                             if (ok) {
-                                if (autoDel && uri.scheme == "content") {
-                                    runCatching { appCtx.contentResolver.delete(uri, null, null) }
+                                if (autoDel) {
+                                    RootHelper.cleanupPendingApkIfNeeded(appCtx)
                                 }
                                 return@launch
                             } else if (isTempCopy) {
@@ -268,11 +278,30 @@ object AppUpdateChecker {
                             }
                         }
                     }
-                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    // 无 Root 或静默安装失败：直接拉起系统安装器
+                    val installUri = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                        runCatching {
+                            FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.fileprovider", File(uri.path!!))
+                        }.getOrDefault(uri)
+                    } else {
+                        uri
                     }
-                    runCatching { appCtx.startActivity(installIntent) }
+                    withContext(Dispatchers.Main) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appCtx.packageManager.canRequestPackageInstalls()) {
+                            Toast.makeText(appCtx, "请允许 Jools 安装未知应用后继续安装", Toast.LENGTH_LONG).show()
+                            val permIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:${appCtx.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { appCtx.startActivity(permIntent) }
+                        } else {
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(installUri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching { appCtx.startActivity(installIntent) }
+                        }
+                    }
                 }
             }
             true
@@ -317,7 +346,7 @@ object AppUpdateChecker {
                                             "Jools/$fileName"
                                         )
                                     }
-                                    val silent = RootHelper.isSilentInstallEnabled(appCtx)
+                                    val silent = RootHelper.isSilentInstallEnabled(appCtx) || kotlinx.coroutines.runBlocking { RootHelper.checkRootAccess().isRooted }
                                     val autoDel = RootHelper.isAutoDeleteApkEnabled(appCtx)
                                     if (autoDel) {
                                         RootHelper.savePendingCleanup(appCtx, downloadId, apkFile.absolutePath)

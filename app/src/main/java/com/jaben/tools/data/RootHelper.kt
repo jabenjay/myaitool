@@ -2,6 +2,8 @@ package com.jaben.tools.data
 
 import android.app.DownloadManager
 import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -21,6 +23,7 @@ object RootHelper {
     private const val KEY_AUTO_DELETE_APK = "auto_delete_apk_enabled"
     private const val KEY_PENDING_CLEANUP_APK = "pending_cleanup_apk_path"
     private const val KEY_PENDING_CLEANUP_DM_ID = "pending_cleanup_dm_id"
+    private const val KEY_PENDING_CLEANUP_URI = "pending_cleanup_apk_uri"
 
     fun isSilentInstallEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -40,11 +43,12 @@ object RootHelper {
             .edit().putBoolean(KEY_AUTO_DELETE_APK, enabled).apply()
     }
 
-    fun savePendingCleanup(context: Context, downloadId: Long, path: String) {
+    fun savePendingCleanup(context: Context, downloadId: Long = -1L, path: String = "", uriStr: String = "") {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putLong(KEY_PENDING_CLEANUP_DM_ID, downloadId)
             .putString(KEY_PENDING_CLEANUP_APK, path)
+            .putString(KEY_PENDING_CLEANUP_URI, uriStr)
             .commit()
     }
 
@@ -53,7 +57,8 @@ object RootHelper {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val path = prefs.getString(KEY_PENDING_CLEANUP_APK, null)
         val dmId = prefs.getLong(KEY_PENDING_CLEANUP_DM_ID, -1L)
-        if (path == null && dmId < 0L) return
+        val uriStr = prefs.getString(KEY_PENDING_CLEANUP_URI, null)
+        if (path.isNullOrBlank() && dmId < 0L && uriStr.isNullOrBlank()) return
 
         val appCtx = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
@@ -63,13 +68,38 @@ object RootHelper {
                     dm.remove(dmId)
                 }
             }
-            val deleted = if (!path.isNullOrBlank()) {
+            var uriDeleted = true
+            if (!uriStr.isNullOrBlank()) {
+                val parsedUri = runCatching { Uri.parse(uriStr) }.getOrNull()
+                if (parsedUri != null) {
+                    if (parsedUri.scheme == "content") {
+                        var resolvedDataPath: String? = null
+                        runCatching {
+                            appCtx.contentResolver.query(parsedUri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { c ->
+                                if (c.moveToFirst()) {
+                                    val idx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                                    if (idx >= 0) resolvedDataPath = c.getString(idx)
+                                }
+                            }
+                        }
+                        val rows = runCatching { appCtx.contentResolver.delete(parsedUri, null, null) }.getOrDefault(0)
+                        val fileDel = if (!resolvedDataPath.isNullOrBlank()) {
+                            deleteFileWithRootFallback(File(resolvedDataPath!!))
+                        } else true
+                        uriDeleted = (rows > 0) || fileDel
+                    } else if (parsedUri.scheme == "file" && !parsedUri.path.isNullOrBlank()) {
+                        uriDeleted = deleteFileWithRootFallback(File(parsedUri.path!!))
+                    }
+                }
+            }
+            val pathDeleted = if (!path.isNullOrBlank()) {
                 deleteFileWithRootFallback(File(path))
             } else true
-            if (deleted) {
+            if (uriDeleted && pathDeleted) {
                 prefs.edit()
                     .remove(KEY_PENDING_CLEANUP_APK)
                     .remove(KEY_PENDING_CLEANUP_DM_ID)
+                    .remove(KEY_PENDING_CLEANUP_URI)
                     .commit()
             }
         }
