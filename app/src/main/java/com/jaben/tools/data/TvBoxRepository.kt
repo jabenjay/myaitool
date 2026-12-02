@@ -778,7 +778,7 @@ class TvBoxRepository(context: Context) {
         return runCatching { URI(baseUrl).resolve(clean).toString() }.getOrDefault(clean)
     }
 
-    private fun probeStreamSpeedAndResolution(streamUrl: String): Pair<Double, String> {
+    private suspend fun probeStreamSpeedAndResolution(streamUrl: String): Pair<Double, String> {
         var targetUrl = streamUrl.trim()
         if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) return -1.0 to ""
         var resLabel = extractResolutionHint(targetUrl)
@@ -859,8 +859,8 @@ class TvBoxRepository(context: Context) {
             .take(16)
         if (candidates.isEmpty()) return@withContext initial
 
-        val siteSpeedMap = ConcurrentHashMap<String, Double>()
-        val itemResMap = ConcurrentHashMap<String, String>()
+        val siteSpeedMap = java.util.concurrent.ConcurrentHashMap<String, Double>()
+        val itemResMap = java.util.concurrent.ConcurrentHashMap<String, String>()
         val sem = Semaphore(6)
 
         withTimeoutOrNull(6_500L) {
