@@ -773,6 +773,23 @@ struct TvBoxView: View {
                                                 TvBoxPosterImageView(urlString: item.vodPic, title: item.vodName)
                                             )
                                             .clipped()
+                                            .overlay(alignment: .topTrailing) {
+                                                if !item.resolutionLabel.isEmpty {
+                                                    Text(item.resolutionLabel)
+                                                        .font(.system(size: 9, weight: .bold))
+                                                        .foregroundColor(.white)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 2)
+                                                        .background(
+                                                            (item.resolutionLabel == "4K" || item.resolutionLabel == "1080P")
+                                                                ? Color.blue.opacity(0.82)
+                                                                : Color.black.opacity(0.68)
+                                                        )
+                                                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                                                        .padding(5)
+                                                        .lineLimit(1)
+                                                }
+                                            }
                                             .clipShape(RoundedRectangle(cornerRadius: 10))
 
                                         if !item.vodRemarks.isEmpty {
@@ -1689,6 +1706,12 @@ struct TvBoxView: View {
                 searchResultItems = results
             }
             isSearchingVod = false
+            if !results.isEmpty && activeSearchKeyword == q {
+                let enriched = await repo.probeSearchResultsMetrics(items: results, sites: orderedSites, keyword: q)
+                if activeSearchKeyword == q {
+                    searchResultItems = enriched
+                }
+            }
         }
     }
 
@@ -1815,21 +1838,32 @@ struct TvBoxView: View {
                                         .font(.system(size: 12.5, weight: .semibold))
                                         .foregroundColor(.primary)
                                         .lineLimit(1)
-                                    HStack(spacing: 4) {
-                                        Text(item.siteName.isEmpty ? item.siteKey : item.siteName)
-                                            .font(.system(size: 10.5))
-                                            .foregroundColor(.accentColor)
-                                            .lineLimit(1)
-                                        Spacer(minLength: 2)
-                                        if item.latencyMs > 0 {
-                                            let speedText = item.latencyMs >= 1000
-                                                ? String(format: "%.1fs", Double(item.latencyMs) / 1000.0)
-                                                : "\(item.latencyMs)ms"
-                                            let speedColor: Color = item.latencyMs < 600 ? .green : (item.latencyMs < 1500 ? .orange : .secondary)
-                                            Text(speedText)
-                                                .font(.system(size: 9.5, weight: .medium))
-                                                .foregroundColor(speedColor)
-                                                .lineLimit(1)
+                                    Text(item.siteName.isEmpty ? item.siteKey : item.siteName)
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(.accentColor)
+                                        .lineLimit(1)
+                                    if item.latencyMs > 0 || item.speedKbps > 0 {
+                                        HStack(spacing: 4) {
+                                            if item.latencyMs > 0 {
+                                                let latText = item.latencyMs >= 1000
+                                                    ? String(format: "%.1fs", Double(item.latencyMs) / 1000.0)
+                                                    : "\(item.latencyMs)ms"
+                                                let latColor: Color = item.latencyMs < 600 ? .green : (item.latencyMs < 1500 ? .orange : .secondary)
+                                                Text(latText)
+                                                    .font(.system(size: 9, weight: .medium))
+                                                    .foregroundColor(latColor)
+                                                    .lineLimit(1)
+                                            }
+                                            if item.speedKbps > 0 {
+                                                let rateText = item.speedKbps >= 1024
+                                                    ? String(format: "%.1fMB/s", item.speedKbps / 1024.0)
+                                                    : "\(Int(item.speedKbps))KB/s"
+                                                let rateColor: Color = item.speedKbps >= 1024 ? .green : (item.speedKbps >= 300 ? .orange : .secondary)
+                                                Text(rateText)
+                                                    .font(.system(size: 9, weight: .medium))
+                                                    .foregroundColor(rateColor)
+                                                    .lineLimit(1)
+                                            }
                                         }
                                     }
                                 }
@@ -1880,14 +1914,31 @@ struct TvBoxView: View {
                     isLoadingDetail = false
                     return
                 }
-                do {
-                    let detail = try await repo.fetchVodDetail(site: site, vodId: item.vodId)
+                if let detail = try? await repo.fetchVodDetail(site: site, vodId: item.vodId), !detail.playLines.isEmpty {
                     isLoadingDetail = false
                     selectedDetail = detail
                     playEpisode(detail: detail, lineIdx: resumeLine, epIdx: resumeEp, seekSec: resumeSec)
-                } catch {
+                } else {
+                    var fallbackDetail: VodDetail? = nil
+                    let alts = searchResultItems.filter {
+                        $0.vodName.caseInsensitiveCompare(item.vodName) == .orderedSame && $0.siteKey != item.siteKey
+                    }.prefix(4)
+                    for alt in alts {
+                        let altSite = parsedConfig?.sites.first(where: { $0.key == alt.siteKey })
+                            ?? knownSitesByKey[alt.siteKey]
+                            ?? TvBoxRepository.builtinDirectCmsSites.first(where: { $0.key == alt.siteKey })
+                        if let altSite, let d = try? await repo.fetchVodDetail(site: altSite, vodId: alt.vodId), !d.playLines.isEmpty {
+                            fallbackDetail = d
+                            break
+                        }
+                    }
                     isLoadingDetail = false
-                    alertMessage = error.localizedDescription
+                    if let fallbackDetail {
+                        selectedDetail = fallbackDetail
+                        playEpisode(detail: fallbackDetail, lineIdx: resumeLine, epIdx: resumeEp, seekSec: resumeSec)
+                    } else {
+                        alertMessage = "该站点暂不可用，请切换其他片源"
+                    }
                 }
             }
         }

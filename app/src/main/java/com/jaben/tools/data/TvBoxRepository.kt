@@ -310,6 +310,28 @@ class TvBoxRepository(context: Context) {
         connectTimeoutMs: Int = 8_000,
         readTimeoutMs: Int = 12_000
     ): ByteArray = withContext(Dispatchers.IO) {
+        val primary = normalizeIdnUrl(rawUrl)
+        try {
+            httpGetBytesOnce(primary, connectTimeoutMs, readTimeoutMs)
+        } catch (e: Exception) {
+            val alt = when {
+                primary.startsWith("http://", ignoreCase = true) -> "https://" + primary.substring(7)
+                primary.startsWith("https://", ignoreCase = true) -> "http://" + primary.substring(8)
+                else -> null
+            }
+            if (alt != null) {
+                runCatching { httpGetBytesOnce(alt, connectTimeoutMs, readTimeoutMs) }.getOrElse { throw e }
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun httpGetBytesOnce(
+        rawUrl: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int
+    ): ByteArray {
         var current = normalizeIdnUrl(rawUrl)
         var redirects = 0
         while (redirects < 5) {
@@ -334,7 +356,7 @@ class TvBoxRepository(context: Context) {
                 if (code !in 200..299) {
                     throw IllegalStateException("HTTP $code")
                 }
-                return@withContext conn.inputStream.use { it.readBytes() }
+                return conn.inputStream.use { it.readBytes() }
             } finally {
                 conn.disconnect()
             }
@@ -651,6 +673,7 @@ class TvBoxRepository(context: Context) {
             if (score > 0) item to score else null
         }.sortedWith(
             compareByDescending<Pair<VodItem, Int>> { it.second }
+                .thenByDescending { if (it.first.speedKbps > 0.0) it.first.speedKbps else -1.0 }
                 .thenBy { if (it.first.latencyMs > 0) it.first.latencyMs else Int.MAX_VALUE }
         ).map { it.first }
     }
@@ -725,6 +748,158 @@ class TvBoxRepository(context: Context) {
         }.getOrNull().orEmpty()
         val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
         return parseVodList(vlRaw, site).map { it.copy(latencyMs = ms) }
+    }
+
+
+    private fun extractResolutionHint(text: String): String {
+        val u = text.uppercase(Locale.ROOT)
+        return when {
+            u.contains("4K") || u.contains("2160P") -> "4K"
+            u.contains("1080P") || u.contains("1080I") -> "1080P"
+            u.contains("720P") -> "720P"
+            u.contains("480P") -> "480P"
+            else -> ""
+        }
+    }
+
+    private fun resolutionFromDimensions(w: Int, h: Int): String {
+        return when {
+            h >= 2000 || w >= 3800 -> "4K"
+            h >= 1000 || w >= 1900 -> "1080P"
+            h >= 700 || w >= 1200 -> "720P"
+            h >= 460 -> "480P"
+            else -> ""
+        }
+    }
+
+    private fun resolveRelativeUrl(baseUrl: String, rel: String): String {
+        val clean = rel.trim()
+        if (clean.startsWith("http://") || clean.startsWith("https://")) return clean
+        return runCatching { URI(baseUrl).resolve(clean).toString() }.getOrDefault(clean)
+    }
+
+    private fun probeStreamSpeedAndResolution(streamUrl: String): Pair<Double, String> {
+        var targetUrl = streamUrl.trim()
+        if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) return -1.0 to ""
+        var resLabel = extractResolutionHint(targetUrl)
+
+        if (targetUrl.lowercase(Locale.ROOT).contains(".m3u8")) {
+            val m3u8Text = runCatching { httpGetText(targetUrl, 2_000, 2_500) }.getOrNull().orEmpty()
+            if (m3u8Text.isNotEmpty()) {
+                val resMatch = Regex("RESOLUTION=(\\d+)x(\\d+)").findAll(m3u8Text).mapNotNull { m ->
+                    val w = m.groupValues[1].toIntOrNull() ?: 0
+                    val h = m.groupValues[2].toIntOrNull() ?: 0
+                    w to h
+                }.maxByOrNull { it.second }
+                if (resMatch != null) {
+                    val detected = resolutionFromDimensions(resMatch.first, resMatch.second)
+                    if (detected.isNotEmpty()) resLabel = detected
+                }
+                var firstSub = m3u8Text.lineSequence()
+                    .map { it.trim() }
+                    .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                if (!firstSub.isNullOrEmpty()) {
+                    var resolved = resolveRelativeUrl(targetUrl, firstSub)
+                    if (resolved.lowercase(Locale.ROOT).contains(".m3u8")) {
+                        val subText = runCatching { httpGetText(resolved, 2_000, 2_500) }.getOrNull().orEmpty()
+                        val seg = subText.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                        if (!seg.isNullOrEmpty()) resolved = resolveRelativeUrl(resolved, seg)
+                    }
+                    targetUrl = resolved
+                }
+            }
+        }
+
+        val speedKbps = runCatching {
+            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 2_200
+                readTimeout = 2_500
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+                setRequestProperty("Range", "bytes=0-262143")
+            }
+            val t0 = System.nanoTime()
+            var totalBytes = 0
+            conn.inputStream.use { input ->
+                val buf = ByteArray(16384)
+                while (totalBytes < 262144) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    totalBytes += n
+                }
+            }
+            conn.disconnect()
+            val elapsedSec = ((System.nanoTime() - t0) / 1_000_000_000.0).coerceAtLeast(0.05)
+            if (totalBytes >= 1024) (totalBytes / 1024.0) / elapsedSec else -1.0
+        }.getOrDefault(-1.0)
+
+        return speedKbps to resLabel
+    }
+
+    suspend fun probeSearchResultsMetrics(
+        items: List<VodItem>,
+        sites: List<TvBoxSite>,
+        keyword: String,
+        onUpdated: suspend (List<VodItem>) -> Unit
+    ): List<VodItem> = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext items
+        val siteMap = sites.associateBy { it.key }
+        val normKw = normalizeSearchText(keyword)
+        val initial = items.map { item ->
+            if (item.resolutionLabel.isEmpty()) {
+                val hint = extractResolutionHint("${item.vodName} ${item.vodRemarks}")
+                if (hint.isNotEmpty()) item.copy(resolutionLabel = hint) else item
+            } else item
+        }
+        onUpdated(initial)
+
+        val candidates = initial
+            .filter { it.siteKey != "__douban_hot__" && !it.vodId.startsWith("douban_") }
+            .distinctBy { it.siteKey }
+            .take(16)
+        if (candidates.isEmpty()) return@withContext initial
+
+        val siteSpeedMap = ConcurrentHashMap<String, Double>()
+        val itemResMap = ConcurrentHashMap<String, String>()
+        val sem = Semaphore(6)
+
+        withTimeoutOrNull(6_500L) {
+            coroutineScope {
+                candidates.map { item ->
+                    async {
+                        sem.withPermit {
+                            val site = siteMap[item.siteKey] ?: return@withPermit
+                            val detail = runCatching { fetchVodDetail(site, item.vodId) }.getOrNull() ?: return@withPermit
+                            val streamUrl = detail.playLines
+                                .flatMap { it.episodes }
+                                .map { it.url.trim() }
+                                .firstOrNull {
+                                    val l = it.lowercase(Locale.ROOT)
+                                    l.contains(".m3u8") || l.contains(".mp4") || l.contains(".flv") || l.endsWith(".ts")
+                                } ?: return@withPermit
+                            val (kbps, res) = probeStreamSpeedAndResolution(streamUrl)
+                            if (kbps > 0.0) {
+                                siteSpeedMap[item.siteKey] = kbps
+                            }
+                            if (res.isNotEmpty()) {
+                                itemResMap["${item.siteKey}_${item.vodId}"] = res
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        val enriched = initial.map { item ->
+            val kbps = siteSpeedMap[item.siteKey] ?: item.speedKbps
+            val res = itemResMap["${item.siteKey}_${item.vodId}"] ?: item.resolutionLabel
+            if (kbps != item.speedKbps || res != item.resolutionLabel) {
+                item.copy(speedKbps = kbps, resolutionLabel = res)
+            } else item
+        }
+        val ranked = rankSearchResults(enriched, normKw)
+        onUpdated(ranked)
+        ranked
     }
 
     suspend fun fetchVodDetail(site: TvBoxSite, vodId: String): VodDetail {

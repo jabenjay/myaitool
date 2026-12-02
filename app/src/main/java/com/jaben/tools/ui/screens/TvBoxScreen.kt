@@ -725,14 +725,33 @@ fun TvBoxScreen(
                     isLoadingDetail = false
                     return@launch
                 }
-                val detailRes = runCatching { repo.fetchVodDetail(site, item.vodId) }
+                var detail = runCatching { repo.fetchVodDetail(site, item.vodId) }.getOrNull()?.takeIf { it.playLines.isNotEmpty() }
+                var lastErr: Throwable? = null
+                if (detail == null) {
+                    val alts = searchResultItems.filter {
+                        it.vodName.equals(item.vodName, ignoreCase = true) && it.siteKey != item.siteKey
+                    }.take(4)
+                    for (alt in alts) {
+                        val altSite = parsedConfig?.sites?.firstOrNull { it.key == alt.siteKey }
+                            ?: knownSitesByKey[alt.siteKey]
+                            ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == alt.siteKey }
+                            ?: continue
+                        val altRes = runCatching { repo.fetchVodDetail(altSite, alt.vodId) }
+                        val altDetail = altRes.getOrNull()
+                        if (altDetail != null && altDetail.playLines.isNotEmpty()) {
+                            detail = altDetail
+                            break
+                        } else {
+                            lastErr = altRes.exceptionOrNull()
+                        }
+                    }
+                }
                 isLoadingDetail = false
-                if (detailRes.isSuccess) {
-                    val d = detailRes.getOrThrow()
-                    selectedDetail = d
-                    playEpisode(d, resumeLine, resumeEp, resumePosMs)
+                if (detail != null) {
+                    selectedDetail = detail
+                    playEpisode(detail, resumeLine, resumeEp, resumePosMs)
                 } else {
-                    Toast.makeText(context, detailRes.exceptionOrNull()?.message ?: "获取详情失败", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, lastErr?.message ?: "该站点暂不可用，请切换其他片源", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -776,6 +795,20 @@ fun TvBoxScreen(
                 searchResultItems = finalResults
             }
             isSearching = false
+            if (results.isNotEmpty() && activeSearchKeyword == q) {
+                repo.probeSearchResultsMetrics(
+                    items = finalResults,
+                    sites = orderedSites,
+                    keyword = q,
+                    onUpdated = { enriched ->
+                        withContext(Dispatchers.Main) {
+                            if (activeSearchKeyword == q) {
+                                searchResultItems = enriched
+                            }
+                        }
+                    }
+                )
+            }
         }
     }
 
@@ -4244,6 +4277,28 @@ private fun TvBoxSearchResultsPage(
                                         )
                                     }
                                 }
+                                if (item.resolutionLabel.isNotBlank()) {
+                                    Surface(
+                                        color = if (item.resolutionLabel == "4K" || item.resolutionLabel == "1080P") {
+                                            Color(0xCC1E6FE6)
+                                        } else {
+                                            Color.Black.copy(alpha = 0.68f)
+                                        },
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(5.dp)
+                                    ) {
+                                        Text(
+                                            text = item.resolutionLabel,
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                             }
                             Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp)) {
                                 Text(
@@ -4253,36 +4308,55 @@ private fun TvBoxSearchResultsPage(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = item.siteName,
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (item.latencyMs > 0) {
-                                        val speedText = if (item.latencyMs >= 1000) {
-                                            String.format(java.util.Locale.US, "%.1fs", item.latencyMs / 1000f)
-                                        } else {
-                                            "${item.latencyMs}ms"
+                                Text(
+                                    text = item.siteName,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (item.latencyMs > 0 || item.speedKbps > 0.0) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (item.latencyMs > 0) {
+                                            val latText = if (item.latencyMs >= 1000) {
+                                                String.format(java.util.Locale.US, "%.1fs", item.latencyMs / 1000f)
+                                            } else {
+                                                "${item.latencyMs}ms"
+                                            }
+                                            val latColor = when {
+                                                item.latencyMs < 600 -> Color(0xFF2E9E5B)
+                                                item.latencyMs < 1500 -> Color(0xFFD9822B)
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            Text(
+                                                text = latText,
+                                                fontSize = 9.sp,
+                                                color = latColor,
+                                                maxLines = 1
+                                            )
                                         }
-                                        val speedColor = when {
-                                            item.latencyMs < 600 -> Color(0xFF2E9E5B)
-                                            item.latencyMs < 1500 -> Color(0xFFD9822B)
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        if (item.speedKbps > 0.0) {
+                                            val rateText = if (item.speedKbps >= 1024.0) {
+                                                String.format(java.util.Locale.US, "%.1fMB/s", item.speedKbps / 1024.0)
+                                            } else {
+                                                "${item.speedKbps.toInt()}KB/s"
+                                            }
+                                            val rateColor = when {
+                                                item.speedKbps >= 1024.0 -> Color(0xFF2E9E5B)
+                                                item.speedKbps >= 300.0 -> Color(0xFFD9822B)
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            Text(
+                                                text = rateText,
+                                                fontSize = 9.sp,
+                                                color = rateColor,
+                                                maxLines = 1
+                                            )
                                         }
-                                        Text(
-                                            text = speedText,
-                                            fontSize = 9.5.sp,
-                                            color = speedColor,
-                                            maxLines = 1
-                                        )
                                     }
                                 }
                             }

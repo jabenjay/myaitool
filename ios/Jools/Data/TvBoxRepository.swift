@@ -82,6 +82,8 @@ struct VodItem: Identifiable, Equatable {
     let siteKey: String
     let siteName: String
     var latencyMs: Int = -1
+    var speedKbps: Double = -1.0
+    var resolutionLabel: String = ""
 }
 
 struct VodEpisode: Identifiable, Equatable {
@@ -387,7 +389,8 @@ final class TvBoxRepository: ObservableObject {
                     vodId: item.vodId, vodName: item.vodName, vodPic: sharedPic,
                     vodRemarks: item.vodRemarks, vodYear: item.vodYear, vodArea: item.vodArea,
                     vodActor: item.vodActor, vodContent: item.vodContent, typeName: item.typeName,
-                    siteKey: item.siteKey, siteName: item.siteName, latencyMs: item.latencyMs
+                    siteKey: item.siteKey, siteName: item.siteName, latencyMs: item.latencyMs,
+                    speedKbps: item.speedKbps, resolutionLabel: item.resolutionLabel
                 )
             }
             return item
@@ -399,6 +402,9 @@ final class TvBoxRepository: ObservableObject {
         }
         .sorted { a, b in
             if a.1 != b.1 { return a.1 > b.1 }
+            let sa = a.0.speedKbps > 0 ? a.0.speedKbps : -1.0
+            let sb = b.0.speedKbps > 0 ? b.0.speedKbps : -1.0
+            if abs(sa - sb) > 0.01 { return sa > sb }
             let la = a.0.latencyMs > 0 ? a.0.latencyMs : Int.max
             let lb = b.0.latencyMs > 0 ? b.0.latencyMs : Int.max
             return la < lb
@@ -935,6 +941,148 @@ final class TvBoxRepository: ObservableObject {
         let vl = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=videolist&wd=\(wd)&pg=\(page)"), timeout: 3.5)) ?? ""
         let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
         return parseVodList(raw: vl, site: site).map { var copy = $0; copy.latencyMs = ms; return copy }
+    }
+
+
+    private func extractResolutionHint(_ text: String) -> String {
+        let u = text.uppercased()
+        if u.contains("4K") || u.contains("2160P") { return "4K" }
+        if u.contains("1080P") || u.contains("1080I") { return "1080P" }
+        if u.contains("720P") { return "720P" }
+        if u.contains("480P") { return "480P" }
+        return ""
+    }
+
+    private func resolutionFromDimensions(w: Int, h: Int) -> String {
+        if h >= 2000 || w >= 3800 { return "4K" }
+        if h >= 1000 || w >= 1900 { return "1080P" }
+        if h >= 700 || w >= 1200 { return "720P" }
+        if h >= 460 { return "480P" }
+        return ""
+    }
+
+    private func probeStreamSpeedAndResolution(streamUrl: String) async -> (Double, String) {
+        var targetUrl = streamUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard targetUrl.hasPrefix("http://") || targetUrl.hasPrefix("https://") else { return (-1.0, "") }
+        var resLabel = extractResolutionHint(targetUrl)
+
+        if targetUrl.lowercased().contains(".m3u8") {
+            if let m3u8Text = try? await httpGetText(urlStr: targetUrl, timeout: 2.5), !m3u8Text.isEmpty {
+                if let rx = try? NSRegularExpression(pattern: "RESOLUTION=(\\d+)x(\\d+)") {
+                    let ns = m3u8Text as NSString
+                    let matches = rx.matches(in: m3u8Text, range: NSRange(location: 0, length: ns.length))
+                    var bestH = 0
+                    var bestW = 0
+                    for m in matches where m.numberOfRanges >= 3 {
+                        let w = Int(ns.substring(with: m.range(at: 1))) ?? 0
+                        let h = Int(ns.substring(with: m.range(at: 2))) ?? 0
+                        if h > bestH { bestH = h; bestW = w }
+                    }
+                    let detected = resolutionFromDimensions(w: bestW, h: bestH)
+                    if !detected.isEmpty { resLabel = detected }
+                }
+                let lines = m3u8Text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                if let firstSub = lines.first(where: { !$0.isEmpty && !$0.hasPrefix("#") }),
+                   let base = URL(string: targetUrl),
+                   let resolved = URL(string: firstSub, relativeTo: base)?.absoluteString {
+                    var segUrl = resolved
+                    if segUrl.lowercased().contains(".m3u8"),
+                       let subText = try? await httpGetText(urlStr: segUrl, timeout: 2.5) {
+                        let subLines = subText.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        if let seg = subLines.first(where: { !$0.isEmpty && !$0.hasPrefix("#") }),
+                           let subBase = URL(string: segUrl),
+                           let resolvedSeg = URL(string: seg, relativeTo: subBase)?.absoluteString {
+                            segUrl = resolvedSeg
+                        }
+                    }
+                    targetUrl = segUrl
+                }
+            }
+        }
+
+        guard let url = URL(string: targetUrl) else { return (-1.0, resLabel) }
+        var req = URLRequest(url: url, timeoutInterval: 2.8)
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
+        let t0 = Date()
+        if let (data, _) = try? await tvBoxSession.data(for: req), data.count >= 1024 {
+            let elapsed = max(0.05, Date().timeIntervalSince(t0))
+            let kbps = (Double(data.count) / 1024.0) / elapsed
+            return (kbps, resLabel)
+        }
+        return (-1.0, resLabel)
+    }
+
+    func probeSearchResultsMetrics(
+        items: [VodItem],
+        sites: [TvBoxSite],
+        keyword: String
+    ) async -> [VodItem] {
+        guard !items.isEmpty else { return items }
+        var siteMap: [String: TvBoxSite] = [:]
+        for s in sites { siteMap[s.key] = s }
+        let normKw = normalizeSearchText(keyword)
+        let initial: [VodItem] = items.map { item in
+            if item.resolutionLabel.isEmpty {
+                let hint = extractResolutionHint("\(item.vodName) \(item.vodRemarks)")
+                if !hint.isEmpty {
+                    var copy = item
+                    copy.resolutionLabel = hint
+                    return copy
+                }
+            }
+            return item
+        }
+
+        var seenSites = Set<String>()
+        var candidates: [VodItem] = []
+        for item in initial {
+            if item.siteKey == "__douban_hot__" || item.vodId.hasPrefix("douban_") { continue }
+            if seenSites.insert(item.siteKey).inserted {
+                candidates.append(item)
+                if candidates.count >= 14 { break }
+            }
+        }
+        guard !candidates.isEmpty else { return initial }
+
+        let metrics = await withTaskGroup(of: (String, String, Double, String)?.self) { group in
+            for item in candidates {
+                guard let site = siteMap[item.siteKey] else { continue }
+                group.addTask {
+                    guard let detail = try? await self.fetchVodDetail(site: site, vodId: item.vodId) else { return nil }
+                    let streamUrl = detail.playLines
+                        .flatMap { $0.episodes }
+                        .map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .first {
+                            let l = $0.lowercased()
+                            return l.contains(".m3u8") || l.contains(".mp4") || l.contains(".flv") || l.hasSuffix(".ts")
+                        }
+                    guard let streamUrl else { return nil }
+                    let (kbps, res) = await self.probeStreamSpeedAndResolution(streamUrl: streamUrl)
+                    return (item.siteKey, item.vodId, kbps, res)
+                }
+            }
+            var out: [(String, String, Double, String)] = []
+            for await res in group {
+                if let r = res { out.append(r) }
+            }
+            return out
+        }
+
+        var siteSpeedMap: [String: Double] = [:]
+        var itemResMap: [String: String] = [:]
+        for (sKey, vId, kbps, res) in metrics {
+            if kbps > 0 { siteSpeedMap[sKey] = kbps }
+            if !res.isEmpty { itemResMap["\(sKey)_\(vId)"] = res }
+        }
+
+        let enriched = initial.map { item -> VodItem in
+            var copy = item
+            if let kbps = siteSpeedMap[item.siteKey] { copy.speedKbps = kbps }
+            if let res = itemResMap["\(item.siteKey)_\(item.vodId)"], !res.isEmpty { copy.resolutionLabel = res }
+            return copy
+        }
+        return rankSearchResults(enriched, normKw: normKw)
     }
 
     func fetchVodDetail(site: TvBoxSite, vodId: String) async throws -> VodDetail {
