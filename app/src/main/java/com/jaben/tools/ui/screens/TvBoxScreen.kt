@@ -393,6 +393,8 @@ fun TvBoxScreen(
     var isTvSearchFocused by remember { mutableStateOf(false) }
     var tvHistoryExpanded by remember { mutableStateOf(false) }
     var searchResultItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+    var showSearchLogDialog by remember { mutableStateOf(false) }
+    var searchLogText by remember { mutableStateOf("") }
     var activeSearchKeyword by remember { mutableStateOf("") }
 
     var selectedDetail by remember { mutableStateOf<VodDetail?>(null) }
@@ -951,6 +953,8 @@ fun TvBoxScreen(
         searchResultItems = emptyList()
         scope.launch {
             isSearching = true
+            repo.clearSearchLogs()
+            repo.appendSearchLog("UI发起搜索: \"$q\", activeSub=${activeSubId}, parsedSites=${parsedConfig?.sites?.size ?: 0}")
             val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
             httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
             val cur = activeSite
@@ -971,7 +975,12 @@ fun TvBoxScreen(
                     }
                 }
             )
-            val finalResults = if (results.isEmpty()) repo.searchDoubanSuggest(q) else results
+            val finalResults = if (results.isEmpty()) {
+                repo.appendSearchLog("CMS结果为空，回退至豆瓣搜索")
+                val db = repo.searchDoubanSuggest(q)
+                repo.appendSearchLog("豆瓣搜索返回 ${db.size} 条")
+                db
+            } else results
             if (activeSearchKeyword == q) {
                 searchResultItems = finalResults
             }
@@ -1894,6 +1903,10 @@ fun TvBoxScreen(
                                 isTablet = isTablet,
                                 onBackToLibrary = { isShowingSearchResults = false },
                                 onClickItem = { openVodItem(it) },
+                                onShowLogs = {
+                                    searchLogText = repo.getSearchLogsText()
+                                    showSearchLogDialog = true
+                                },
                                 modifier = Modifier.weight(1f).fillMaxWidth()
                             )
                         } else if (homeTab == 1) {
@@ -2408,6 +2421,51 @@ fun TvBoxScreen(
     }
 
     // ==================== 源与弹幕管理弹窗 ====================
+    if (showSearchLogDialog) {
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { showSearchLogDialog = false },
+            title = { Text("搜索诊断日志", maxLines = 1) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .padding(10.dp)
+                ) {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(
+                            text = searchLogText,
+                            fontSize = 11.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(searchLogText))
+                        Toast.makeText(context, "已复制搜索日志", Toast.LENGTH_SHORT).show()
+                    }
+                ) { Text("复制", maxLines = 1) }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { searchLogText = repo.getSearchLogsText() }) {
+                        Text("刷新", maxLines = 1)
+                    }
+                    TextButton(onClick = { showSearchLogDialog = false }) {
+                        Text("关闭", maxLines = 1)
+                    }
+                }
+            }
+        )
+    }
+
     if (showSettingsDialog) {
         TvBoxSettingsDialog(
             subscriptions = subscriptions,
@@ -5084,6 +5142,7 @@ private fun TvBoxSearchResultsPage(
     isTablet: Boolean,
     onBackToLibrary: () -> Unit,
     onClickItem: (VodItem) -> Unit,
+    onShowLogs: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedSiteKey by remember(keyword) { mutableStateOf("") }
@@ -5168,6 +5227,13 @@ private fun TvBoxSearchResultsPage(
                     .weight(1f)
                     .basicMarquee()
             )
+            TextButton(
+                onClick = onShowLogs,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                Text("日志", fontSize = 12.sp, maxLines = 1)
+            }
         }
 
         if (!isSearching && items.isNotEmpty()) {

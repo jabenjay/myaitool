@@ -37,6 +37,28 @@ class TvBoxRepository(context: Context) {
 
     private val appContext = context.applicationContext
 
+    private val searchLogBuffer = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val searchLogTimeFmt = java.text.SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT)
+
+    fun clearSearchLogs() {
+        searchLogBuffer.clear()
+    }
+
+    fun appendSearchLog(msg: String) {
+        val ts = synchronized(searchLogTimeFmt) { searchLogTimeFmt.format(java.util.Date()) }
+        synchronized(searchLogBuffer) {
+            if (searchLogBuffer.size >= 400) {
+                searchLogBuffer.removeAt(0)
+            }
+            searchLogBuffer.add("[$ts] $msg")
+        }
+    }
+
+    fun getSearchLogsText(): String = synchronized(searchLogBuffer) {
+        if (searchLogBuffer.isEmpty()) "暂无搜索日志，请先执行一次影片搜索。"
+        else searchLogBuffer.joinToString("\n")
+    }
+
     private val tvBoxSslSocketFactory: javax.net.ssl.SSLSocketFactory? by lazy {
         runCatching {
             val tm = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
@@ -232,14 +254,13 @@ class TvBoxRepository(context: Context) {
         return updated
     }
 
-    suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> {
+    suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> = withContext(Dispatchers.IO) {
         val result = mutableListOf<TvBoxSite>()
         val seenKeys = mutableSetOf<String>()
-        // 优先保证内置高可用直连采集站排在最前，确保搜索 0.5 秒内必出结果
-        BUILTIN_DIRECT_CMS_SITES.forEach { s ->
+        currentSites.filter { it.isHttpDirectSupported && it.searchable }.forEach { s ->
             if (seenKeys.add(s.effectiveApi)) result.add(s)
         }
-        currentSites.filter { it.isHttpDirectSupported && it.searchable }.forEach { s ->
+        BUILTIN_DIRECT_CMS_SITES.forEach { s ->
             if (seenKeys.add(s.effectiveApi)) result.add(s)
         }
         val subs = getSubscriptions()
@@ -257,7 +278,7 @@ class TvBoxRepository(context: Context) {
                     result.add(s)
                 }
             }
-            if (result.size >= 150) break
+            if (result.size >= 200) break
         }
         val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
         for (sub in subs) {
@@ -266,22 +287,63 @@ class TvBoxRepository(context: Context) {
                 cached.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
             }
         }
-
-        // 已有缓存/内置站点时直接秒开搜索，同时在后台异步预热未缓存订阅与多仓子仓供后续搜索使用
-        if (uncachedSubs.isNotEmpty() || multiRepoTargets.isNotEmpty()) {
-            kotlinx.coroutines.CoroutineScope(searchDispatcher).launch {
-                uncachedSubs.take(8).forEach { sub ->
+        if (uncachedSubs.isNotEmpty() && result.size < 240) {
+            val ch = Channel<Pair<TvBoxSubscription, TvBoxParsedConfig>>(Channel.UNLIMITED)
+            val bg = kotlinx.coroutines.CoroutineScope(searchDispatcher)
+            val jobs = uncachedSubs.map { sub ->
+                bg.launch {
                     val cfg = runCatching { loadConfig(sub) }.getOrNull()
-                    cfg?.repos?.take(4)?.forEach { r ->
-                        runCatching { loadConfig(sub, overrideUrl = r.url) }
-                    }
-                }
-                multiRepoTargets.distinctBy { it.second.url }.take(8).forEach { (sub, r) ->
-                    runCatching { loadConfig(sub, overrideUrl = r.url) }
+                    if (cfg != null) ch.trySend(sub to cfg) else ch.trySend(sub to TvBoxParsedConfig())
                 }
             }
+            val loadedPairs = mutableListOf<Pair<TvBoxSubscription, TvBoxParsedConfig>>()
+            withTimeoutOrNull(3_500L) {
+                repeat(uncachedSubs.size) {
+                    val pair = ch.receive()
+                    if (pair.second.sites.isNotEmpty() || pair.second.repos.isNotEmpty()) {
+                        loadedPairs.add(pair)
+                    }
+                }
+            }
+            jobs.forEach { it.cancel() }
+            ch.close()
+            for ((sub, cfg) in loadedPairs) {
+                cfg.sites.filter { it.isHttpDirectSupported && it.searchable }.forEach { s ->
+                    if (seenKeys.add(s.effectiveApi)) result.add(s)
+                }
+                cfg.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
+                if (result.size >= 240) break
+            }
         }
-        return result.take(100)
+        if (multiRepoTargets.isNotEmpty() && result.size < 240) {
+            val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(12)
+            val ch = Channel<TvBoxParsedConfig>(Channel.UNLIMITED)
+            val bg = kotlinx.coroutines.CoroutineScope(searchDispatcher)
+            val jobs = uniqueRepos.map { (sub, repoEntry) ->
+                bg.launch {
+                    val cfg = runCatching { loadConfig(sub, overrideUrl = repoEntry.url) }.getOrNull()
+                    ch.trySend(cfg ?: TvBoxParsedConfig())
+                }
+            }
+            val innerConfigs = mutableListOf<TvBoxParsedConfig>()
+            withTimeoutOrNull(3_000L) {
+                repeat(uniqueRepos.size) {
+                    val cfg = ch.receive()
+                    if (cfg.sites.isNotEmpty()) innerConfigs.add(cfg)
+                }
+            }
+            jobs.forEach { it.cancel() }
+            ch.close()
+            for (cfg in innerConfigs) {
+                cfg.sites.filter { it.isHttpDirectSupported && it.searchable }.forEach { s ->
+                    if (seenKeys.add(s.effectiveApi)) result.add(s)
+                }
+                if (result.size >= 240) break
+            }
+        }
+        val finalSites = result.take(240)
+        appendSearchLog("collectSites: current=${currentSites.size}, subs=${subs.size}, uncached=${uncachedSubs.size}, multiRepo=${multiRepoTargets.size} -> 收集=${finalSites.size}")
+        finalSites
     }
 
     fun getCachedConfig(subId: String): TvBoxParsedConfig? {
@@ -322,17 +384,16 @@ class TvBoxRepository(context: Context) {
 
     private fun normalizeIdnUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
-        val uri = URI(trimmed)
-        val asciiHost = uri.host?.let { IDN.toASCII(it) } ?: return trimmed
-        return URI(
-            uri.scheme,
-            uri.userInfo,
-            asciiHost,
-            uri.port,
-            uri.rawPath,
-            uri.rawQuery,
-            uri.rawFragment
-        ).toASCIIString()
+        val urlObj = runCatching { URL(trimmed) }.getOrNull() ?: return trimmed
+        val host = urlObj.host ?: return trimmed
+        if (host.isEmpty() || host.all { it.code < 128 }) return trimmed
+        val asciiHost = runCatching { IDN.toASCII(host) }.getOrDefault(host)
+        if (asciiHost == host) return trimmed
+        val schemeEnd = trimmed.indexOf("://")
+        if (schemeEnd < 0) return trimmed
+        val hostStart = trimmed.indexOf(host, startIndex = schemeEnd + 3)
+        if (hostStart < 0) return trimmed
+        return trimmed.substring(0, hostStart) + asciiHost + trimmed.substring(hostStart + host.length)
     }
 
     private suspend fun httpGetBytes(
@@ -531,13 +592,25 @@ class TvBoxRepository(context: Context) {
         while (i < input.length) {
             val c = input[i]
             if (inString) {
-                sb.append(c)
                 if (escape) {
+                    sb.append(c)
                     escape = false
                 } else if (c == '\\') {
+                    sb.append(c)
                     escape = true
                 } else if (c == '"') {
+                    sb.append(c)
                     inString = false
+                } else if (c == '\n') {
+                    sb.append("\\n")
+                } else if (c == '\r') {
+                    sb.append("\\r")
+                } else if (c == '\t') {
+                    sb.append("\\t")
+                } else if (c.code < 0x20) {
+                    // 跳过未转义的控制字符
+                } else {
+                    sb.append(c)
                 }
                 i++
                 continue
@@ -562,6 +635,16 @@ class TvBoxRepository(context: Context) {
                     continue
                 }
             }
+            if (c == ',') {
+                var j = i + 1
+                while (j < input.length && (input[j] == ' ' || input[j] == '\t' || input[j] == '\n' || input[j] == '\r')) {
+                    j++
+                }
+                if (j < input.length && (input[j] == '}' || input[j] == ']')) {
+                    i++
+                    continue
+                }
+            }
             sb.append(c)
             i++
         }
@@ -569,7 +652,15 @@ class TvBoxRepository(context: Context) {
     }
 
     private fun parseTvBoxJson(jsonText: String): TvBoxParsedConfig {
-        val obj = JSONObject(jsonText)
+        var sanitized = stripJsonComments(jsonText).trim()
+        if (!sanitized.startsWith("{")) {
+            val firstBrace = sanitized.indexOf('{')
+            val lastBrace = sanitized.lastIndexOf('}')
+            if (firstBrace >= 0 && lastBrace > firstBrace) {
+                sanitized = sanitized.substring(firstBrace, lastBrace + 1)
+            }
+        }
+        val obj = JSONObject(sanitized)
         val repos = mutableListOf<TvBoxRepoEntry>()
         val urlsArr = obj.optJSONArray("urls") ?: obj.optJSONArray("storeHouse")
         if (urlsArr != null) {
@@ -766,9 +857,10 @@ class TvBoxRepository(context: Context) {
         threads: Int = getSearchThreads(),
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
-        val targets = sites.filter { it.isHttpDirectSupported && it.searchable }.take(100)
+        val targets = sites.filter { it.isHttpDirectSupported && it.searchable }.take(240)
+        appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=${threads.coerceIn(32, 64)}")
         if (targets.isEmpty()) return@withContext emptyList()
-        val effectiveThreads = threads.coerceIn(24, 48)
+        val effectiveThreads = threads.coerceIn(32, 64)
         val normKw = normalizeSearchText(keyword)
         val sem = Semaphore(effectiveThreads)
         val channel = Channel<List<VodItem>>(Channel.UNLIMITED)
@@ -777,7 +869,7 @@ class TvBoxRepository(context: Context) {
             bgScope.launch {
                 val part = runCatching {
                     sem.withPermit {
-                        withTimeoutOrNull(4_000L) {
+                        withTimeoutOrNull(4_500L) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }
@@ -789,14 +881,14 @@ class TvBoxRepository(context: Context) {
         val collected = mutableListOf<VodItem>()
         var lastEmitAt = 0L
         var receivedCount = 0
-        withTimeoutOrNull(7_500L) {
+        withTimeoutOrNull(14_000L) {
             while (receivedCount < targets.size) {
                 val part = channel.receive()
                 receivedCount++
                 if (part.isNotEmpty()) {
                     collected.addAll(part)
                     val now = System.currentTimeMillis()
-                    if (onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 180L)) {
+                    if (onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 200L)) {
                         lastEmitAt = now
                         onPartialResults.invoke(rankSearchResults(collected, normKw))
                     }
@@ -807,6 +899,7 @@ class TvBoxRepository(context: Context) {
         channel.close()
 
         val finalRanked = rankSearchResults(collected, normKw)
+        appendSearchLog("searchDone: received=$receivedCount/${targets.size}, raw=${collected.size}, ranked=${finalRanked.size}")
         onPartialResults?.invoke(finalRanked)
         finalRanked
     }
@@ -817,27 +910,48 @@ class TvBoxRepository(context: Context) {
         val startMs = System.currentTimeMillis()
         if (site.isAppYsV2) {
             val base = if (site.effectiveApi.endsWith("/")) site.effectiveApi else "${site.effectiveApi}/"
-            val raw = runCatching {
-                httpGetText("${base}search?text=$wd&pg=$page", 2_000, 2_800, allowSchemeFallback = false)
-            }.getOrNull().orEmpty()
+            val res = runCatching {
+                httpGetText("${base}search?text=$wd&pg=$page", 3_000, 3_500, allowSchemeFallback = true)
+            }
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
-            return parseVodList(raw, site).map { it.copy(latencyMs = ms) }
+            if (res.isFailure) {
+                appendSearchLog("[ERR] ${site.name} (AppYsV2): ${res.exceptionOrNull()?.javaClass?.simpleName}: ${res.exceptionOrNull()?.message}")
+                return emptyList()
+            }
+            val parsed = parseVodList(res.getOrNull().orEmpty(), site).map { it.copy(latencyMs = ms) }
+            appendSearchLog("[${if (parsed.isEmpty()) "0" else "OK"}] ${site.name} (AppYsV2) -> ${parsed.size}条 (${ms}ms)")
+            return parsed
         }
         // 先请求轻量的 ac=list（体积小、速度快且兼容性最高），存活但无结果时再回退 ac=videolist
+        val firstUrl = appendQuery(site.effectiveApi, "ac=list&wd=$wd&pg=$page")
         val firstRes = runCatching {
-            httpGetText(appendQuery(site.effectiveApi, "ac=list&wd=$wd&pg=$page"), 2_000, 2_800, allowSchemeFallback = false)
+            httpGetText(firstUrl, 3_000, 3_500, allowSchemeFallback = true)
         }
-        val raw = firstRes.getOrNull() ?: return emptyList()
+        if (firstRes.isFailure) {
+            val err = firstRes.exceptionOrNull()
+            appendSearchLog("[ERR] ${site.name}: ${err?.javaClass?.simpleName}: ${err?.message} (${site.effectiveApi})")
+            return emptyList()
+        }
+        val raw = firstRes.getOrNull().orEmpty()
         val items = parseVodList(raw, site)
         if (items.isNotEmpty()) {
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+            appendSearchLog("[OK] ${site.name} -> ${items.size}条 (${ms}ms)")
             return items.map { it.copy(latencyMs = ms) }
         }
-        val vlRaw = runCatching {
-            httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 2_000, 2_800, allowSchemeFallback = false)
-        }.getOrNull().orEmpty()
+        val vlRes = runCatching {
+            httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 3_000, 3_500, allowSchemeFallback = true)
+        }
+        val vlRaw = vlRes.getOrNull().orEmpty()
+        val vlItems = parseVodList(vlRaw, site)
         val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
-        return parseVodList(vlRaw, site).map { it.copy(latencyMs = ms) }
+        if (vlItems.isNotEmpty()) {
+            appendSearchLog("[OK-VL] ${site.name} -> ${vlItems.size}条 (${ms}ms)")
+        } else {
+            val preview = raw.replace("\n", " ").take(80)
+            appendSearchLog("[EMPTY] ${site.name} (${ms}ms) listLen=${raw.length} vlLen=${vlRaw.length} preview=$preview")
+        }
+        return vlItems.map { it.copy(latencyMs = ms) }
     }
 
 
@@ -1280,7 +1394,8 @@ class TvBoxRepository(context: Context) {
                             vodContent = des,
                             typeName = type,
                             siteKey = site.key,
-                            siteName = site.name
+                            siteName = site.name,
+                            siteApi = site.effectiveApi
                         )
                         val lines = if (includePlayLines) {
                             playFlags.indices.mapNotNull { idx ->
