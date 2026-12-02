@@ -17,6 +17,7 @@ struct TvBoxView: View {
     @State private var activeSite: TvBoxSite? = nil
     @State private var categories: [VodCategory] = []
     @State private var knownSitesByKey: [String: TvBoxSite] = [:]
+    @State private var knownSitesByApi: [String: TvBoxSite] = [:]
     @State private var selectedCategoryId: String = ""
     @State private var vodItems: [VodItem] = []
 
@@ -1669,7 +1670,7 @@ struct TvBoxView: View {
 
     private func applyConfig(_ cfg: TvBoxParsedConfig, preferFirstSite: Bool = false) {
         parsedConfig = cfg
-        for s in cfg.sites { knownSitesByKey[s.key] = s }
+        for s in cfg.sites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
         let saved = preferFirstSite ? "" : repo.savedActiveSiteKey()
         let doubanDefault = cfg.sites.first(where: { $0.name.contains("豆瓣 | 搜索·插件") })
             ?? cfg.sites.first(where: { $0.name.contains("豆瓣") })
@@ -1823,7 +1824,7 @@ struct TvBoxView: View {
         Task {
             isSearchingVod = true
             let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
-            for s in httpSites { knownSitesByKey[s.key] = s }
+            for s in httpSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
             let orderedSites: [TvBoxSite]
             if let cur = activeSite, cur.isHttpDirectSupported {
                 orderedSites = [cur] + httpSites.filter { $0.key != cur.key }
@@ -2040,10 +2041,16 @@ struct TvBoxView: View {
             isLoadingDetail = true
             if item.siteKey == "__douban_hot__" {
                 let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
-                for s in httpSites { knownSitesByKey[s.key] = s }
+                for s in httpSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
                 let found = await repo.searchSitesConcurrently(sites: httpSites, keyword: item.vodName)
-                guard let match = found.first(where: { $0.vodName.localizedCaseInsensitiveContains(item.vodName) }) ?? found.first,
-                      let matchSite = httpSites.first(where: { $0.key == match.siteKey }) ?? knownSitesByKey[match.siteKey] else {
+                guard let match = found.first(where: {
+                          $0.vodName.caseInsensitiveCompare(item.vodName) == .orderedSame ||
+                          $0.vodName.localizedCaseInsensitiveContains(item.vodName) ||
+                          ($0.vodName.count >= 2 && item.vodName.localizedCaseInsensitiveContains($0.vodName))
+                      }),
+                      let matchSite = (!match.siteApi.isEmpty ? httpSites.first(where: { $0.effectiveApi == match.siteApi }) ?? knownSitesByApi[match.siteApi] : nil)
+                          ?? httpSites.first(where: { $0.key == match.siteKey })
+                          ?? knownSitesByKey[match.siteKey] else {
                     isLoadingDetail = false
                     browserFallbackItem = item
                     return
@@ -2058,12 +2065,17 @@ struct TvBoxView: View {
                     alertMessage = error.localizedDescription
                 }
             } else {
-                var resolvedSite = parsedConfig?.sites.first(where: { $0.key == item.siteKey })
+                var resolvedSite = (!item.siteApi.isEmpty ? (
+                    parsedConfig?.sites.first(where: { $0.effectiveApi == item.siteApi })
+                        ?? knownSitesByApi[item.siteApi]
+                        ?? TvBoxRepository.builtinDirectCmsSites.first(where: { $0.effectiveApi == item.siteApi })
+                ) : nil)
+                    ?? parsedConfig?.sites.first(where: { $0.key == item.siteKey })
                     ?? knownSitesByKey[item.siteKey]
                     ?? TvBoxRepository.builtinDirectCmsSites.first(where: { $0.key == item.siteKey })
                 if resolvedSite == nil {
                     let collected = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
-                    for s in collected { knownSitesByKey[s.key] = s }
+                    for s in collected { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
                     resolvedSite = collected.first(where: { $0.key == item.siteKey })
                 }
                 guard let site = resolvedSite ?? activeSite else {
@@ -2281,7 +2293,7 @@ struct TvBoxView: View {
         Task {
             isLoadingFullscreenSources = true
             let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
-            for s in httpSites { knownSitesByKey[s.key] = s }
+            for s in httpSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
             let searched = await repo.searchSitesConcurrently(sites: httpSites, keyword: title)
             let exact = searched.filter {
                 $0.vodName.caseInsensitiveCompare(title) == .orderedSame || $0.vodName.localizedCaseInsensitiveContains(title)
@@ -2299,7 +2311,12 @@ struct TvBoxView: View {
     private func switchToSourceCandidate(_ cand: VodItem, currentEp: Int, keepSec: Double) {
         Task {
             isLoadingDetail = true
-            let site = parsedConfig?.sites.first(where: { $0.key == cand.siteKey })
+            let site = (!cand.siteApi.isEmpty ? (
+                parsedConfig?.sites.first(where: { $0.effectiveApi == cand.siteApi })
+                    ?? knownSitesByApi[cand.siteApi]
+                    ?? TvBoxRepository.builtinDirectCmsSites.first(where: { $0.effectiveApi == cand.siteApi })
+            ) : nil)
+                ?? parsedConfig?.sites.first(where: { $0.key == cand.siteKey })
                 ?? knownSitesByKey[cand.siteKey]
                 ?? TvBoxRepository.builtinDirectCmsSites.first(where: { $0.key == cand.siteKey })
             guard let site,

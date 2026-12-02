@@ -876,6 +876,7 @@ class TvBoxRepository(context: Context) {
     ): List<VodItem> = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext items
         val siteMap = sites.associateBy { it.key }
+        val siteApiMap = sites.associateBy { it.effectiveApi }
         val normKw = normalizeSearchText(keyword)
         val initial = items.map { item ->
             if (item.resolutionLabel.isEmpty()) {
@@ -900,7 +901,7 @@ class TvBoxRepository(context: Context) {
                 candidates.map { item ->
                     async {
                         sem.withPermit {
-                            val site = siteMap[item.siteKey] ?: return@withPermit
+                            val site = (if (item.siteApi.isNotEmpty()) siteApiMap[item.siteApi] else null) ?: siteMap[item.siteKey] ?: return@withPermit
                             val detail = runCatching { fetchVodDetail(site, item.vodId) }.getOrNull() ?: return@withPermit
                             val streamUrl = detail.playLines
                                 .flatMap { it.episodes }
@@ -1149,7 +1150,8 @@ class TvBoxRepository(context: Context) {
             vodContent = o.optString("vod_content").replace(Regex("<[^>]+>"), "").trim(),
             typeName = o.optString("type_name").trim(),
             siteKey = site.key,
-            siteName = site.name
+            siteName = site.name,
+            siteApi = site.effectiveApi
         )
     }
 

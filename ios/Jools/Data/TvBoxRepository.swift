@@ -84,6 +84,7 @@ struct VodItem: Identifiable, Equatable {
     var latencyMs: Int = -1
     var speedKbps: Double = -1.0
     var resolutionLabel: String = ""
+    var siteApi: String = ""
 }
 
 struct VodEpisode: Identifiable, Equatable {
@@ -445,7 +446,7 @@ final class TvBoxRepository: ObservableObject {
                     vodRemarks: item.vodRemarks, vodYear: item.vodYear, vodArea: item.vodArea,
                     vodActor: item.vodActor, vodContent: item.vodContent, typeName: item.typeName,
                     siteKey: item.siteKey, siteName: item.siteName, latencyMs: item.latencyMs,
-                    speedKbps: item.speedKbps, resolutionLabel: item.resolutionLabel
+                    speedKbps: item.speedKbps, resolutionLabel: item.resolutionLabel, siteApi: item.siteApi
                 )
             }
             return item
@@ -1075,7 +1076,8 @@ final class TvBoxRepository: ObservableObject {
     ) async -> [VodItem] {
         guard !items.isEmpty else { return items }
         var siteMap: [String: TvBoxSite] = [:]
-        for s in sites { siteMap[s.key] = s }
+        var siteApiMap: [String: TvBoxSite] = [:]
+        for s in sites { siteMap[s.key] = s; siteApiMap[s.effectiveApi] = s }
         let normKw = normalizeSearchText(keyword)
         let initial: [VodItem] = items.map { item in
             if item.resolutionLabel.isEmpty {
@@ -1102,7 +1104,7 @@ final class TvBoxRepository: ObservableObject {
 
         let metrics = await withTaskGroup(of: (String, String, Double, String)?.self) { group in
             for item in candidates {
-                guard let site = siteMap[item.siteKey] else { continue }
+                guard let site = (!item.siteApi.isEmpty ? siteApiMap[item.siteApi] : nil) ?? siteMap[item.siteKey] else { continue }
                 group.addTask {
                     guard let detail = try? await self.fetchVodDetail(site: site, vodId: item.vodId) else { return nil }
                     let streamUrl = detail.playLines
@@ -1303,7 +1305,8 @@ final class TvBoxRepository: ObservableObject {
             vodContent: content,
             typeName: ((o["type_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             siteKey: site.key,
-            siteName: site.name
+            siteName: site.name,
+            siteApi: site.effectiveApi
         )
     }
 

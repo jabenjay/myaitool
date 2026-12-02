@@ -358,6 +358,7 @@ fun TvBoxScreen(
     var activeSubId by remember { mutableStateOf(repo.getActiveSubscriptionId()) }
     var parsedConfig by remember { mutableStateOf<TvBoxParsedConfig?>(repo.getCachedConfig(activeSubId)) }
     val knownSitesByKey = remember { mutableStateMapOf<String, TvBoxSite>() }
+    val knownSitesByApi = remember { mutableStateMapOf<String, TvBoxSite>() }
     var activeRepoEntry by remember { mutableStateOf<TvBoxRepoEntry?>(null) }
     var isLoadingConfig by remember { mutableStateOf(false) }
     var configError by remember { mutableStateOf<String?>(null) }
@@ -376,6 +377,7 @@ fun TvBoxScreen(
     var isShowingSearchResults by remember { mutableStateOf(false) }
     var tvSearchHistory by remember { mutableStateOf(repo.getSearchHistory()) }
     var showTvSearchHistory by remember { mutableStateOf(false) }
+    var isTvSearchFocused by remember { mutableStateOf(false) }
     var tvHistoryExpanded by remember { mutableStateOf(false) }
     var searchResultItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var activeSearchKeyword by remember { mutableStateOf("") }
@@ -449,7 +451,7 @@ fun TvBoxScreen(
 
     fun applyLoadedConfig(cfg: TvBoxParsedConfig, preferFirstSite: Boolean = false) {
         parsedConfig = cfg
-        cfg.sites.forEach { knownSitesByKey[it.key] = it }
+        cfg.sites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
         val savedKey = if (preferFirstSite) "" else repo.getSavedActiveSiteKey()
         val doubanDefault = cfg.sites.firstOrNull { it.name.contains("豆瓣 | 搜索·插件") }
             ?: cfg.sites.firstOrNull { it.name.contains("豆瓣") }
@@ -817,7 +819,7 @@ fun TvBoxScreen(
             if (item.siteKey == "__douban_hot__") {
                 // 豆瓣热门片单：自动跨站聚合搜索可直连站点
                 val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
-                httpSites.forEach { knownSitesByKey[it.key] = it }
+                httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
                 if (httpSites.isEmpty()) {
                     isLoadingDetail = false
                     browserFallbackItem = item
@@ -828,14 +830,17 @@ fun TvBoxScreen(
                         async { runCatching { repo.searchSite(s, item.vodName) }.getOrDefault(emptyList()) }
                     }.awaitAll().flatten()
                 }
-                val match = aggregated.firstOrNull { it.vodName.contains(item.vodName, ignoreCase = true) }
-                    ?: aggregated.firstOrNull()
+                val match = aggregated.firstOrNull {
+                    it.vodName.equals(item.vodName, ignoreCase = true) ||
+                        it.vodName.contains(item.vodName, ignoreCase = true) ||
+                        (it.vodName.length >= 2 && item.vodName.contains(it.vodName, ignoreCase = true))
+                }
                 if (match == null) {
                     isLoadingDetail = false
                     browserFallbackItem = item
                     return@launch
                 }
-                val matchSite = httpSites.firstOrNull { it.key == match.siteKey } ?: httpSites.first()
+                val matchSite = (if (match.siteApi.isNotEmpty()) httpSites.firstOrNull { it.effectiveApi == match.siteApi } else null) ?: httpSites.firstOrNull { it.key == match.siteKey } ?: httpSites.first()
                 val detailRes = runCatching { repo.fetchVodDetail(matchSite, match.vodId) }
                 isLoadingDetail = false
                 if (detailRes.isSuccess) {
@@ -846,12 +851,17 @@ fun TvBoxScreen(
                     Toast.makeText(context, detailRes.exceptionOrNull()?.message ?: "获取详情失败", Toast.LENGTH_SHORT).show()
                 }
             } else {
-                var site = parsedConfig?.sites?.firstOrNull { it.key == item.siteKey }
+                var site = (if (item.siteApi.isNotEmpty()) {
+                    parsedConfig?.sites?.firstOrNull { it.effectiveApi == item.siteApi }
+                        ?: knownSitesByApi[item.siteApi]
+                        ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.effectiveApi == item.siteApi }
+                } else null)
+                    ?: parsedConfig?.sites?.firstOrNull { it.key == item.siteKey }
                     ?: knownSitesByKey[item.siteKey]
                     ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == item.siteKey }
                 if (site == null) {
                     val collected = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
-                    collected.forEach { knownSitesByKey[it.key] = it }
+                    collected.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
                     site = collected.firstOrNull { it.key == item.siteKey }
                 }
                 if (site == null) {
@@ -907,7 +917,7 @@ fun TvBoxScreen(
         scope.launch {
             isSearching = true
             val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
-            httpSites.forEach { knownSitesByKey[it.key] = it }
+            httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
             val cur = activeSite
             val orderedSites = if (cur != null && cur.isHttpDirectSupported) {
                 listOf(cur) + httpSites.filterNot { it.key == cur.key }
@@ -985,7 +995,7 @@ fun TvBoxScreen(
         scope.launch {
             isLoadingFullscreenSources = true
             val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
-            httpSites.forEach { knownSitesByKey[it.key] = it }
+            httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
             val searched = repo.searchSitesConcurrently(sites = httpSites, keyword = title, threads = tvSearchThreads)
             val exact = searched.filter {
                 it.vodName.equals(title, ignoreCase = true) || it.vodName.contains(title, ignoreCase = true)
@@ -1018,7 +1028,12 @@ fun TvBoxScreen(
         val keepEp = currentEpisodeIndex
         scope.launch {
             isLoadingDetail = true
-            val site = parsedConfig?.sites?.firstOrNull { it.key == cand.siteKey }
+            val site = (if (cand.siteApi.isNotEmpty()) {
+                parsedConfig?.sites?.firstOrNull { it.effectiveApi == cand.siteApi }
+                    ?: knownSitesByApi[cand.siteApi]
+                    ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.effectiveApi == cand.siteApi }
+            } else null)
+                ?: parsedConfig?.sites?.firstOrNull { it.key == cand.siteKey }
                 ?: knownSitesByKey[cand.siteKey]
                 ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == cand.siteKey }
             val nextDetail = if (site != null) runCatching { repo.fetchVodDetail(site, cand.vodId) }.getOrNull() else null
@@ -1798,7 +1813,12 @@ fun TvBoxScreen(
                                             }
                                             androidx.compose.foundation.text.BasicTextField(
                                                 value = searchQuery,
-                                                onValueChange = { searchQuery = it },
+                                                onValueChange = {
+                                                    searchQuery = it
+                                                    if (tvSearchHistory.isNotEmpty()) {
+                                                        showTvSearchHistory = true
+                                                    }
+                                                },
                                                 singleLine = true,
                                                 textStyle = androidx.compose.ui.text.TextStyle(
                                                     color = MaterialTheme.colorScheme.onSurface,
@@ -1810,31 +1830,42 @@ fun TvBoxScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .onFocusChanged { fs ->
+                                                        isTvSearchFocused = fs.isFocused
                                                         if (fs.isFocused && tvSearchHistory.isNotEmpty()) {
                                                             showTvSearchHistory = true
+                                                            tvHistoryExpanded = false
+                                                        } else if (!fs.isFocused) {
+                                                            showTvSearchHistory = false
                                                             tvHistoryExpanded = false
                                                         }
                                                     }
                                             )
                                         }
                                         if (searchQuery.isNotEmpty()) {
-                                            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(26.dp)) {
+                                            IconButton(onClick = {
+                                                searchQuery = ""
+                                                if (tvSearchHistory.isNotEmpty()) showTvSearchHistory = true
+                                            }, modifier = Modifier.size(26.dp)) {
                                                 Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(16.dp))
                                             }
                                         }
                                     }
+                                    val qTrimHist = searchQuery.trim()
+                                    val matchedTvHistory = if (qTrimHist.isEmpty()) tvSearchHistory else tvSearchHistory.filter { it.contains(qTrimHist, ignoreCase = true) }
                                     DropdownMenu(
-                                        expanded = showTvSearchHistory && tvSearchHistory.isNotEmpty(),
+                                        expanded = showTvSearchHistory && matchedTvHistory.isNotEmpty(),
                                         onDismissRequest = {
-                                            showTvSearchHistory = false
-                                            tvHistoryExpanded = false
+                                            if (!isTvSearchFocused) {
+                                                showTvSearchHistory = false
+                                                tvHistoryExpanded = false
+                                            }
                                         },
                                         properties = PopupProperties(focusable = false),
                                         modifier = Modifier
                                             .widthIn(min = 240.dp, max = 360.dp)
                                             .heightIn(max = 320.dp)
                                     ) {
-                                        val visibleItems = if (tvHistoryExpanded) tvSearchHistory else tvSearchHistory.take(5)
+                                        val visibleItems = if (tvHistoryExpanded || qTrimHist.isNotEmpty()) matchedTvHistory else matchedTvHistory.take(5)
                                         visibleItems.forEach { hist ->
                                             DropdownMenuItem(
                                                 text = {
@@ -1878,7 +1909,7 @@ fun TvBoxScreen(
                                                 }
                                             )
                                         }
-                                        if (!tvHistoryExpanded && tvSearchHistory.size > 5) {
+                                        if (!tvHistoryExpanded && qTrimHist.isEmpty() && matchedTvHistory.size > 5) {
                                             DropdownMenuItem(
                                                 text = {
                                                     Row(
