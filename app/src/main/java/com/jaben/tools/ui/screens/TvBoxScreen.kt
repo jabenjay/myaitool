@@ -350,12 +350,12 @@ fun TvBoxScreen(
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
-            .setConstantBitrateSeekingAlwaysEnabled(true)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(180_000, 600_000, 1_000, 2_000)
-            .setBackBuffer(30_000, true)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBufferDurationsMs(45_000, 90_000, 1_000, 2_000)
+            .setTargetBufferBytes(64 * 1024 * 1024)
+            .setBackBuffer(15_000, true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -3031,7 +3031,7 @@ private fun TvBoxPlayerSection(
                 comments = danmakuComments,
                 currentPositionMs = currentPosMs,
                 settings = danmakuSettings,
-                isPlaying = isPlaying,
+                isPlaying = isPlaying && !isBuffering,
                 playbackSpeed = if (longPressSeekMode > 0) 3.0f else if (longPressSeekMode < 0) -3.0f else playbackSpeed,
                 modifier = Modifier.fillMaxSize()
             )
@@ -3520,6 +3520,8 @@ fun TvBoxDanmakuOverlay(
             return@LaunchedEffect
         }
         var lastFrameMs = 0L
+        var lastObservedPosMs = latestPosMs
+        var staleFrames = 0
         smoothPosMs = latestPosMs
         while (isPlaying || latestSpeed < 0f) {
             withFrameMillis { frameMs ->
@@ -3528,7 +3530,16 @@ fun TvBoxDanmakuOverlay(
                 } else {
                     val dt = (frameMs - lastFrameMs).coerceIn(0L, 100L)
                     lastFrameMs = frameMs
-                    smoothPosMs = (smoothPosMs + (dt * latestSpeed).toLong()).coerceAtLeast(0L)
+                    if (latestPosMs == lastObservedPosMs && latestSpeed >= 0f) {
+                        staleFrames++
+                    } else {
+                        lastObservedPosMs = latestPosMs
+                        staleFrames = 0
+                    }
+                    // 若播放器进度超过约 0.5 秒未实际推进，暂停弹幕插值，避免刚冒头又退回
+                    if (staleFrames < 30 || latestSpeed < 0f) {
+                        smoothPosMs = (smoothPosMs + (dt * latestSpeed).toLong()).coerceAtLeast(0L)
+                    }
                     if (kotlin.math.abs(latestPosMs - smoothPosMs) > 650L) {
                         smoothPosMs = latestPosMs
                     }

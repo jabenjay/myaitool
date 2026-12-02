@@ -1,5 +1,4 @@
-# iOS 更新日志 (v153)
+# iOS 更新日志 (v156)
 
-### 优化与修复
-- **大幅提升剧集提前缓冲能力**：`AVPlayerItem.preferredForwardBufferDuration` 由 `30s` 提升至 `600s`（最多提前预加载 10 分钟后续分片），大幅降低播放途中反复停顿概率。
-- **修复转圈缓冲后卡住不自动继续播放的问题**：实时检测已缓冲时长，当 `isPlaybackLikelyToKeepUp` 或前方已缓冲满 `2.5s` 时，自动触发 `playImmediately(atRate:)` 恢复播放，无需手动再点播放键。
+### 优化与核查
+- **核查本地播放与弹幕防回退同步**：确认 iOS 使用系统 `AVPlayer` + `LocalTsHlsServer` 不存在安卓 Media3 的缓冲分配器卡死问题；同时为 `TvBoxDanmakuCanvasView` 同步加上 `!isBuffering` 与播放进度停滞超过 0.5 秒暂停弹幕插值的保护，彻底杜绝卡顿时弹幕刚冒头又退回的现象。

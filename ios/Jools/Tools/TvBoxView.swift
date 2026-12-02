@@ -1093,7 +1093,7 @@ struct TvBoxView: View {
                     comments: danmakuComments,
                     currentTimeSec: currentTimeSec,
                     settings: danmakuMgr.settings,
-                    isPlaying: isPlaying,
+                    isPlaying: isPlaying && !isBuffering,
                     playbackRate: longPressSeekMode > 0 ? 3.0 : (longPressSeekMode < 0 ? -3.0 : playbackRate)
                 )
                 .allowsHitTesting(false)
@@ -2747,6 +2747,8 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
         private var smoothSec: Double = 0
         private var lastTickTime: CFTimeInterval = 0
         private var cachedFontSize: CGFloat = 0
+        private var lastObservedTimeSec: Double = -1
+        private var lastTimeChangedAt: CFTimeInterval = 0
 
         func attach(to view: UIView) {
             self.hostView = view
@@ -2784,6 +2786,10 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
             self.settings = settings
             self.isPlaying = isPlaying
             self.playbackRate = playbackRate
+            if abs(currentTimeSec - lastObservedTimeSec) > 0.001 {
+                lastObservedTimeSec = currentTimeSec
+                lastTimeChangedAt = CACurrentMediaTime()
+            }
             if abs(currentTimeSec - smoothSec) > max(0.8, 0.45 * abs(Double(playbackRate))) || (!isPlaying && playbackRate >= 0) {
                 smoothSec = currentTimeSec
             }
@@ -2799,7 +2805,10 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
             let dt = min(max(now - lastTickTime, 0), 0.1)
             lastTickTime = now
             if isPlaying || playbackRate < 0 {
-                smoothSec = max(0, smoothSec + dt * Double(playbackRate))
+                let isStale = playbackRate >= 0 && lastTimeChangedAt > 0 && (CACurrentMediaTime() - lastTimeChangedAt) > 0.5
+                if !isStale {
+                    smoothSec = max(0, smoothSec + dt * Double(playbackRate))
+                }
                 renderFrame()
             }
         }
