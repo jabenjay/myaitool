@@ -2,16 +2,16 @@ import Foundation
 import SwiftUI
 
 enum JoolsToolId: String, CaseIterable, Identifiable {
-    case browser = "browser"
     case tvbox = "tvbox"
     case novelReader = "novel_reader"
-    case downloader = "downloader"
-    case base64 = "base64"
+    case browser = "browser"
     case qrGenerator = "qr_generator"
     case formatFactory = "format_factory"
     case fileCompressor = "file_compressor"
-    case pushGit = "push_git"
+    case downloader = "downloader"
+    case base64 = "base64"
     case ssh = "ssh"
+    case pushGit = "push_git"
     case qrScanner = "qr_scanner"
 
     var id: String { rawValue }

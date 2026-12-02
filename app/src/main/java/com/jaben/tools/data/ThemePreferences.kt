@@ -542,7 +542,7 @@ class ThemePreferences(private val context: Context) {
         const val KEY_LINE_NUMBERS = "default_line_numbers"
         const val KEY_SOFT_WRAP = "default_soft_wrap"
         const val KEY_HOME_COLUMNS = "home_columns"
-        val ALL_TOOL_IDS = listOf("browser", "tvbox", "novel_reader", "downloader", "base64", "qr", "format_factory", "compressor", "pushgit", "ssh")
+        val ALL_TOOL_IDS = listOf("tvbox", "novel_reader", "browser", "qr", "format_factory", "compressor", "downloader", "base64", "ssh", "pushgit")
         const val KEY_TOOL_ORDER = "tool_order"
         const val KEY_HOME_ITEMS = "home_items_json_v1"
         const val KEY_STASHED_TOOLS = "stashed_tools_json_v1"

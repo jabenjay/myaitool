@@ -21,6 +21,10 @@ struct LegadoReaderView: View {
     @State private var isSyncingSources = false
 
     @State private var searchQuery = ""
+    @FocusState private var isSearchFocused: Bool
+    @State private var legadoSearchHistory: [String] = LegadoBookSourceManager.shared.getSearchHistory()
+    @State private var showLegadoSearchHistory = false
+    @State private var legadoHistoryExpanded = false
     @State private var isSearching = false
     @State private var searchResults: [LegadoSearchBook] = []
     @State private var hotBoardKey: String = "yuepiao"
@@ -29,6 +33,7 @@ struct LegadoReaderView: View {
 
     @State private var bookshelf: [NovelBookEntry] = []
     @State private var editingShelfBook: NovelBookEntry? = nil
+    @State private var pendingDeleteShelfBook: NovelBookEntry? = nil
     @State private var editBookTitleDraft: String = ""
     @State private var editBookCoverDraft: String = ""
     @State private var pickedCoverItem: PhotosPickerItem? = nil
@@ -124,6 +129,19 @@ struct LegadoReaderView: View {
         .onChange(of: selectedTab) { tab in
             if tab == 1 { reloadBookshelf() }
         }
+        .alert("确认移出书架", isPresented: Binding(get: { pendingDeleteShelfBook != nil }, set: { if !$0 { pendingDeleteShelfBook = nil } }), presenting: pendingDeleteShelfBook) { target in
+            Button("移除", role: .destructive) {
+                NovelReaderManager.shared.deleteBook(bookId: target.id)
+                reloadBookshelf()
+                pendingDeleteShelfBook = nil
+                toastMsg = "已从书架移除"
+            }
+            Button("取消", role: .cancel) {
+                pendingDeleteShelfBook = nil
+            }
+        } message: { target in
+            Text("确定要将《\(target.bookTitle)》从书架移除吗？")
+        }
         .sheet(item: $editingShelfBook) { target in
             NavigationStack {
                 Form {
@@ -136,6 +154,14 @@ struct LegadoReaderView: View {
                             .autocorrectionDisabled(true)
                         PhotosPicker(selection: $pickedCoverItem, matching: .images) {
                             Label("从相册选择封面图片", systemImage: "photo.on.rectangle")
+                        }
+                    }
+                    Section {
+                        Button("恢复默认书名与封面", role: .destructive) {
+                            NovelReaderManager.shared.restoreBookDefaultInfo(bookId: target.id)
+                            reloadBookshelf()
+                            editingShelfBook = nil
+                            toastMsg = "已恢复默认书名与封面"
                         }
                     }
                 }
@@ -232,8 +258,15 @@ struct LegadoReaderView: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundColor(.secondary)
                     TextField("搜索书名或作者", text: $searchQuery)
+                        .focused($isSearchFocused)
                         .submitLabel(.search)
                         .onSubmit { runSearch() }
+                        .onChange(of: isSearchFocused) { focused in
+                            if focused && !legadoSearchHistory.isEmpty {
+                                showLegadoSearchHistory = true
+                                legadoHistoryExpanded = false
+                            }
+                        }
                     if !searchQuery.isEmpty {
                         Button {
                             searchQuery = ""
@@ -251,6 +284,67 @@ struct LegadoReaderView: View {
                 .padding(.vertical, 9)
                 .background(Color.primary.opacity(0.05))
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onTapGesture {
+                    if !legadoSearchHistory.isEmpty {
+                        showLegadoSearchHistory = true
+                    }
+                }
+
+                if showLegadoSearchHistory && !legadoSearchHistory.isEmpty {
+                    let visibleHist = legadoHistoryExpanded ? legadoSearchHistory : Array(legadoSearchHistory.prefix(5))
+                    VStack(spacing: 0) {
+                        ForEach(visibleHist, id: \.self) { hist in
+                            HStack(spacing: 8) {
+                                Button {
+                                    searchQuery = hist
+                                    runSearch()
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "clock.arrow.circlepath")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.secondary)
+                                        Text(hist)
+                                            .font(.system(size: 13))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                Button {
+                                    legadoSearchHistory = LegadoBookSourceManager.shared.removeSearchHistory(hist)
+                                    if legadoSearchHistory.isEmpty { showLegadoSearchHistory = false }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(.secondary)
+                                        .frame(width: 24, height: 24)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            Divider()
+                        }
+                        if !legadoHistoryExpanded && legadoSearchHistory.count > 5 {
+                            Button {
+                                legadoHistoryExpanded = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "chevron.down").font(.system(size: 11))
+                                    Text("展开 (\(legadoSearchHistory.count))").font(.system(size: 12, weight: .medium))
+                                }
+                                .foregroundColor(.accentColor)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .background(Color.primary.opacity(0.04))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
 
                 HStack {
                     Text(isSyncingSources ? "正在同步书源..." : "已订阅 \(enabledCount)/\(sources.count) 个书源")
@@ -579,8 +673,7 @@ struct LegadoReaderView: View {
             }
 
             Button(role: .destructive) {
-                NovelReaderManager.shared.deleteBook(bookId: item.id)
-                reloadBookshelf()
+                pendingDeleteShelfBook = item
             } label: {
                 Label("从书架移除", systemImage: "trash")
             }
@@ -1321,6 +1414,10 @@ struct LegadoReaderView: View {
     private func runSearch() {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        isSearchFocused = false
+        showLegadoSearchHistory = false
+        legadoHistoryExpanded = false
+        legadoSearchHistory = LegadoBookSourceManager.shared.addSearchHistory(q)
         Task {
             isSearching = true
             let res = await LegadoBookSourceManager.shared.searchAllEnabled(sources: sources, keyword: q, threads: searchThreads)

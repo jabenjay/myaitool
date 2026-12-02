@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
@@ -126,6 +128,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -325,6 +329,9 @@ fun TvBoxScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var isShowingSearchResults by remember { mutableStateOf(false) }
+    var tvSearchHistory by remember { mutableStateOf(repo.getSearchHistory()) }
+    var showTvSearchHistory by remember { mutableStateOf(false) }
+    var tvHistoryExpanded by remember { mutableStateOf(false) }
     var searchResultItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var activeSearchKeyword by remember { mutableStateOf("") }
 
@@ -687,6 +694,9 @@ fun TvBoxScreen(
     fun performSearch(query: String) {
         val q = query.trim()
         if (q.isEmpty()) return
+        showTvSearchHistory = false
+        tvHistoryExpanded = false
+        tvSearchHistory = repo.addSearchHistory(q)
         activeSearchKeyword = q
         selectedDetail = null
         homeTab = 0
@@ -1344,13 +1354,92 @@ fun TvBoxScreen(
                                                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                                 keyboardActions = KeyboardActions(onSearch = { performSearch(searchQuery) }),
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .onFocusChanged { fs ->
+                                                        if (fs.isFocused && tvSearchHistory.isNotEmpty()) {
+                                                            showTvSearchHistory = true
+                                                            tvHistoryExpanded = false
+                                                        }
+                                                    }
                                             )
                                         }
                                         if (searchQuery.isNotEmpty()) {
                                             IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(26.dp)) {
                                                 Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(16.dp))
                                             }
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = showTvSearchHistory && tvSearchHistory.isNotEmpty(),
+                                        onDismissRequest = {
+                                            showTvSearchHistory = false
+                                            tvHistoryExpanded = false
+                                        },
+                                        properties = PopupProperties(focusable = false),
+                                        modifier = Modifier
+                                            .widthIn(min = 240.dp, max = 360.dp)
+                                            .heightIn(max = 320.dp)
+                                    ) {
+                                        val visibleItems = if (tvHistoryExpanded) tvSearchHistory else tvSearchHistory.take(5)
+                                        visibleItems.forEach { hist ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.History,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            text = hist,
+                                                            fontSize = 13.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        IconButton(
+                                                            onClick = {
+                                                                tvSearchHistory = repo.removeSearchHistory(hist)
+                                                                if (tvSearchHistory.isEmpty()) showTvSearchHistory = false
+                                                            },
+                                                            modifier = Modifier.size(26.dp)
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Rounded.Close,
+                                                                contentDescription = "删除",
+                                                                modifier = Modifier.size(15.dp),
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                onClick = {
+                                                    searchQuery = hist
+                                                    performSearch(hist)
+                                                }
+                                            )
+                                        }
+                                        if (!tvHistoryExpanded && tvSearchHistory.size > 5) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.Center
+                                                    ) {
+                                                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("展开 (${tvSearchHistory.size})", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                                    }
+                                                },
+                                                onClick = { tvHistoryExpanded = true }
+                                            )
                                         }
                                     }
                                 }

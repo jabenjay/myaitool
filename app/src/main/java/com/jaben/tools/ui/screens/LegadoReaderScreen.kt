@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -67,6 +68,8 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RssFeed
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -75,6 +78,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -103,6 +108,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -149,6 +156,9 @@ fun LegadoReaderScreen(
     var isSyncingSources by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
+    var legadoSearchHistory by remember { mutableStateOf(LegadoBookSourceManager.getSearchHistory(context)) }
+    var showLegadoSearchHistory by remember { mutableStateOf(false) }
+    var legadoHistoryExpanded by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<LegadoSearchBook>>(emptyList()) }
     var selectedExploreSourceIdx by remember { mutableIntStateOf(0) }
@@ -159,6 +169,7 @@ fun LegadoReaderScreen(
     var bookshelf by remember { mutableStateOf<List<NovelBookEntry>>(emptyList()) }
     var shelfMenuBook by remember { mutableStateOf<NovelBookEntry?>(null) }
     var editingShelfBook by remember { mutableStateOf<NovelBookEntry?>(null) }
+    var pendingDeleteShelfBook by remember { mutableStateOf<NovelBookEntry?>(null) }
     var editBookTitleDraft by remember { mutableStateOf("") }
     var editBookCoverDraft by remember { mutableStateOf("") }
     val coverImagePicker = rememberLauncherForActivityResult(
@@ -537,26 +548,53 @@ fun LegadoReaderScreen(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                placeholder = { Text("搜索书名或作者", fontSize = 13.sp) },
-                                singleLine = true,
-                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                                trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (searchQuery.isNotEmpty()) {
-                                            IconButton(onClick = {
-                                                searchQuery = ""
-                                                searchResults = emptyList()
-                                            }) {
-                                                Icon(Icons.Rounded.Close, contentDescription = "清空")
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    placeholder = { Text("搜索书名或作者", fontSize = 13.sp) },
+                                    singleLine = true,
+                                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                    trailingIcon = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (searchQuery.isNotEmpty()) {
+                                                IconButton(onClick = {
+                                                    searchQuery = ""
+                                                    searchResults = emptyList()
+                                                }) {
+                                                    Icon(Icons.Rounded.Close, contentDescription = "清空")
+                                                }
+                                            }
+                                            TextButton(
+                                                enabled = !isSearching && searchQuery.isNotBlank(),
+                                                onClick = {
+                                                    showLegadoSearchHistory = false
+                                                    legadoHistoryExpanded = false
+                                                    legadoSearchHistory = LegadoBookSourceManager.addSearchHistory(context, searchQuery)
+                                                    focusManager.clearFocus()
+                                                    scope.launch {
+                                                        isSearching = true
+                                                        val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery, threads = searchThreads)
+                                                        searchResults = res
+                                                        isSearching = false
+                                                        if (res.isEmpty()) {
+                                                            Toast.makeText(context, "未搜到相关书籍，可尝试切换书源后重试", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    }
+                                                }
+                                            ) {
+                                                Text("搜索", fontWeight = FontWeight.SemiBold)
                                             }
                                         }
-                                        TextButton(
-                                            enabled = !isSearching && searchQuery.isNotBlank(),
-                                            onClick = {
-                                                focusManager.clearFocus()
+                                    },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(
+                                        onSearch = {
+                                            showLegadoSearchHistory = false
+                                            legadoHistoryExpanded = false
+                                            focusManager.clearFocus()
+                                            if (searchQuery.isNotBlank()) {
+                                                legadoSearchHistory = LegadoBookSourceManager.addSearchHistory(context, searchQuery)
                                                 scope.launch {
                                                     isSearching = true
                                                     val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery, threads = searchThreads)
@@ -567,31 +605,103 @@ fun LegadoReaderScreen(
                                                     }
                                                 }
                                             }
-                                        ) {
-                                            Text("搜索", fontWeight = FontWeight.SemiBold)
                                         }
-                                    }
-                                },
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        focusManager.clearFocus()
-                                        if (searchQuery.isNotBlank()) {
-                                            scope.launch {
-                                                isSearching = true
-                                                val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery, threads = searchThreads)
-                                                searchResults = res
-                                                isSearching = false
-                                                if (res.isEmpty()) {
-                                                    Toast.makeText(context, "未搜到相关书籍，可尝试切换书源后重试", Toast.LENGTH_SHORT).show()
-                                                }
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { fs ->
+                                            if (fs.isFocused && legadoSearchHistory.isNotEmpty()) {
+                                                showLegadoSearchHistory = true
+                                                legadoHistoryExpanded = false
                                             }
                                         }
+                                )
+                                DropdownMenu(
+                                    expanded = showLegadoSearchHistory && legadoSearchHistory.isNotEmpty(),
+                                    onDismissRequest = {
+                                        showLegadoSearchHistory = false
+                                        legadoHistoryExpanded = false
+                                    },
+                                    properties = PopupProperties(focusable = false),
+                                    modifier = Modifier
+                                        .widthIn(min = 240.dp, max = 360.dp)
+                                        .heightIn(max = 320.dp)
+                                ) {
+                                    val visibleItems = if (legadoHistoryExpanded) legadoSearchHistory else legadoSearchHistory.take(5)
+                                    visibleItems.forEach { hist ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.History,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(
+                                                        text = hist,
+                                                        fontSize = 13.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    IconButton(
+                                                        onClick = {
+                                                            legadoSearchHistory = LegadoBookSourceManager.removeSearchHistory(context, hist)
+                                                            if (legadoSearchHistory.isEmpty()) showLegadoSearchHistory = false
+                                                        },
+                                                        modifier = Modifier.size(26.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.Close,
+                                                            contentDescription = "删除",
+                                                            modifier = Modifier.size(15.dp),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onClick = {
+                                                searchQuery = hist
+                                                showLegadoSearchHistory = false
+                                                legadoHistoryExpanded = false
+                                                legadoSearchHistory = LegadoBookSourceManager.addSearchHistory(context, hist)
+                                                focusManager.clearFocus()
+                                                scope.launch {
+                                                    isSearching = true
+                                                    val res = LegadoBookSourceManager.searchAllEnabled(sources, hist, threads = searchThreads)
+                                                    searchResults = res
+                                                    isSearching = false
+                                                    if (res.isEmpty()) {
+                                                        Toast.makeText(context, "未搜到相关书籍，可尝试切换书源后重试", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }
+                                        )
                                     }
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                                    if (!legadoHistoryExpanded && legadoSearchHistory.size > 5) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.Center
+                                                ) {
+                                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("展开 (${legadoSearchHistory.size})", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                                }
+                                            },
+                                            onClick = { legadoHistoryExpanded = true }
+                                        )
+                                    }
+                                }
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -2140,8 +2250,7 @@ fun LegadoReaderScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                NovelReaderManager.deleteBook(context, entry.id)
-                                reloadBookshelf()
+                                pendingDeleteShelfBook = entry
                                 shelfMenuBook = null
                             }
                     ) {
@@ -2156,6 +2265,29 @@ fun LegadoReaderScreen(
             },
             confirmButton = {
                 TextButton(onClick = { shelfMenuBook = null }) { Text("取消") }
+            }
+        )
+    }
+
+    pendingDeleteShelfBook?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteShelfBook = null },
+            title = { Text("确认移出书架") },
+            text = { Text("确定要将《${target.bookTitle}》从书架移除吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        NovelReaderManager.deleteBook(context, target.id)
+                        reloadBookshelf()
+                        pendingDeleteShelfBook = null
+                        Toast.makeText(context, "已从书架移除", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("移除", color = Color(0xFFEF4444))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteShelfBook = null }) { Text("取消") }
             }
         )
     }
@@ -2212,7 +2344,19 @@ fun LegadoReaderScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { editingShelfBook = null }) { Text("取消") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            NovelReaderManager.restoreBookDefaultInfo(context, target.id)
+                            reloadBookshelf()
+                            editingShelfBook = null
+                            Toast.makeText(context, "已恢复默认书名与封面", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text("恢复默认", color = MaterialTheme.colorScheme.secondary)
+                    }
+                    TextButton(onClick = { editingShelfBook = null }) { Text("取消") }
+                }
             }
         )
     }

@@ -489,14 +489,43 @@ object NovelReaderManager {
     ) {
         val cleanTitle = newTitle.trim()
         val cleanCover = newCoverUrl.trim()
+        val backupPrefs = context.applicationContext.getSharedPreferences("novel_custom_backup", Context.MODE_PRIVATE)
         val list = getBookshelf(context).map { entry ->
             if (entry.id == bookId) {
+                if (!backupPrefs.contains("orig_title_$bookId")) {
+                    backupPrefs.edit()
+                        .putString("orig_title_$bookId", entry.bookTitle)
+                        .putString("orig_cover_$bookId", entry.coverUrl)
+                        .apply()
+                }
                 entry.copy(
                     bookTitle = cleanTitle.ifBlank { entry.bookTitle },
                     coverUrl = cleanCover
                 )
             } else entry
         }
+        saveBookshelf(context, list)
+    }
+
+    fun restoreBookDefaultInfo(context: Context, bookId: String) {
+        val backupPrefs = context.applicationContext.getSharedPreferences("novel_custom_backup", Context.MODE_PRIVATE)
+        val origTitle = backupPrefs.getString("orig_title_$bookId", null)
+        val origCover = backupPrefs.getString("orig_cover_$bookId", null)
+        val list = getBookshelf(context).map { entry ->
+            if (entry.id == bookId) {
+                if (entry.coverUrl.startsWith("file://")) {
+                    runCatching { java.io.File(entry.coverUrl.removePrefix("file://")).delete() }
+                }
+                entry.copy(
+                    bookTitle = origTitle?.takeIf { it.isNotBlank() } ?: entry.bookTitle,
+                    coverUrl = origCover ?: ""
+                )
+            } else entry
+        }
+        backupPrefs.edit()
+            .remove("orig_title_$bookId")
+            .remove("orig_cover_$bookId")
+            .apply()
         saveBookshelf(context, list)
     }
 

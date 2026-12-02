@@ -56,6 +56,10 @@ struct TvBoxView: View {
     @State private var browserFallbackItem: VodItem? = nil
     @State private var homeTab: Int = 0 // 0 = 影视库, 1 = 已下载
     @State private var isShowingSearchResults: Bool = false
+    @FocusState private var isSearchFocused: Bool
+    @State private var tvSearchHistory: [String] = TvBoxRepository.shared.getSearchHistory()
+    @State private var showTvSearchHistory = false
+    @State private var tvHistoryExpanded = false
     @State private var searchResultItems: [VodItem] = []
     @State private var activeSearchKeyword: String = ""
     @State private var searchSelectedSiteKey: String = ""
@@ -523,26 +527,95 @@ struct TvBoxView: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 6)
 
-                HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").foregroundColor(.secondary)
-                        TextField("搜索片名、剧集或演员...", text: $searchQuery)
-                            .submitLabel(.search)
-                            .onSubmit { performSearch() }
-                        if !searchQuery.isEmpty {
-                            Button { searchQuery = "" } label: {
-                                Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
+                VStack(spacing: 6) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+                            TextField("搜索片名、剧集或演员...", text: $searchQuery)
+                                .focused($isSearchFocused)
+                                .submitLabel(.search)
+                                .onSubmit { performSearch() }
+                                .onChange(of: isSearchFocused) { focused in
+                                    if focused && !tvSearchHistory.isEmpty {
+                                        showTvSearchHistory = true
+                                        tvHistoryExpanded = false
+                                    }
+                                }
+                            if !searchQuery.isEmpty {
+                                Button { searchQuery = "" } label: {
+                                    Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
+                                }
                             }
                         }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(Color(.secondarySystemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .onTapGesture {
+                            if !tvSearchHistory.isEmpty {
+                                showTvSearchHistory = true
+                            }
+                        }
 
-                    Button("搜索") { performSearch() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("搜索") { performSearch() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if showTvSearchHistory && !tvSearchHistory.isEmpty {
+                        let visibleHist = tvHistoryExpanded ? tvSearchHistory : Array(tvSearchHistory.prefix(5))
+                        VStack(spacing: 0) {
+                            ForEach(visibleHist, id: \.self) { hist in
+                                HStack(spacing: 8) {
+                                    Button {
+                                        searchQuery = hist
+                                        performSearch()
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "clock.arrow.circlepath")
+                                                .font(.system(size: 12))
+                                                .foregroundColor(.secondary)
+                                            Text(hist)
+                                                .font(.system(size: 13))
+                                                .foregroundColor(.primary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    Button {
+                                        tvSearchHistory = repo.removeSearchHistory(hist)
+                                        if tvSearchHistory.isEmpty { showTvSearchHistory = false }
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(.secondary)
+                                            .frame(width: 24, height: 24)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                Divider()
+                            }
+                            if !tvHistoryExpanded && tvSearchHistory.count > 5 {
+                                Button {
+                                    tvHistoryExpanded = true
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "chevron.down").font(.system(size: 11))
+                                        Text("展开 (\(tvSearchHistory.count))").font(.system(size: 12, weight: .medium))
+                                    }
+                                    .foregroundColor(.accentColor)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .background(Color(.secondarySystemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
@@ -1484,6 +1557,10 @@ struct TvBoxView: View {
     private func performSearch() {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        isSearchFocused = false
+        showTvSearchHistory = false
+        tvHistoryExpanded = false
+        tvSearchHistory = repo.addSearchHistory(q)
         activeSearchKeyword = q
         selectedDetail = nil
         homeTab = 0

@@ -444,13 +444,45 @@ final class NovelReaderManager {
     func updateBookCustomInfo(bookId: String, newTitle: String, newCoverUrl: String) {
         let cleanTitle = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanCover = newCoverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaults = UserDefaults.standard
+        let titleBackupKey = "novel_orig_title_\(bookId)"
+        let coverBackupKey = "novel_orig_cover_\(bookId)"
         var list = getBookshelf()
         for idx in list.indices where list[idx].id == bookId {
+            if defaults.string(forKey: titleBackupKey) == nil {
+                defaults.set(list[idx].bookTitle, forKey: titleBackupKey)
+                defaults.set(list[idx].coverUrl ?? "", forKey: coverBackupKey)
+            }
             if !cleanTitle.isEmpty {
                 list[idx].bookTitle = cleanTitle
             }
             list[idx].coverUrl = cleanCover.isEmpty ? nil : cleanCover
         }
+        saveBookshelf(list)
+    }
+
+    func restoreBookDefaultInfo(bookId: String) {
+        let defaults = UserDefaults.standard
+        let titleBackupKey = "novel_orig_title_\(bookId)"
+        let coverBackupKey = "novel_orig_cover_\(bookId)"
+        let origTitle = defaults.string(forKey: titleBackupKey)
+        let origCover = defaults.string(forKey: coverBackupKey)
+        var list = getBookshelf()
+        for idx in list.indices where list[idx].id == bookId {
+            if let oldCov = list[idx].coverUrl, oldCov.hasPrefix("file://"), let u = URL(string: oldCov) {
+                try? FileManager.default.removeItem(at: u)
+            }
+            if let ot = origTitle, !ot.isEmpty {
+                list[idx].bookTitle = ot
+            }
+            if let oc = origCover {
+                list[idx].coverUrl = oc.isEmpty ? nil : oc
+            } else {
+                list[idx].coverUrl = nil
+            }
+        }
+        defaults.removeObject(forKey: titleBackupKey)
+        defaults.removeObject(forKey: coverBackupKey)
         saveBookshelf(list)
     }
 

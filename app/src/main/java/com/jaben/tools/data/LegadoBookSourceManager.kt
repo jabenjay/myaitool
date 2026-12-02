@@ -121,6 +121,7 @@ object LegadoBookSourceManager {
     private const val KEY_ACTIVE_SOURCE_NAME = "active_source_name"
     private const val KEY_DELETED_PRESETS = "deleted_preset_subscriptions_v1"
     private const val KEY_SUB_ORDER = "subscription_order_v1"
+    private const val KEY_SEARCH_HISTORY = "legado_search_history_v1"
     private const val SOURCES_FILE = "legado_book_sources.json"
     private const val SAVED_IMPORTS_FILE = "legado_saved_imports.json"
 
@@ -1013,6 +1014,31 @@ object LegadoBookSourceManager {
         prefs.edit().putInt("legado_search_threads", threads.coerceIn(1, 256)).apply()
     }
 
+    fun getSearchHistory(context: Context): List<String> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_SEARCH_HISTORY, "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
+        }.getOrDefault(emptyList())
+    }
+
+    fun addSearchHistory(context: Context, query: String): List<String> {
+        val clean = query.trim()
+        if (clean.isEmpty()) return getSearchHistory(context)
+        val updated = (listOf(clean) + getSearchHistory(context).filterNot { it.equals(clean, ignoreCase = true) }).take(20)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SEARCH_HISTORY, JSONArray(updated).toString()).apply()
+        return updated
+    }
+
+    fun removeSearchHistory(context: Context, query: String): List<String> {
+        val updated = getSearchHistory(context).filterNot { it == query }
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SEARCH_HISTORY, JSONArray(updated).toString()).apply()
+        return updated
+    }
+
     suspend fun searchAllEnabled(
         sources: List<LegadoBookSource>,
         keyword: String,
@@ -1501,63 +1527,172 @@ object LegadoBookSourceManager {
     suspend fun scrapeCoverUrlByTitle(title: String, author: String = ""): String = withContext(Dispatchers.IO) {
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return@withContext ""
-        val cacheKey = "$cleanTitle|$author"
+        val cleanAuthor = author.trim()
+        val cacheKey = "$cleanTitle|$cleanAuthor"
         scrapedCoverCache[cacheKey]?.let { return@withContext it }
 
+        fun norm(s: String): String = s.lowercase().replace(Regex("[\\s\\p{P}]"), "")
+        val targetNorm = norm(cleanTitle)
+        val authorNorm = norm(cleanAuthor)
+        if (targetNorm.isBlank()) return@withContext ""
         val encodedTitle = runCatching { URLEncoder.encode(cleanTitle, "UTF-8") }.getOrElse { cleanTitle }
 
-        // 1. 起点中文网搜索刮削
+        // 1. 起点中文网搜索刮削（严格校验书名匹配，不盲取侧边栏/推荐位第一个链接）
         runCatching {
             val html = httpGet("https://www.qidian.com/so/$encodedTitle.html", "")
-            val bid = Regex("/(?:book|info)/(\\d+)").find(html)?.groupValues?.getOrNull(1)
-            if (!bid.isNullOrBlank()) {
-                val u = "https://bookcover.yuewen.com/qdbimg/349573/$bid/150"
-                scrapedCoverCache[cacheKey] = u
-                return@withContext u
+            val linkRegex = Regex(
+                "<a\\b[^>]*href=[\"'](?:https?:)?(?://(?:www\\.|book\\.)?qidian\\.com)?/(?:book|info)/(\\d+)(?:\\.html)?[\"'][^>]*>([\\s\\S]*?)</a>",
+                setOf(RegexOption.IGNORE_CASE)
+            )
+            var bestBid: String? = null
+            var bestScore = 0
+            for (m in linkRegex.findAll(html)) {
+                val bid = m.groupValues[1]
+                val linkText = norm(stripHtml(m.groupValues[2]))
+                if (linkText.isBlank()) continue
+                val score = when {
+                    linkText == targetNorm -> 3
+                    linkText.contains(targetNorm) || targetNorm.contains(linkText) -> 1
+                    else -> 0
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestBid = bid
+                    if (score == 3) break
+                }
             }
-            val img = Regex("(https?:)?//bookcover\\.yuewen\\.com/qdbimg/[^\"'\\s]+", RegexOption.IGNORE_CASE)
-                .find(html)?.value
-            if (!img.isNullOrBlank()) {
-                val u = if (img.startsWith("//")) "https:$img" else img
+            if (!bestBid.isNullOrBlank()) {
+                val u = "https://bookcover.yuewen.com/qdbimg/349573/$bestBid/150"
                 scrapedCoverCache[cacheKey] = u
                 return@withContext u
             }
         }
 
-        // 2. 纵横中文网搜索刮削
+        // 1b. 番茄小说搜索 API（JSON 精确书名/作者匹配）
+        runCatching {
+            val raw = httpGet("https://fanqienovel.com/api/author/search/search_book/v1?filter=127,127,127,127&page_count=10&page_index=0&query_word=$encodedTitle", "")
+            val arr = JSONObject(raw).optJSONObject("data")?.optJSONArray("search_book_data")
+            if (arr != null) {
+                var bestThumb = ""
+                var bestScore = 0
+                for (i in 0 until arr.length()) {
+                    val bo = arr.optJSONObject(i) ?: continue
+                    val bName = norm(bo.optString("book_name"))
+                    val bAuthor = norm(bo.optString("author"))
+                    val thumb = bo.optString("thumb_url").trim()
+                    if (!thumb.startsWith("http")) continue
+                    var sc = if (bName == targetNorm) 4 else if (bName.contains(targetNorm)) 2 else 0
+                    if (sc > 0 && authorNorm.isNotBlank() && bAuthor.contains(authorNorm)) sc += 2
+                    if (sc > bestScore) {
+                        bestScore = sc
+                        bestThumb = thumb
+                    }
+                }
+                if (bestThumb.isNotBlank()) {
+                    scrapedCoverCache[cacheKey] = bestThumb
+                    return@withContext bestThumb
+                }
+            }
+        }
+
+        // 1c. 书旗小说搜索 API（JSON 精确书名/作者匹配）
+        runCatching {
+            val raw = httpGet("https://walden1.shuqireader.com/webapi/rank/search?words=$encodedTitle&page=1&size=10", "")
+            val arr = JSONObject(raw).optJSONArray("data")
+            if (arr != null) {
+                var bestCover = ""
+                var bestScore = 0
+                for (i in 0 until arr.length()) {
+                    val bo = arr.optJSONObject(i) ?: continue
+                    val bName = norm(bo.optString("bookName"))
+                    val bAuthor = norm(bo.optString("authorName"))
+                    val cov = bo.optString("cover").trim()
+                    if (!cov.startsWith("http")) continue
+                    var sc = if (bName == targetNorm) 4 else if (bName.contains(targetNorm)) 2 else 0
+                    if (sc > 0 && authorNorm.isNotBlank() && bAuthor.contains(authorNorm)) sc += 2
+                    if (sc > bestScore) {
+                        bestScore = sc
+                        bestCover = cov
+                    }
+                }
+                if (bestCover.isNotBlank()) {
+                    scrapedCoverCache[cacheKey] = bestCover
+                    return@withContext bestCover
+                }
+            }
+        }
+
+        // 1d. 七猫中文网搜索刮削
+        runCatching {
+            val html = httpGet("https://www.qimao.com/search/index/?keyword=$encodedTitle", "")
+            val imgTagRegex = Regex("<img\\b[^>]*src=[\"'](https?://[^\"'\\s]+(?:wtzw|qimao)[^\"'\\s]+)[\"'][^>]*>", RegexOption.IGNORE_CASE)
+            for (m in imgTagRegex.findAll(html)) {
+                val url = m.groupValues[1]
+                val alt = norm(Regex("alt=[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE).find(m.value)?.groupValues?.getOrNull(1).orEmpty())
+                val ctxStart = (m.range.first - 200).coerceAtLeast(0)
+                val ctxEnd = (m.range.last + 350).coerceAtMost(html.length)
+                val ctxNorm = norm(stripHtml(html.substring(ctxStart, ctxEnd)))
+                if (alt == targetNorm || ctxNorm.contains(targetNorm)) {
+                    scrapedCoverCache[cacheKey] = url
+                    return@withContext url
+                }
+            }
+        }
+
+        // 2. 纵横中文网搜索刮削（校验 alt 或邻近书名匹配）
         runCatching {
             val html = httpGet("https://search.zongheng.com/s?keyword=$encodedTitle", "")
-            val img = Regex("https?://static\\.zongheng\\.com/upload/cover/[^\"'\\s]+", RegexOption.IGNORE_CASE)
-                .find(html)?.value
-            if (!img.isNullOrBlank()) {
-                scrapedCoverCache[cacheKey] = img
-                return@withContext img
+            val imgTagRegex = Regex("<img\\b[^>]*src=[\"'](https?://static\\.zongheng\\.com/upload/cover/[^\"'\\s]+)[\"'][^>]*>", RegexOption.IGNORE_CASE)
+            for (m in imgTagRegex.findAll(html)) {
+                val tag = m.value
+                val url = m.groupValues[1]
+                val alt = norm(Regex("alt=[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE).find(tag)?.groupValues?.getOrNull(1).orEmpty())
+                val ctxStart = (m.range.first - 300).coerceAtLeast(0)
+                val ctxEnd = (m.range.last + 400).coerceAtMost(html.length)
+                val ctxNorm = norm(stripHtml(html.substring(ctxStart, ctxEnd)))
+                if (alt == targetNorm || ctxNorm.contains(targetNorm)) {
+                    scrapedCoverCache[cacheKey] = url
+                    return@withContext url
+                }
             }
         }
 
-        // 3. 豆瓣读书搜索刮削
+        // 3. 豆瓣读书搜索刮削（按结果块校验书名匹配）
         runCatching {
             val html = httpGet("https://www.douban.com/search?cat=1001&q=$encodedTitle", "")
-            val img = Regex("https?://img\\d+\\.doubanio\\.com/view/subject/[sm]/public/[^\"'\\s]+", RegexOption.IGNORE_CASE)
-                .find(html)?.value
-            if (!img.isNullOrBlank()) {
-                scrapedCoverCache[cacheKey] = img
-                return@withContext img
+            val blocks = html.split(Regex("<div\\s+class=[\"']result[\"']", RegexOption.IGNORE_CASE))
+            for (blk in blocks.drop(1)) {
+                val blkNorm = norm(stripHtml(blk))
+                if (blkNorm.contains(targetNorm) && (authorNorm.isBlank() || blkNorm.contains(authorNorm))) {
+                    val img = Regex("https?://img\\d+\\.doubanio\\.com/view/subject/[sml]/public/[^\"'\\s]+", RegexOption.IGNORE_CASE)
+                        .find(blk)?.value
+                    if (!img.isNullOrBlank()) {
+                        scrapedCoverCache[cacheKey] = img
+                        return@withContext img
+                    }
+                }
             }
         }
 
-        // 4. 必应图片兜底刮削（小说封面）
+        // 4. 必应图片兜底刮削（带上作者名，并校验标题相关性）
         runCatching {
-            val q = runCatching { URLEncoder.encode("《$cleanTitle》 小说封面", "UTF-8") }.getOrElse { encodedTitle }
+            val kw = if (cleanAuthor.isNotBlank()) "《$cleanTitle》 $cleanAuthor 小说封面" else "《$cleanTitle》 小说封面"
+            val q = runCatching { URLEncoder.encode(kw, "UTF-8") }.getOrElse { encodedTitle }
             val html = httpGet("https://cn.bing.com/images/search?q=$q&first=1", "")
-            val murl = Regex("murl&quot;:&quot;(https?://[^&]+)&quot;", RegexOption.IGNORE_CASE)
-                .find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("https?://tse\\d+[^\\s\"'<>]+\\.mm\\.bing\\.net/th\\?id=[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
-                    .find(html)?.value
-            if (!murl.isNullOrBlank()) {
-                val clean = murl.replace("&amp;", "&")
-                scrapedCoverCache[cacheKey] = clean
-                return@withContext clean
+            val itemRegex = Regex("murl&quot;:&quot;(https?://[^&]+)&quot;[\\s\\S]{0,600}?t&quot;:&quot;([^&]*)&quot;", RegexOption.IGNORE_CASE)
+            var fallbackMurl: String? = null
+            for (m in itemRegex.findAll(html)) {
+                val murl = m.groupValues[1].replace("&amp;", "&")
+                val itemTitle = norm(m.groupValues[2])
+                if (fallbackMurl == null) fallbackMurl = murl
+                if (itemTitle.contains(targetNorm)) {
+                    scrapedCoverCache[cacheKey] = murl
+                    return@withContext murl
+                }
+            }
+            if (!fallbackMurl.isNullOrBlank()) {
+                scrapedCoverCache[cacheKey] = fallbackMurl
+                return@withContext fallbackMurl
             }
         }
 

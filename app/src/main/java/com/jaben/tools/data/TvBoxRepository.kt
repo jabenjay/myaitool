@@ -53,6 +53,7 @@ class TvBoxRepository(context: Context) {
         private const val KEY_HISTORY = "tvbox_watch_history"
         private const val KEY_ACTIVE_SITE_KEY = "tvbox_active_site_key"
         private const val KEY_ACTIVE_REPO_URL = "tvbox_active_repo_url"
+        private const val KEY_SEARCH_HISTORY = "tvbox_search_history"
         const val BUILTIN_CMS_DIRECT_ID = "builtin_cms_direct"
 
         val BUILTIN_DIRECT_CMS_SITES = listOf(
@@ -179,6 +180,28 @@ class TvBoxRepository(context: Context) {
 
     fun saveActiveRepoUrl(url: String) {
         prefs.edit().putString(KEY_ACTIVE_REPO_URL, url).apply()
+    }
+
+    fun getSearchHistory(): List<String> {
+        val raw = prefs.getString(KEY_SEARCH_HISTORY, "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
+        }.getOrDefault(emptyList())
+    }
+
+    fun addSearchHistory(query: String): List<String> {
+        val clean = query.trim()
+        if (clean.isEmpty()) return getSearchHistory()
+        val updated = (listOf(clean) + getSearchHistory().filterNot { it.equals(clean, ignoreCase = true) }).take(20)
+        prefs.edit().putString(KEY_SEARCH_HISTORY, JSONArray(updated).toString()).apply()
+        return updated
+    }
+
+    fun removeSearchHistory(query: String): List<String> {
+        val updated = getSearchHistory().filterNot { it == query }
+        prefs.edit().putString(KEY_SEARCH_HISTORY, JSONArray(updated).toString()).apply()
+        return updated
     }
 
     suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> {

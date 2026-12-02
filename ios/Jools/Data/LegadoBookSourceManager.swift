@@ -434,7 +434,7 @@ final class LegadoBookSourceManager {
         } else if let mp = matchedPreset {
             for u in mp.urls where !candidates.contains(u) { candidates.append(u) }
         } else {
-            for u in GitHubMirrorHelper.buildFallbackMirrorUrls(target) where !candidates.contains(u) { candidates.append(u) }
+            for u in GitHubMirrorHelper.buildFallbackMirrorURLs(target) where !candidates.contains(u) { candidates.append(u) }
             if !candidates.contains(target) { candidates.append(target) }
         }
         var lastError: Error?
@@ -967,6 +967,28 @@ final class LegadoBookSourceManager {
         UserDefaults.standard.set(max(1, min(256, value)), forKey: "legado_search_threads")
     }
 
+    func getSearchHistory() -> [String] {
+        UserDefaults.standard.stringArray(forKey: "legado_search_history_v1") ?? []
+    }
+
+    @discardableResult
+    func addSearchHistory(_ query: String) -> [String] {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return getSearchHistory() }
+        var list = getSearchHistory().filter { $0.caseInsensitiveCompare(clean) != .orderedSame }
+        list.insert(clean, at: 0)
+        if list.count > 20 { list = Array(list.prefix(20)) }
+        UserDefaults.standard.set(list, forKey: "legado_search_history_v1")
+        return list
+    }
+
+    @discardableResult
+    func removeSearchHistory(_ query: String) -> [String] {
+        let list = getSearchHistory().filter { $0 != query }
+        UserDefaults.standard.set(list, forKey: "legado_search_history_v1")
+        return list
+    }
+
     func searchAllEnabled(sources: [LegadoBookSource], keyword: String, maxSources: Int = 256, threads: Int? = nil) async -> [LegadoSearchBook] {
         let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
@@ -1322,48 +1344,153 @@ final class LegadoBookSourceManager {
 
     func scrapeCoverUrlByTitle(title: String, author: String = "") async -> String {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else { return "" }
-        let cacheKey = "\(cleanTitle)|\(author)"
+        let cacheKey = "\(cleanTitle)|\(cleanAuthor)"
         if let hit = scrapedCoverCache[cacheKey] { return hit }
+        let stripSet = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        func norm(_ s: String) -> String {
+            s.lowercased().components(separatedBy: stripSet).joined()
+        }
+        let targetNorm = norm(cleanTitle)
+        let authorNorm = norm(cleanAuthor)
+        guard !targetNorm.isEmpty else { return "" }
         let enc = cleanTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cleanTitle
 
-        // 1. 起点中文网搜索刮削
+        // 1. 起点中文网搜索刮削（严格校验书名匹配）
         if let html = try? await httpFetch(urlStr: "https://www.qidian.com/so/\(enc).html", method: "GET", body: nil, headersJson: "") {
-            if let bid = firstMatch(in: html, pattern: "/(?:book|info)/(\\d+)"), !bid.isEmpty {
-                let u = "https://bookcover.yuewen.com/qdbimg/349573/\(bid)/150"
+            let anchors = regexMatches(html, pattern: #"<a\b[^>]*href=["'](?:https?:)?(?://(?:www\.|book\.)?qidian\.com)?/(?:book|info)/\d+(?:\.html)?["'][^>]*>[\s\S]*?</a>"#)
+            var bestBid: String? = nil
+            var bestScore = 0
+            for a in anchors {
+                guard let bid = firstMatch(in: a, pattern: #"/(?:book|info)/(\d+)"#) else { continue }
+                let linkText = norm(stripHtml(a))
+                guard !linkText.isEmpty else { continue }
+                let score: Int
+                if linkText == targetNorm { score = 3 }
+                else if linkText.contains(targetNorm) || targetNorm.contains(linkText) { score = 1 }
+                else { score = 0 }
+                if score > bestScore {
+                    bestScore = score
+                    bestBid = bid
+                    if score == 3 { break }
+                }
+            }
+            if let bestBid {
+                let u = "https://bookcover.yuewen.com/qdbimg/349573/\(bestBid)/150"
                 scrapedCoverCache[cacheKey] = u
                 return u
             }
-            if let img = firstMatch(in: html, pattern: #"((?:https?:)?//bookcover\.yuewen\.com/qdbimg/[^"'\s]+)"#), !img.isEmpty {
-                let u = img.hasPrefix("//") ? "https:\(img)" : img
-                scrapedCoverCache[cacheKey] = u
-                return u
+        }
+
+        // 1b. 番茄小说搜索 API（JSON 精确书名/作者匹配）
+        if let raw = try? await httpFetch(urlStr: "https://fanqienovel.com/api/author/search/search_book/v1?filter=127,127,127,127&page_count=10&page_index=0&query_word=\(enc)", method: "GET", body: nil, headersJson: ""),
+           let data = raw.data(using: .utf8),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let dataObj = root["data"] as? [String: Any],
+           let arr = dataObj["search_book_data"] as? [[String: Any]] {
+            var bestThumb = ""
+            var bestScore = 0
+            for bo in arr {
+                let bName = norm((bo["book_name"] as? String) ?? "")
+                let bAuthor = norm((bo["author"] as? String) ?? "")
+                let thumb = ((bo["thumb_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard thumb.hasPrefix("http") else { continue }
+                var sc = (bName == targetNorm) ? 4 : (bName.contains(targetNorm) ? 2 : 0)
+                if sc > 0 && !authorNorm.isEmpty && bAuthor.contains(authorNorm) { sc += 2 }
+                if sc > bestScore {
+                    bestScore = sc
+                    bestThumb = thumb
+                }
+            }
+            if !bestThumb.isEmpty {
+                scrapedCoverCache[cacheKey] = bestThumb
+                return bestThumb
             }
         }
 
-        // 2. 纵横中文网搜索刮削
-        if let html = try? await httpFetch(urlStr: "https://search.zongheng.com/s?keyword=\(enc)", method: "GET", body: nil, headersJson: ""),
-           let img = firstMatch(in: html, pattern: #"(https?://static\.zongheng\.com/upload/cover/[^"'\s]+)"#), !img.isEmpty {
-            scrapedCoverCache[cacheKey] = img
-            return img
+        // 1c. 书旗小说搜索 API（JSON 精确书名/作者匹配）
+        if let raw = try? await httpFetch(urlStr: "https://walden1.shuqireader.com/webapi/rank/search?words=\(enc)&page=1&size=10", method: "GET", body: nil, headersJson: ""),
+           let data = raw.data(using: .utf8),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let arr = root["data"] as? [[String: Any]] {
+            var bestCover = ""
+            var bestScore = 0
+            for bo in arr {
+                let bName = norm((bo["bookName"] as? String) ?? "")
+                let bAuthor = norm((bo["authorName"] as? String) ?? "")
+                let cov = ((bo["cover"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard cov.hasPrefix("http") else { continue }
+                var sc = (bName == targetNorm) ? 4 : (bName.contains(targetNorm) ? 2 : 0)
+                if sc > 0 && !authorNorm.isEmpty && bAuthor.contains(authorNorm) { sc += 2 }
+                if sc > bestScore {
+                    bestScore = sc
+                    bestCover = cov
+                }
+            }
+            if !bestCover.isEmpty {
+                scrapedCoverCache[cacheKey] = bestCover
+                return bestCover
+            }
         }
 
-        // 3. 豆瓣读书搜索刮削
-        if let html = try? await httpFetch(urlStr: "https://www.douban.com/search?cat=1001&q=\(enc)", method: "GET", body: nil, headersJson: ""),
-           let img = firstMatch(in: html, pattern: #"(https?://img\d+\.doubanio\.com/view/subject/[sm]/public/[^"'\s]+)"#), !img.isEmpty {
-            scrapedCoverCache[cacheKey] = img
-            return img
+        // 1d. 七猫中文网搜索刮削
+        if let html = try? await httpFetch(urlStr: "https://www.qimao.com/search/index/?keyword=\(enc)", method: "GET", body: nil, headersJson: "") {
+            let tags = regexMatches(html, pattern: #"<img\b[^>]*src=["']https?://[^"'\s]+(?:wtzw|qimao)[^"'\s]+["'][^>]*>"#)
+            for tag in tags {
+                let alt = norm(firstMatch(in: tag, pattern: #"alt=["']([^"']*)["']"#) ?? "")
+                if (alt == targetNorm || alt.contains(targetNorm)),
+                   let img = firstMatch(in: tag, pattern: #"(https?://[^"'\s]+(?:wtzw|qimao)[^"'\s]+)"#) {
+                    scrapedCoverCache[cacheKey] = img
+                    return img
+                }
+            }
         }
 
-        // 4. 必应图片兜底刮削
-        let bingQ = ("《\(cleanTitle)》 小说封面").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? enc
+        // 2. 纵横中文网搜索刮削（校验 alt 匹配）
+        if let html = try? await httpFetch(urlStr: "https://search.zongheng.com/s?keyword=\(enc)", method: "GET", body: nil, headersJson: "") {
+            let tags = regexMatches(html, pattern: #"<img\b[^>]*src=["']https?://static\.zongheng\.com/upload/cover/[^"'\s]+["'][^>]*>"#)
+            for tag in tags {
+                let alt = norm(firstMatch(in: tag, pattern: #"alt=["']([^"']*)["']"#) ?? "")
+                if alt == targetNorm || alt.contains(targetNorm),
+                   let img = firstMatch(in: tag, pattern: #"(https?://static\.zongheng\.com/upload/cover/[^"'\s]+)"#) {
+                    scrapedCoverCache[cacheKey] = img
+                    return img
+                }
+            }
+        }
+
+        // 3. 豆瓣读书搜索刮削（按结果块校验书名匹配）
+        if let html = try? await httpFetch(urlStr: "https://www.douban.com/search?cat=1001&q=\(enc)", method: "GET", body: nil, headersJson: "") {
+            let blocks = html.components(separatedBy: "class=\"result\"")
+            for blk in blocks.dropFirst() {
+                let blkNorm = norm(stripHtml(blk))
+                if blkNorm.contains(targetNorm) && (authorNorm.isEmpty || blkNorm.contains(authorNorm)),
+                   let img = firstMatch(in: blk, pattern: #"(https?://img\d+\.doubanio\.com/view/subject/[sml]/public/[^"'\s]+)"#) {
+                    scrapedCoverCache[cacheKey] = img
+                    return img
+                }
+            }
+        }
+
+        // 4. 必应图片兜底刮削（带上作者名并优先校验标题匹配）
+        let rawKw = cleanAuthor.isEmpty ? "《\(cleanTitle)》 小说封面" : "《\(cleanTitle)》 \(cleanAuthor) 小说封面"
+        let bingQ = rawKw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? enc
         if let html = try? await httpFetch(urlStr: "https://cn.bing.com/images/search?q=\(bingQ)&first=1", method: "GET", body: nil, headersJson: "") {
-            let raw = firstMatch(in: html, pattern: #"murl&quot;:&quot;(https?://[^&]+)&quot;"#)
-                ?? firstMatch(in: html, pattern: #"(https?://tse\d+[^\s"'<>]+\.mm\.bing\.net/th\?id=[^\s"'<>]+)"#)
-            if let raw, !raw.isEmpty {
-                let clean = raw.replacingOccurrences(of: "&amp;", with: "&")
-                scrapedCoverCache[cacheKey] = clean
-                return clean
+            let pairs = regexMatches(html, pattern: #"murl&quot;:&quot;https?://[^&]+&quot;[\s\S]{0,600}?t&quot;:&quot;[^&]*&quot;"#)
+            var fallbackMurl: String? = nil
+            for p in pairs {
+                guard let murl = firstMatch(in: p, pattern: #"murl&quot;:&quot;(https?://[^&]+)&quot;"#)?.replacingOccurrences(of: "&amp;", with: "&") else { continue }
+                if fallbackMurl == nil { fallbackMurl = murl }
+                let itemTitle = norm(firstMatch(in: p, pattern: #"t&quot;:&quot;([^&]*)&quot;"#) ?? "")
+                if itemTitle.contains(targetNorm) {
+                    scrapedCoverCache[cacheKey] = murl
+                    return murl
+                }
+            }
+            if let fallbackMurl {
+                scrapedCoverCache[cacheKey] = fallbackMurl
+                return fallbackMurl
             }
         }
         return ""

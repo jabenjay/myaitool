@@ -141,6 +141,7 @@ final class TvBoxRepository: ObservableObject {
     private let cachePrefix = "jools_tvbox_cfg_"
     private let activeSiteKey = "jools_tvbox_active_site"
     private let activeRepoUrlKey = "jools_tvbox_active_repo_url"
+    private let searchHistoryKey = "jools_tvbox_search_history"
 
     static let builtinCmsDirectId = "builtin_cms_direct"
 
@@ -422,6 +423,28 @@ final class TvBoxRepository: ObservableObject {
 
     func saveActiveRepoUrl(_ url: String) {
         defaults.set(url, forKey: activeRepoUrlKey)
+    }
+
+    func getSearchHistory() -> [String] {
+        defaults.stringArray(forKey: searchHistoryKey) ?? []
+    }
+
+    @discardableResult
+    func addSearchHistory(_ query: String) -> [String] {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return getSearchHistory() }
+        var list = getSearchHistory().filter { $0.caseInsensitiveCompare(clean) != .orderedSame }
+        list.insert(clean, at: 0)
+        if list.count > 20 { list = Array(list.prefix(20)) }
+        defaults.set(list, forKey: searchHistoryKey)
+        return list
+    }
+
+    @discardableResult
+    func removeSearchHistory(_ query: String) -> [String] {
+        let list = getSearchHistory().filter { $0 != query }
+        defaults.set(list, forKey: searchHistoryKey)
+        return list
     }
 
     func cachedConfig(for subId: String) -> TvBoxParsedConfig? {
