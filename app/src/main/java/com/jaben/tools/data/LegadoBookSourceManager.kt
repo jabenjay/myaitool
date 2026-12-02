@@ -1483,11 +1483,11 @@ object LegadoBookSourceManager {
     private fun parseChapterNumber(title: String): Int? {
         val t = title.trim()
         if (t.isEmpty()) return null
-        Regex("第\s*(\d+)\s*[章节回卷集幕篇话]").find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
-        Regex("(?:Chapter|Ch\.?)\s*(\d+)", RegexOption.IGNORE_CASE).find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
-        Regex("第\s*([零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+)\s*[章节回卷集幕篇话]")
+        Regex("第\\s*(\\d+)\\s*[章节回卷集幕篇话]").find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        Regex("(?:Chapter|Ch\\.?)\\s*(\\d+)", RegexOption.IGNORE_CASE).find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        Regex("第\\s*([零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+)\\s*[章节回卷集幕篇话]")
             .find(t)?.groupValues?.getOrNull(1)?.let { chineseNumeralToInt(it) }?.let { return it }
-        Regex("^(\d{1,5})(?:[\.、:\s\-]|$)").find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        Regex("^(\\d{1,5})(?:[\\.、:\\s\\-]|$)").find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
         return null
     }
 
