@@ -1235,6 +1235,11 @@ struct RepoBrowserEditorSheet: View {
     @State private var editingPath: String?
     @State private var editingSha: String?
     @State private var editingText = ""
+    @State private var isChunkedMode = false
+    @State private var editorChunks: [String] = []
+    @State private var currentChunkIdx = 0
+    @State private var chunkSearchQuery = ""
+    @State private var chunkJumpInput = ""
     @State private var commitMsg = ""
     @State private var isSaving = false
     @State private var copyToast: String? = nil
@@ -1257,6 +1262,49 @@ struct RepoBrowserEditorSheet: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         }
+                        if isChunkedMode && !editorChunks.isEmpty {
+                            VStack(spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Text("大文件分段 \(currentChunkIdx + 1)/\(editorChunks.count)")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundColor(.accentColor)
+                                    Spacer()
+                                    Button("上一页") { switchChunk(to: currentChunkIdx - 1) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .disabled(currentChunkIdx <= 0)
+                                    Button("下一页") { switchChunk(to: currentChunkIdx + 1) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .disabled(currentChunkIdx >= editorChunks.count - 1)
+                                }
+                                HStack(spacing: 6) {
+                                    TextField("搜索内容跳段", text: $chunkSearchQuery)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11.5))
+                                    Button("查找") {
+                                        searchAndJumpChunk()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    TextField("段号", text: $chunkJumpInput)
+                                        .textFieldStyle(.roundedBorder)
+                                        .keyboardType(.numberPad)
+                                        .font(.system(size: 11.5))
+                                        .frame(width: 56)
+                                    Button("跳转") {
+                                        if let p = Int(chunkJumpInput), p >= 1 {
+                                            switchChunk(to: p - 1)
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(8)
+                            .background(Color.primary.opacity(0.05))
+                            .cornerRadius(10)
+                        }
                         TextEditor(text: $editingText)
                             .font(.system(size: 12, design: .monospaced))
                             .padding(6)
@@ -1268,8 +1316,24 @@ struct RepoBrowserEditorSheet: View {
                             Spacer()
                             Button(isSaving ? "提交中..." : "保存提交") {
                                 isSaving = true
+                                let chunksSnapshot = editorChunks
+                                let idxSnapshot = currentChunkIdx
+                                let curTextSnapshot = editingText
+                                let chunked = isChunkedMode
                                 Task {
-                                    try? await engine.updateRepoFile(pat, repo: repo, branch: branch, path: ePath, sha: editingSha, content: editingText, message: commitMsg)
+                                    let finalContent: String
+                                    if chunked && !chunksSnapshot.isEmpty {
+                                        finalContent = await Task.detached(priority: .userInitiated) {
+                                            var updated = chunksSnapshot
+                                            if idxSnapshot >= 0 && idxSnapshot < updated.count {
+                                                updated[idxSnapshot] = curTextSnapshot
+                                            }
+                                            return updated.joined()
+                                        }.value
+                                    } else {
+                                        finalContent = curTextSnapshot
+                                    }
+                                    try? await engine.updateRepoFile(pat, repo: repo, branch: branch, path: ePath, sha: editingSha, content: finalContent, message: commitMsg)
                                     isSaving = false
                                     editingPath = nil
                                     await loadDir(currentPath)
@@ -1297,7 +1361,22 @@ struct RepoBrowserEditorSheet: View {
                                         if let (sha, text) = try? await engine.fetchRepoFileText(pat, repo: repo, branch: branch, path: item.path) {
                                             editingPath = item.path
                                             editingSha = sha
-                                            editingText = text
+                                            chunkSearchQuery = ""
+                                            chunkJumpInput = ""
+                                            if text.count > 40_000 {
+                                                let chunks = await Task.detached(priority: .userInitiated) {
+                                                    Self.splitIntoLineChunks(text, targetSize: 20_000)
+                                                }.value
+                                                isChunkedMode = true
+                                                editorChunks = chunks
+                                                currentChunkIdx = 0
+                                                editingText = chunks.first ?? ""
+                                            } else {
+                                                isChunkedMode = false
+                                                editorChunks = []
+                                                currentChunkIdx = 0
+                                                editingText = text
+                                            }
                                             commitMsg = "Update \(item.name) via PushGit"
                                         }
                                     }
@@ -1342,6 +1421,62 @@ struct RepoBrowserEditorSheet: View {
                 }
             }
             .task { await loadDir("") }
+        }
+    }
+
+    private static func splitIntoLineChunks(_ text: String, targetSize: Int = 20_000) -> [String] {
+        guard text.count > targetSize else { return [text] }
+        var out: [String] = []
+        var start = text.startIndex
+        while start < text.endIndex {
+            let maxEnd = text.index(start, offsetBy: targetSize, limitedBy: text.endIndex) ?? text.endIndex
+            var end = maxEnd
+            if end < text.endIndex {
+                let hardLimit = text.index(start, offsetBy: targetSize * 2, limitedBy: text.endIndex) ?? text.endIndex
+                if let nl = text[end..<hardLimit].firstIndex(of: "\n") {
+                    end = text.index(after: nl)
+                }
+            }
+            out.append(String(text[start..<end]))
+            start = end
+        }
+        return out
+    }
+
+    private func switchChunk(to targetIdx: Int) {
+        guard isChunkedMode, !editorChunks.isEmpty else { return }
+        let clamped = max(0, min(targetIdx, editorChunks.count - 1))
+        if currentChunkIdx >= 0 && currentChunkIdx < editorChunks.count {
+            editorChunks[currentChunkIdx] = editingText
+        }
+        currentChunkIdx = clamped
+        editingText = editorChunks[clamped]
+    }
+
+    private func searchAndJumpChunk() {
+        let q = chunkSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, isChunkedMode, !editorChunks.isEmpty else { return }
+        if currentChunkIdx >= 0 && currentChunkIdx < editorChunks.count {
+            editorChunks[currentChunkIdx] = editingText
+        }
+        let chunksCopy = editorChunks
+        let curIdx = currentChunkIdx
+        Task {
+            let hitIdx: Int? = await Task.detached(priority: .userInitiated) {
+                let total = chunksCopy.count
+                for offset in 1...total {
+                    let idx = (curIdx + offset) % total
+                    if chunksCopy[idx].localizedCaseInsensitiveContains(q) {
+                        return idx
+                    }
+                }
+                return nil
+            }.value
+            if let hitIdx {
+                switchChunk(to: hitIdx)
+            } else {
+                copyToast = "未找到匹配内容"
+            }
         }
     }
 

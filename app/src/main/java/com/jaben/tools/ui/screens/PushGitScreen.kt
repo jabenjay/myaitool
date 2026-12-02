@@ -2527,6 +2527,42 @@ private fun RepoBrowserEditorDialog(
         }
     }
 
+    var isChunkedMode by remember { mutableStateOf(false) }
+    var editorChunks by remember { mutableStateOf<List<String>>(emptyList()) }
+    var currentChunkIdx by remember { mutableStateOf(0) }
+    var chunkSearchQuery by remember { mutableStateOf("") }
+    var chunkJumpInput by remember { mutableStateOf("") }
+
+    fun splitIntoLineChunks(text: String, targetSize: Int = 20_000): List<String> {
+        if (text.length <= targetSize) return listOf(text)
+        val out = ArrayList<String>((text.length / targetSize) + 2)
+        var start = 0
+        val n = text.length
+        while (start < n) {
+            var end = (start + targetSize).coerceAtMost(n)
+            if (end < n) {
+                val nl = text.indexOf('
+', end)
+                end = if (nl != -1 && nl - start <= targetSize * 2) nl + 1 else end
+            }
+            out.add(text.substring(start, end))
+            start = end
+        }
+        return out
+    }
+
+    fun switchChunk(targetIdx: Int) {
+        if (!isChunkedMode || editorChunks.isEmpty()) return
+        val clamped = targetIdx.coerceIn(0, editorChunks.lastIndex)
+        val updated = editorChunks.toMutableList()
+        if (currentChunkIdx in updated.indices) {
+            updated[currentChunkIdx] = editingText
+        }
+        editorChunks = updated
+        currentChunkIdx = clamped
+        editingText = updated[clamped]
+    }
+
     fun openFile(path: String) {
         scope.launch {
             isLoading = true
@@ -2535,7 +2571,22 @@ private fun RepoBrowserEditorDialog(
                 .onSuccess { (sha, text) ->
                     editingPath = path
                     editingSha = sha
-                    editingText = text
+                    chunkSearchQuery = ""
+                    chunkJumpInput = ""
+                    if (text.length > 40_000) {
+                        val chunks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            splitIntoLineChunks(text, 20_000)
+                        }
+                        isChunkedMode = true
+                        editorChunks = chunks
+                        currentChunkIdx = 0
+                        editingText = chunks.firstOrNull().orEmpty()
+                    } else {
+                        isChunkedMode = false
+                        editorChunks = emptyList()
+                        currentChunkIdx = 0
+                        editingText = text
+                    }
                     val name = path.substringAfterLast('/')
                     commitMsg = "Update $name via PushGit"
                 }
@@ -2777,6 +2828,109 @@ private fun RepoBrowserEditorDialog(
                         }
                     }
 
+                    if (isChunkedMode && editorChunks.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "大文件分段 ${currentChunkIdx + 1}/${editorChunks.size}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = { switchChunk(currentChunkIdx - 1) },
+                                    enabled = currentChunkIdx > 0,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Text("上一页", fontSize = 11.sp, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { switchChunk(currentChunkIdx + 1) },
+                                    enabled = currentChunkIdx < editorChunks.lastIndex,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Text("下一页", fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = chunkSearchQuery,
+                                    onValueChange = { chunkSearchQuery = it },
+                                    placeholder = { Text("搜索内容跳段", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.5.sp),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        val q = chunkSearchQuery.trim()
+                                        if (q.isEmpty()) return@TextButton
+                                        val updated = editorChunks.toMutableList()
+                                        if (currentChunkIdx in updated.indices) updated[currentChunkIdx] = editingText
+                                        editorChunks = updated
+                                        scope.launch {
+                                            val hitIdx = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                                val total = updated.size
+                                                (1..total).firstNotNullOfOrNull { offset ->
+                                                    val idx = (currentChunkIdx + offset) % total
+                                                    if (updated[idx].contains(q, ignoreCase = true)) idx else null
+                                                }
+                                            }
+                                            if (hitIdx != null) {
+                                                switchChunk(hitIdx)
+                                            } else {
+                                                Toast.makeText(context, "未找到匹配内容", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("查找", fontSize = 11.5.sp, maxLines = 1)
+                                }
+                                OutlinedTextField(
+                                    value = chunkJumpInput,
+                                    onValueChange = { s -> chunkJumpInput = s.filter { it.isDigit() } },
+                                    placeholder = { Text("段号", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.5.sp),
+                                    modifier = Modifier.width(64.dp)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        val p = chunkJumpInput.toIntOrNull()
+                                        if (p != null && p >= 1) {
+                                            switchChunk(p - 1)
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("跳转", fontSize = 11.5.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = editingText,
                         onValueChange = { editingText = it },
@@ -2824,13 +2978,23 @@ private fun RepoBrowserEditorDialog(
                             onClick = {
                                 scope.launch {
                                     isSaving = true
+                                    val finalContent = if (isChunkedMode && editorChunks.isNotEmpty()) {
+                                        val updated = editorChunks.toMutableList()
+                                        if (currentChunkIdx in updated.indices) updated[currentChunkIdx] = editingText
+                                        editorChunks = updated
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                            updated.joinToString("")
+                                        }
+                                    } else {
+                                        editingText
+                                    }
                                     engine.updateRepoFile(
                                         pat = pat,
                                         ownerRepoInput = repo,
                                         branch = branch,
                                         path = curFile,
                                         sha = editingSha,
-                                        content = editingText,
+                                        content = finalContent,
                                         message = commitMsg
                                     ).onSuccess {
                                         Toast.makeText(context, "已提交修改", Toast.LENGTH_SHORT).show()

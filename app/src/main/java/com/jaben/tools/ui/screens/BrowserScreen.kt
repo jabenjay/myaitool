@@ -2856,7 +2856,7 @@ fun BrowserScreen(
                                 onAddBookmark(curTab?.title.orEmpty().ifBlank { curUrl }, curUrl)
                                 Toast.makeText(context, "已收藏当前网页", Toast.LENGTH_SHORT).show()
                             } else {
-                                showAddBookmarkDialog = true
+                                showAddDialog = true
                             }
                         }
                     ) {
@@ -2899,7 +2899,7 @@ fun BrowserScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = bItem.title.ifBlank { bItem.url },
+                                            text = bItem.name.ifBlank { bItem.url },
                                             fontSize = 13.5.sp,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1,
