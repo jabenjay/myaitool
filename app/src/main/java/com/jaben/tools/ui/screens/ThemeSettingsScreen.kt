@@ -257,7 +257,7 @@ fun ThemeSettingsScreen(
                                         )
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Text(
-                                            text = "液态玻璃可视度",
+                                            text = "透明材质可视度",
                                             fontSize = 14.5.sp,
                                             maxLines = 1,
                                             softWrap = false

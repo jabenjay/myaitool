@@ -8,7 +8,7 @@ enum AppUIStyle: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .standard: return "标准材质"
-        case .liquidGlass: return "液态玻璃"
+        case .liquidGlass: return "透明材质"
         }
     }
 }

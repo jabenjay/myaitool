@@ -19,7 +19,7 @@ enum class ThemeMode(val label: String) {
 
 enum class UiStyle(val label: String) {
     MATERIAL("Material 3"),
-    LIQUID_GLASS("液态玻璃")
+    LIQUID_GLASS("透明材质")
 }
 
 enum class M3ColorSource(val label: String) {

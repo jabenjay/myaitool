@@ -122,7 +122,7 @@ struct SettingsView: View {
                 Divider()
                 VStack(spacing: 6) {
                     HStack {
-                        Text("液态玻璃可视度")
+                        Text("透明材质可视度")
                             .font(.system(size: 13))
                             .foregroundColor(.secondary)
                         Spacer()
