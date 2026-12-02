@@ -1070,14 +1070,10 @@ struct TvBoxView: View {
     }
 
     private var videoDownloads: [BrowserDownloadItem] {
-        downloadMgr.items.filter { item in
-            let lower = item.fileName.lowercased()
-            return item.mimeType.lowercased().hasPrefix("video/")
-                || lower.hasSuffix(".mp4")
-                || lower.hasSuffix(".mkv")
-                || lower.hasSuffix(".ts")
-                || lower.hasSuffix(".mov")
-                || lower.hasSuffix(".m3u8")
+        let exts: Set<String> = ["mp4", "mkv", "ts", "mov", "m4v", "avi", "flv", "webm", "wmv", "3gp", "mpg", "mpeg", "m3u8"]
+        return downloadMgr.items.filter { item in
+            let ext = (item.fileName as NSString).pathExtension.lowercased()
+            return item.mimeType.lowercased().hasPrefix("video/") || exts.contains(ext)
         }
     }
 
@@ -2349,7 +2345,9 @@ struct TvBoxView: View {
     private func isDirectMediaURL(_ urlStr: String) -> Bool {
         let lower = urlStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lower.hasPrefix("file://") || lower.hasPrefix("/") { return true }
-        return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv") || lower.hasSuffix(".ts") || lower.contains(".ts?")
+        let cleanPath = lower.split(separator: "?").first?.split(separator: "#").first.map(String.init) ?? lower
+        let exts = [".m3u8", ".mp4", ".mkv", ".ts", ".mov", ".m4v", ".avi", ".flv", ".webm", ".3gp", ".mpg", ".mpeg"]
+        return exts.contains { cleanPath.hasSuffix($0) || lower.contains("\($0)?") }
     }
 
     private func playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekSec: Double, isAutoFailover: Bool = false) {

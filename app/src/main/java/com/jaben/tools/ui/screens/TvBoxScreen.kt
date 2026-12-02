@@ -366,11 +366,23 @@ fun TvBoxScreen(
                 setSeekParameters(SeekParameters.CLOSEST_SYNC)
             }
     }
+    val localExoPlayer = remember {
+        ExoPlayer.Builder(context)
+            .build()
+            .apply {
+                playWhenReady = true
+            }
+    }
+    val activeExoPlayer = if (selectedDetail?.item?.siteKey == "__local__" ||
+        resolvedStreamUrl.startsWith("file://", ignoreCase = true) ||
+        resolvedStreamUrl.startsWith("content://", ignoreCase = true)
+    ) localExoPlayer else sharedExoPlayer
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, sharedExoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 sharedExoPlayer.pause()
+                localExoPlayer.pause()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -381,6 +393,7 @@ fun TvBoxScreen(
     DisposableEffect(Unit) {
         onDispose {
             sharedExoPlayer.release()
+            localExoPlayer.release()
         }
     }
     val dm = remember(downloadManager, context) {
@@ -690,9 +703,9 @@ fun TvBoxScreen(
         if (lower.startsWith("content://") || lower.startsWith("file://") || lower.startsWith("/")) {
             return true
         }
-        return lower.contains(".m3u8") || lower.contains(".mp4") ||
-            lower.contains(".mkv") || lower.contains(".flv") ||
-            lower.contains(".ts?") || lower.endsWith(".ts")
+        val cleanPath = lower.substringBefore('?').substringBefore('#')
+        val exts = listOf(".m3u8", ".mp4", ".mkv", ".ts", ".mov", ".m4v", ".avi", ".flv", ".webm", ".wmv", ".3gp", ".mpg", ".mpeg", ".rmvb", ".rm", ".vob")
+        return exts.any { cleanPath.endsWith(it) || lower.contains("$it?") }
     }
 
     fun playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekMs: Long = 0L, isAutoFailover: Boolean = false) {
@@ -926,6 +939,8 @@ fun TvBoxScreen(
         activePlaybackToken++
         sharedExoPlayer.stop()
         sharedExoPlayer.clearMediaItems()
+        localExoPlayer.stop()
+        localExoPlayer.clearMediaItems()
         resolvedStreamUrl = ""
         sniffingWebUrl = null
         triedLineIndices.clear()
@@ -1265,7 +1280,7 @@ fun TvBoxScreen(
         val detail = selectedDetail!!
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             TvBoxPlayerSection(
-                exoPlayer = sharedExoPlayer,
+                exoPlayer = activeExoPlayer,
                 streamUrl = resolvedStreamUrl,
                 isSniffing = sniffingWebUrl != null,
                 initialSeekMs = initialSeekMs,
@@ -1677,7 +1692,7 @@ fun TvBoxScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 TvBoxPlayerSection(
-                                    exoPlayer = sharedExoPlayer,
+                                    exoPlayer = activeExoPlayer,
                                     streamUrl = resolvedStreamUrl,
                                     isSniffing = sniffingWebUrl != null,
                                     initialSeekMs = initialSeekMs,
@@ -1738,7 +1753,7 @@ fun TvBoxScreen(
                                 .verticalScroll(rememberScrollState())
                         ) {
                             TvBoxPlayerSection(
-                                exoPlayer = sharedExoPlayer,
+                                exoPlayer = activeExoPlayer,
                                 streamUrl = resolvedStreamUrl,
                                 isSniffing = sniffingWebUrl != null,
                                 initialSeekMs = initialSeekMs,
@@ -1992,12 +2007,12 @@ fun TvBoxScreen(
                     }
                 } else {
                     // 浏览主界面（影视库 | 已下载）
+                    val videoExts = setOf("mp4", "mkv", "ts", "mov", "m4v", "avi", "flv", "webm", "wmv", "3gp", "mpg", "mpeg", "rmvb", "rm", "vob", "m3u8")
                     val videoDownloads = allDownloadItems.filter { item ->
+                        val ext = item.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
                         item.subFolder == "Videos" ||
                             item.mimeType.startsWith("video/", ignoreCase = true) ||
-                            item.fileName.endsWith(".mp4", ignoreCase = true) ||
-                            item.fileName.endsWith(".mkv", ignoreCase = true) ||
-                            item.fileName.endsWith(".ts", ignoreCase = true)
+                            ext in videoExts
                     }
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (!isShowingSearchResults || homeTab == 1) {
@@ -2068,6 +2083,8 @@ fun TvBoxScreen(
                                         triedLineIndices.clear()
                                         triedSiteKeys.clear()
                                         triedSubIds.clear()
+                                        sharedExoPlayer.pause()
+                                        sharedExoPlayer.clearMediaItems()
                                         playEpisode(selectedDetail!!, 0, safeIdx, 0L)
                                         val localDm = danmakuMgr.loadLocalDanmaku(clicked.fileName)
                                         danmakuComments = localDm
@@ -2936,7 +2953,7 @@ private fun TvBoxPlayerSection(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -2956,12 +2973,28 @@ private fun TvBoxPlayerSection(
         }
     }
 
-    LaunchedEffect(streamUrl) {
+    LaunchedEffect(exoPlayer, streamUrl) {
         playerError = null
         if (streamUrl.isNotBlank()) {
+            val isLocalUri = streamUrl.startsWith("file://", ignoreCase = true) || streamUrl.startsWith("content://", ignoreCase = true)
+            if (isLocalUri) {
+                val parsedUri = android.net.Uri.parse(streamUrl)
+                val readable = if (parsedUri.scheme == "file") {
+                    parsedUri.path?.let { java.io.File(it).let { f -> f.exists() && f.length() > 0L } } == true
+                } else {
+                    runCatching {
+                        context.contentResolver.openAssetFileDescriptor(parsedUri, "r")?.use { true } ?: false
+                    }.getOrDefault(false)
+                }
+                if (!readable) {
+                    isBuffering = false
+                    playerError = "本地视频文件不存在或已被移除"
+                    return@LaunchedEffect
+                }
+            }
             val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
             if (currentUri != streamUrl) {
-                exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl))
+                exoPlayer.setMediaItem(MediaItem.fromUri(android.net.Uri.parse(streamUrl)))
                 exoPlayer.prepare()
                 if (initialSeekMs > 0L) {
                     exoPlayer.seekTo(initialSeekMs)

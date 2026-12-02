@@ -35,6 +35,7 @@ class TvBoxSpiderManager(
     private val optDir = File(appContext.codeCacheDir, "tvbox_spiders_opt").apply { mkdirs() }
     private val loaderMutex = Mutex()
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
+    private val failedJarUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val spiderInstances = ConcurrentHashMap<String, Any>()
 
     private val sslFactory by lazy {
@@ -113,15 +114,16 @@ class TvBoxSpiderManager(
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             return@withContext null
         }
+        if (url in failedJarUrls) return@withContext null
         classLoaders[url]?.let { return@withContext it }
         loaderMutex.withLock {
+            if (url in failedJarUrls) return@withLock null
             classLoaders[url]?.let { return@withLock it }
-            runCatching {
+            val loaded = runCatching {
                 val hash = md5Hex(url)
                 val jarFile = File(jarCacheDir, "$hash.jar")
                 if (!jarFile.exists() || jarFile.length() < 1024L) {
                     val bytes = downloadBytes(url, 12_000)
-                    // 某些 TVBox 站点会把 jar 隐藏在图片或自定义头后面，查找 ZIP PK\x03\x04 魔数偏移
                     val pkIdx = findZipMagic(bytes)
                     val dexBytes = if (pkIdx > 0) bytes.copyOfRange(pkIdx, bytes.size) else bytes
                     if (jarFile.exists()) {
@@ -129,6 +131,12 @@ class TvBoxSpiderManager(
                         jarFile.delete()
                     }
                     jarFile.writeBytes(dexBytes)
+                }
+                val hasDex = runCatching {
+                    java.util.zip.ZipFile(jarFile).use { zf -> zf.getEntry("classes.dex") != null }
+                }.getOrDefault(false)
+                if (!hasDex) {
+                    throw IllegalStateException("非有效 Android DEX 插件包 (缺少 classes.dex)")
                 }
                 // Android 14+ 要求动态加载的 dex/jar 必须只读
                 jarFile.setReadOnly()
@@ -139,16 +147,25 @@ class TvBoxSpiderManager(
                     null,
                     appContext.classLoader
                 )
+                loader to jarFile.length()
+            }
+            if (loaded.isFailure) {
+                val err = loaded.exceptionOrNull()
+                failedJarUrls.add(url)
+                onLog?.invoke("[JAR-ERR] $url -> ${err?.javaClass?.simpleName}: ${err?.message}")
+                return@withLock null
+            }
+            val (loader, sizeBytes) = loaded.getOrThrow()
+            // Init.init 必须在主线程执行（避免插件内部创建 Handler/WebView 时因无 Looper 崩溃）
+            withContext(Dispatchers.Main) {
                 runCatching {
                     val initCls = loader.loadClass("com.github.catvod.spider.Init")
                     initCls.getMethod("init", Context::class.java).invoke(null, appContext)
                 }
-                onLog?.invoke("[JAR-OK] 加载成功: $url (${jarFile.length() / 1024}KB)")
-                classLoaders[url] = loader
-                loader
-            }.onFailure { err ->
-                onLog?.invoke("[JAR-ERR] $url -> ${err.javaClass.simpleName}: ${err.message}")
-            }.getOrNull()
+            }
+            onLog?.invoke("[JAR-OK] 加载成功: $url (${sizeBytes / 1024}KB)")
+            classLoaders[url] = loader
+            loader
         }
     }
 
