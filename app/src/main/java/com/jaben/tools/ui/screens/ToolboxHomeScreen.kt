@@ -154,6 +154,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -302,6 +303,9 @@ fun ToolboxHomeScreen(
     var gapHoverStartMs by remember { mutableLongStateOf(0L) }
 
     var openedFolderId by remember { mutableStateOf<String?>(null) }
+    var cachedActiveFolder by remember { mutableStateOf<HomeGridItem?>(null) }
+    var folderExitedToHome by remember { mutableStateOf(false) }
+    var homeGridRootOrigin by remember { mutableStateOf(Offset.Zero) }
     var showStashedSheet by remember { mutableStateOf(false) }
     var editingItemKey by remember { mutableStateOf<String?>(null) }
     var editNameDraft by remember { mutableStateOf("") }
@@ -414,7 +418,8 @@ fun ToolboxHomeScreen(
                 userScrollEnabled = draggedId == null,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .onGloballyPositioned { homeGridRootOrigin = it.positionInRoot() },
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
@@ -770,7 +775,7 @@ fun ToolboxHomeScreen(
                                             text = displayTitle,
                                             style = MaterialTheme.typography.titleLarge,
                                             color = visuals.cardContentColor,
-                                            maxLines = 1,
+                                            maxLines = if (item.isFolder) 2 else 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
@@ -811,6 +816,7 @@ fun ToolboxHomeScreen(
                                         text = displayTitle,
                                         baseStyle = if (columns >= 3) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
                                         color = visuals.cardContentColor,
+                                        allowTwoLineFallback = item.isFolder,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     if (columns == 2) {
@@ -893,9 +899,13 @@ fun ToolboxHomeScreen(
         }
     }
 
-    // 文件夹展开弹窗（全屏无裁剪浮层，拖动图标不被遮挡，拖出文件夹外自动关闭并按剩余数量解散或保留文件夹）
-    val activeFolder = effectiveItems.firstOrNull { it.id == openedFolderId && it.isFolder }
-    if (activeFolder != null) {
+    // 文件夹展开浮层（同窗口全屏无裁剪，拖出文件夹后立即自动隐去并无缝在桌面继续拖动排序或合并）
+    val liveActiveFolder = effectiveItems.firstOrNull { it.id == openedFolderId && it.isFolder }
+    if (liveActiveFolder != null) {
+        cachedActiveFolder = liveActiveFolder
+    }
+    val activeFolder = liveActiveFolder ?: if (folderExitedToHome) cachedActiveFolder else null
+    if (openedFolderId != null && activeFolder != null) {
         var folderCardBounds by remember(activeFolder.id) { mutableStateOf<Rect?>(null) }
         var folderToolBounds by remember(activeFolder.id) { mutableStateOf<Map<String, Rect>>(emptyMap()) }
         var folderDraggedTool by remember { mutableStateOf<String?>(null) }
@@ -918,31 +928,116 @@ fun ToolboxHomeScreen(
             }
         }
 
+        fun updateExitedHomeDrag(homeKey: String, draggedCenterInRoot: Offset) {
+            val draggedCenter = draggedCenterInRoot - homeGridRootOrigin
+            val visibleItems = gridState.layoutInfo.visibleItemsInfo
+            val targetInfo = visibleItems.firstOrNull { info ->
+                info.key != homeKey &&
+                    draggedCenter.x >= info.offset.x &&
+                    draggedCenter.x <= info.offset.x + info.size.width &&
+                    draggedCenter.y >= info.offset.y &&
+                    draggedCenter.y <= info.offset.y + info.size.height
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (targetInfo != null) {
+                gapHoverTargetId = null
+                val tKey = targetInfo.key as? String
+                val cx = targetInfo.offset.x + targetInfo.size.width / 2f
+                val cy = targetInfo.offset.y + targetInfo.size.height / 2f
+                val inCenterMergeZone =
+                    kotlin.math.abs(draggedCenter.x - cx) <= targetInfo.size.width * 0.34f &&
+                    kotlin.math.abs(draggedCenter.y - cy) <= targetInfo.size.height * 0.34f
+                if (inCenterMergeZone) {
+                    if (mergeTargetId != tKey) {
+                        mergeTargetId = tKey
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    edgeHoverTargetId = null
+                } else {
+                    mergeTargetId = null
+                    if (edgeHoverTargetId != tKey) {
+                        edgeHoverTargetId = tKey
+                        edgeHoverStartMs = now
+                    } else if (now - edgeHoverStartMs >= 130L && now - lastSwapTimeMs > 160L) {
+                        val dInfo = visibleItems.firstOrNull { it.key == homeKey }
+                        if (dInfo != null && dInfo.index != targetInfo.index) {
+                            lastSwapTimeMs = now
+                            edgeHoverTargetId = null
+                            latestOnMove(dInfo.index, targetInfo.index)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    }
+                }
+            } else {
+                mergeTargetId = null
+                edgeHoverTargetId = null
+                if (now - lastSwapTimeMs > 160L) {
+                    val dInfo = visibleItems.firstOrNull { it.key == homeKey }
+                    val nearest = visibleItems
+                        .filter { it.key != homeKey }
+                        .minByOrNull { info ->
+                            val cx = info.offset.x + info.size.width / 2f
+                            val cy = info.offset.y + info.size.height / 2f
+                            kotlin.math.hypot((draggedCenter.x - cx).toDouble(), (draggedCenter.y - cy).toDouble())
+                        }
+                    if (dInfo != null && nearest != null) {
+                        val nCx = nearest.offset.x + nearest.size.width / 2f
+                        val nCy = nearest.offset.y + nearest.size.height / 2f
+                        val dCx = dInfo.offset.x + dInfo.size.width / 2f
+                        val dCy = dInfo.offset.y + dInfo.size.height / 2f
+                        val distNearest = kotlin.math.hypot((draggedCenter.x - nCx).toDouble(), (draggedCenter.y - nCy).toDouble())
+                        val distSelf = kotlin.math.hypot((draggedCenter.x - dCx).toDouble(), (draggedCenter.y - dCy).toDouble())
+                        if (distNearest < distSelf) {
+                            val nKey = nearest.key as? String
+                            if (gapHoverTargetId != nKey) {
+                                gapHoverTargetId = nKey
+                                gapHoverStartMs = now
+                            } else if (now - gapHoverStartMs >= 100L) {
+                                lastSwapTimeMs = now
+                                gapHoverTargetId = null
+                                latestOnMove(dInfo.index, nearest.index)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        } else {
+                            gapHoverTargetId = null
+                        }
+                    } else {
+                        gapHoverTargetId = null
+                    }
+                }
+            }
+        }
+
         LaunchedEffect(isRenamingFolder) {
             if (isRenamingFolder) {
                 folderTitleFocusRequester.requestFocus()
             }
         }
 
-        Dialog(
-            onDismissRequest = {
-                commitFolderRename()
-                openedFolderId = null
-            },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(200f)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        if (folderDraggedTool == null) {
-                            commitFolderRename()
-                            openedFolderId = null
-                        }
-                    },
+                    .graphicsLayer { alpha = if (folderExitedToHome) 0f else 1f }
+                    .background(Color.Black.copy(alpha = if (folderExitedToHome) 0f else 0.42f))
+                    .then(
+                        if (!folderExitedToHome) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (folderDraggedTool == null) {
+                                    commitFolderRename()
+                                    openedFolderId = null
+                                    cachedActiveFolder = null
+                                }
+                            }
+                        } else Modifier
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
@@ -989,7 +1084,7 @@ fun ToolboxHomeScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clickable {
-                                            folderRenameDraft = folderDisplayTitle
+                                            folderRenameDraft = if (folderDisplayTitle == "文件夹") "" else folderDisplayTitle
                                             isRenamingFolder = true
                                         }
                                 ) {
@@ -1068,32 +1163,79 @@ fun ToolboxHomeScreen(
                                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                             },
                                                             onDragEnd = {
-                                                                val cardRect = folderCardBounds
-                                                                val itemRect = folderToolBounds[tid]
-                                                                val draggedCenter = itemRect?.let {
-                                                                    Offset(it.center.x + folderDragOffset.x, it.center.y + folderDragOffset.y)
-                                                                }
-                                                                val dist = kotlin.math.hypot(folderDragOffset.x.toDouble(), folderDragOffset.y.toDouble())
-                                                                val isOutside = if (cardRect != null && draggedCenter != null) {
-                                                                    !cardRect.contains(draggedCenter)
-                                                                } else {
-                                                                    dist >= 160.0
-                                                                }
-                                                                if (isOutside) {
-                                                                    onRemoveFromFolder(activeFolder.id, tid)
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                val homeKey = "tool:$tid"
+                                                                if (folderExitedToHome) {
+                                                                    val targetM = mergeReadyTargetId
+                                                                    val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                                                                    val dInfo = visibleItems.firstOrNull { it.key == homeKey }
+                                                                    val tInfo = targetM?.let { mKey -> visibleItems.firstOrNull { it.key == mKey } }
+                                                                    if (dInfo != null && tInfo != null && dInfo.index != tInfo.index) {
+                                                                        latestOnMerge(dInfo.index, tInfo.index)
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    }
+                                                                    draggedId = null
+                                                                    mergeTargetId = null
+                                                                    mergeReadyTargetId = null
+                                                                    edgeHoverTargetId = null
+                                                                    gapHoverTargetId = null
+                                                                    onDragActiveChange(false)
                                                                     openedFolderId = null
+                                                                    cachedActiveFolder = null
+                                                                    folderExitedToHome = false
+                                                                } else {
+                                                                    val cardRect = folderCardBounds
+                                                                    val itemRect = folderToolBounds[tid]
+                                                                    val draggedCenter = itemRect?.let {
+                                                                        Offset(it.center.x + folderDragOffset.x, it.center.y + folderDragOffset.y)
+                                                                    }
+                                                                    val dist = kotlin.math.hypot(folderDragOffset.x.toDouble(), folderDragOffset.y.toDouble())
+                                                                    val isOutside = if (cardRect != null && draggedCenter != null) {
+                                                                        !cardRect.contains(draggedCenter)
+                                                                    } else {
+                                                                        dist >= 160.0
+                                                                    }
+                                                                    if (isOutside) {
+                                                                        onRemoveFromFolder(activeFolder.id, tid)
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                        openedFolderId = null
+                                                                        cachedActiveFolder = null
+                                                                    }
                                                                 }
                                                                 folderDraggedTool = null
                                                                 folderDragOffset = Offset.Zero
                                                             },
                                                             onDragCancel = {
+                                                                if (folderExitedToHome) {
+                                                                    draggedId = null
+                                                                    mergeTargetId = null
+                                                                    mergeReadyTargetId = null
+                                                                    onDragActiveChange(false)
+                                                                    openedFolderId = null
+                                                                    cachedActiveFolder = null
+                                                                    folderExitedToHome = false
+                                                                }
                                                                 folderDraggedTool = null
                                                                 folderDragOffset = Offset.Zero
                                                             },
                                                             onDrag = { change, amt ->
                                                                 change.consume()
                                                                 folderDragOffset += amt
+                                                                val cardRect = folderCardBounds
+                                                                val itemRect = folderToolBounds[tid]
+                                                                val draggedCenter = itemRect?.let {
+                                                                    Offset(it.center.x + folderDragOffset.x, it.center.y + folderDragOffset.y)
+                                                                }
+                                                                val homeKey = "tool:$tid"
+                                                                if (!folderExitedToHome && cardRect != null && draggedCenter != null && !cardRect.contains(draggedCenter)) {
+                                                                    folderExitedToHome = true
+                                                                    draggedId = homeKey
+                                                                    onDragActiveChange(true)
+                                                                    onRemoveFromFolder(activeFolder.id, tid)
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                }
+                                                                if (folderExitedToHome && draggedCenter != null) {
+                                                                    updateExitedHomeDrag(homeKey, draggedCenter)
+                                                                }
                                                             }
                                                         )
                                                     }
@@ -1493,6 +1635,7 @@ private fun SingleLineAutoScaleMarqueeText(
     text: String,
     baseStyle: TextStyle,
     color: androidx.compose.ui.graphics.Color,
+    allowTwoLineFallback: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -1533,23 +1676,35 @@ private fun SingleLineAutoScaleMarqueeText(
             }
         }
 
-        Text(
-            text = text,
-            style = fittedStyle,
-            color = color,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            softWrap = false,
-            modifier = if (needsMarquee) {
-                Modifier.basicMarquee(
-                    iterations = Int.MAX_VALUE,
-                    repeatDelayMillis = 1500,
-                    initialDelayMillis = 1000,
-                    velocity = 22.dp
-                )
-            } else {
-                Modifier
-            }
-        )
+        if (needsMarquee && allowTwoLineFallback) {
+            Text(
+                text = text,
+                style = fittedStyle.copy(lineHeight = fittedStyle.fontSize * 1.25f),
+                color = color,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                softWrap = true,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else {
+            Text(
+                text = text,
+                style = fittedStyle,
+                color = color,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                modifier = if (needsMarquee) {
+                    Modifier.basicMarquee(
+                        iterations = Int.MAX_VALUE,
+                        repeatDelayMillis = 1500,
+                        initialDelayMillis = 1000,
+                        velocity = 22.dp
+                    )
+                } else {
+                    Modifier
+                }
+            )
+        }
     }
 }

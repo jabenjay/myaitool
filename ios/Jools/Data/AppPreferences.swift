@@ -307,6 +307,18 @@ final class AppPreferences: ObservableObject {
         persistHomeLayoutState()
     }
 
+    func moveToolInFolder(folderId: String, from: Int, to: Int) {
+        guard let fIdx = homeItems.firstIndex(where: { $0.id == folderId && $0.isFolder }) else { return }
+        var copy = homeItems
+        var folder = copy[fIdx]
+        guard from >= 0, from < folder.toolIds.count, to >= 0, to < folder.toolIds.count, from != to else { return }
+        let moved = folder.toolIds.remove(at: from)
+        folder.toolIds.insert(moved, at: to)
+        copy[fIdx] = folder
+        homeItems = copy
+        persistHomeLayoutState()
+    }
+
     func mergeHomeItems(draggedIndex: Int, targetIndex: Int) {
         guard homeItems.indices.contains(draggedIndex),
               homeItems.indices.contains(targetIndex),

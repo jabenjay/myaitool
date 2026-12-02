@@ -17,6 +17,13 @@ private struct FolderGridFramePrefKey: PreferenceKey {
     }
 }
 
+private struct FolderItemFramePrefKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 private let builtinSfSymbols: [(id: String, sf: String)] = [
     ("star", "star.fill"),
     ("favorite", "heart.fill"),
@@ -87,8 +94,14 @@ struct ToolboxHomeView: View {
     @State private var openedFolderId: String? = nil
     @State private var folderDraggedToolId: String? = nil
     @State private var folderDragOffset: CGSize = .zero
-    @State private var folderEntryLongPressToolId: String? = nil
+    @State private var folderDragStartCenter: CGPoint? = nil
+    @State private var folderItemFrames: [String: CGRect] = [:]
+    @State private var folderLastSwapTime: Date = .distantPast
     @State private var folderGridFrame: CGRect = .zero
+    @State private var folderExitedToHome: Bool = false
+    @State private var cachedOpenedFolder: HomeGridItem? = nil
+    @State private var homeGridGlobalOrigin: CGPoint = .zero
+    @State private var folderOverlayGlobalOrigin: CGPoint = .zero
     @State private var isRenamingFolderTitle: Bool = false
     @State private var folderTitleDraft: String = ""
     @FocusState private var isFolderTitleFocused: Bool
@@ -175,7 +188,7 @@ struct ToolboxHomeView: View {
                             }
                         }
 
-                        if let did = draggedItemId,
+                        if !folderExitedToHome, let did = draggedItemId,
                            let dItem = prefs.homeItems.first(where: { $0.id == did }),
                            let startCenter = dragStartCenter,
                            let startFrame = tileFrames[did] {
@@ -208,6 +221,13 @@ struct ToolboxHomeView: View {
                         }
                     }
                     .coordinateSpace(name: "HomeGridSpace")
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { homeGridGlobalOrigin = geo.frame(in: .global).origin }
+                                .onChange(of: geo.frame(in: .global)) { f in homeGridGlobalOrigin = f.origin }
+                        }
+                    )
                     .onPreferenceChange(HomeTileFramePrefKey.self) { frames in
                         let validIds = Set(prefs.homeItems.map { $0.id })
                         tileFrames = frames.filter { validIds.contains($0.key) }
@@ -287,7 +307,15 @@ struct ToolboxHomeView: View {
                 .buttonStyle(.plain)
                 .padding(.bottom, 12)
             }
+
+            if let fid = openedFolderId,
+               let folder = prefs.homeItems.first(where: { $0.id == fid && $0.isFolder }) ?? (folderExitedToHome ? cachedOpenedFolder : nil) {
+                folderDetailOverlay(folder)
+                    .transition(.opacity.combined(with: .scale(scale: 0.90)))
+                    .zIndex(500)
+            }
         }
+        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: openedFolderId)
         .joolsPageBackground(prefs)
         .task(id: mergeTargetId) {
             guard let target = mergeTargetId else {
@@ -297,36 +325,27 @@ struct ToolboxHomeView: View {
             }
             mergeReadyTargetId = nil
             mergeBlinkStep = 1
-            try? await Task.sleep(nanoseconds: 95_000_000)
+            try? await Task.sleep(nanoseconds: 65_000_000)
             guard !Task.isCancelled, mergeTargetId == target else { return }
             mergeBlinkStep = 2
-            try? await Task.sleep(nanoseconds: 95_000_000)
+            try? await Task.sleep(nanoseconds: 65_000_000)
             guard !Task.isCancelled, mergeTargetId == target else { return }
             mergeBlinkStep = 3
-            try? await Task.sleep(nanoseconds: 95_000_000)
+            try? await Task.sleep(nanoseconds: 65_000_000)
             guard !Task.isCancelled, mergeTargetId == target else { return }
             mergeBlinkStep = 4
-            try? await Task.sleep(nanoseconds: 95_000_000)
+            try? await Task.sleep(nanoseconds: 65_000_000)
             guard !Task.isCancelled, mergeTargetId == target else { return }
             mergeBlinkStep = 5
             mergeReadyTargetId = target
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
 
-        .sheet(isPresented: Binding(
-            get: { openedFolderId != nil },
-            set: { if !$0 { openedFolderId = nil } }
-        )) {
-            if let fid = openedFolderId,
-               let folder = prefs.homeItems.first(where: { $0.id == fid && $0.isFolder }) {
-                folderDetailSheet(folder)
-            }
-        }
         .sheet(isPresented: $showStashedSheet) {
             stashedToolsSheet
         }
         .sheet(isPresented: Binding(
-            get: { openedFolderId == nil && editingItemKey != nil },
+            get: { editingItemKey != nil },
             set: { if !$0 { editingItemKey = nil } }
         )) {
             customizeItemSheet
@@ -436,8 +455,8 @@ struct ToolboxHomeView: View {
         let now = Date()
         if let (tId, tFrame) = tileFrames.first(where: { $0.key != itemId && $0.value.contains(center) }) {
             gapHoverTargetId = nil
-            let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.24 &&
-                                abs(center.y - tFrame.midY) <= tFrame.height * 0.24
+            let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.31 &&
+                                abs(center.y - tFrame.midY) <= tFrame.height * 0.31
             if inMergeCenter {
                 if mergeTargetId != tId {
                     mergeTargetId = tId
@@ -449,7 +468,7 @@ struct ToolboxHomeView: View {
                 if edgeHoverTargetId != tId {
                     edgeHoverTargetId = tId
                     edgeHoverStartTime = now
-                } else if now.timeIntervalSince(edgeHoverStartTime) >= 0.10,
+                } else if now.timeIntervalSince(edgeHoverStartTime) >= 0.12,
                           now.timeIntervalSince(lastSwapTime) > 0.14,
                           let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == itemId }),
                           let toIdx = prefs.homeItems.firstIndex(where: { $0.id == tId }) {
@@ -530,7 +549,7 @@ struct ToolboxHomeView: View {
                         Text(title)
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(.primary)
-                            .lineLimit(1)
+                            .lineLimit(item.isFolder ? 2 : 1)
                         Text(subtitle)
                             .font(.system(size: 12.5))
                             .foregroundColor(.secondary)
@@ -555,11 +574,32 @@ struct ToolboxHomeView: View {
                         radius: colsCount == 4 ? 12 : 14
                     )
                     VStack(spacing: 3) {
-                        Text(title)
-                            .font(.system(size: colsCount == 4 ? 12 : 14, weight: .semibold))
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.78)
+                        if item.isFolder {
+                            let baseSize: CGFloat = colsCount == 4 ? 12 : 14
+                            ViewThatFits(in: .horizontal) {
+                                Text(title)
+                                    .font(.system(size: baseSize, weight: .semibold))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text(title)
+                                    .font(.system(size: baseSize * 0.78, weight: .semibold))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text(title)
+                                    .font(.system(size: baseSize * 0.82, weight: .semibold))
+                                    .foregroundColor(.primary)
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(2)
+                            }
+                        } else {
+                            Text(title)
+                                .font(.system(size: colsCount == 4 ? 12 : 14, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                        }
                         if colsCount == 2 {
                             Text(subtitle)
                                 .font(.system(size: 11))
@@ -664,32 +704,164 @@ struct ToolboxHomeView: View {
         isFolderTitleFocused = false
     }
 
-    private func handleFolderToolDragEnded(folder: HomeGridItem, toolId: String, val: DragGesture.Value) {
-        let dist = hypot(val.translation.width, val.translation.height)
-        let outsideGrid = folderGridFrame != .zero && !folderGridFrame.insetBy(dx: -16, dy: -16).contains(val.location)
-        if dist >= 95 || outsideGrid {
-            prefs.removeFromFolder(folderId: folder.id, toolId: toolId)
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            openedFolderId = nil
-        }
+    private func resetFolderDragState() {
         folderDraggedToolId = nil
         folderDragOffset = .zero
+        folderDragStartCenter = nil
+        folderExitedToHome = false
+        cachedOpenedFolder = nil
+    }
+
+    private func handleFolderToolDragChanged(folder: HomeGridItem, toolId: String, translation: CGSize) {
+        folderDragOffset = translation
+        guard let startCenter = folderDragStartCenter ?? folderItemFrames[toolId].map({ CGPoint(x: $0.midX, y: $0.midY) }) else { return }
+        let center = CGPoint(x: startCenter.x + translation.width, y: startCenter.y + translation.height)
+        let homeToolId = "tool:\(toolId)"
+
+        if folderExitedToHome {
+            handleHomeDragChanged(itemId: homeToolId, translation: translation)
+            return
+        }
+
+        // 拖出文件夹卡片外围即刻隐藏文件夹并无缝移交到桌面网格继续拖动/合并
+        if folderGridFrame != .zero && !folderGridFrame.insetBy(dx: -18, dy: -18).contains(center) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            cachedOpenedFolder = folder
+            folderExitedToHome = true
+            let homeStart = CGPoint(
+                x: startCenter.x + folderOverlayGlobalOrigin.x - homeGridGlobalOrigin.x,
+                y: startCenter.y + folderOverlayGlobalOrigin.y - homeGridGlobalOrigin.y
+            )
+            draggedItemId = homeToolId
+            dragStartCenter = homeStart
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.80)) {
+                prefs.removeFromFolder(folderId: folder.id, toolId: toolId)
+            }
+            handleHomeDragChanged(itemId: homeToolId, translation: translation)
+            return
+        }
+
+        // 文件夹内部拖动换位
+        let now = Date()
+        if now.timeIntervalSince(folderLastSwapTime) > 0.14,
+           let (targetId, _) = folderItemFrames.first(where: { $0.key != toolId && $0.value.contains(center) }),
+           let fromIdx = folder.toolIds.firstIndex(of: toolId),
+           let toIdx = folder.toolIds.firstIndex(of: targetId) {
+            folderLastSwapTime = now
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.78)) {
+                prefs.moveToolInFolder(folderId: folder.id, from: fromIdx, to: toIdx)
+            }
+            UISelectionFeedbackGenerator().selectionChanged()
+        }
+    }
+
+    private func handleFolderToolDragEnded(folder: HomeGridItem, toolId: String, translation: CGSize) {
+        let homeToolId = "tool:\(toolId)"
+        if folderExitedToHome {
+            handleHomeDragEnded(itemId: homeToolId)
+            openedFolderId = nil
+            resetFolderDragState()
+            return
+        }
+        if let startCenter = folderDragStartCenter ?? folderItemFrames[toolId].map({ CGPoint(x: $0.midX, y: $0.midY) }) {
+            let center = CGPoint(x: startCenter.x + translation.width, y: startCenter.y + translation.height)
+            let dist = hypot(translation.width, translation.height)
+            let outsideGrid = folderGridFrame != .zero && !folderGridFrame.insetBy(dx: -14, dy: -14).contains(center)
+            if dist >= 115 || outsideGrid {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                    prefs.removeFromFolder(folderId: folder.id, toolId: toolId)
+                    openedFolderId = nil
+                }
+            }
+        }
+        resetFolderDragState()
     }
 
     @ViewBuilder
-    private func folderDetailSheet(_ folder: HomeGridItem) -> some View {
+    private func folderDetailOverlay(_ folder: HomeGridItem) -> some View {
         let fCustom = prefs.toolCustomizations[folder.id]
         let fTitle = (fCustom?.customName.isEmpty == false) ? fCustom!.customName : folder.folderName
 
-        NavigationStack {
-            VStack(spacing: 14) {
-                if isEditMode {
-                    Text("拖动图标至文件夹外即可移出并关闭文件夹")
-                        .font(.system(size: 12))
-                        .foregroundColor(.accentColor)
+        ZStack {
+            // iOS 桌面文件夹全屏毛玻璃背景，拖出到桌面时自动隐去，露出桌面网格
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(Color.black.opacity(0.22))
+                .ignoresSafeArea()
+                .opacity(folderExitedToHome ? 0.0 : 1.0)
+                .allowsHitTesting(!folderExitedToHome)
+                .onTapGesture {
+                    if isRenamingFolderTitle {
+                        commitFolderRename(folder: folder)
+                    } else {
+                        openedFolderId = nil
+                    }
                 }
 
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 14)], spacing: 14) {
+            VStack(spacing: 18) {
+                // 文件夹上方标题（仿 iOS 桌面文件夹样式）
+                VStack(spacing: 6) {
+                    if isRenamingFolderTitle {
+                        TextField("文件夹名称", text: $folderTitleDraft)
+                            .font(.system(size: 24, weight: .semibold))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 6)
+                            .background(.regularMaterial)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .frame(maxWidth: 260)
+                            .focused($isFolderTitleFocused)
+                            .submitLabel(.done)
+                            .onSubmit {
+                                commitFolderRename(folder: folder)
+                            }
+                    } else {
+                        Button {
+                            folderTitleDraft = (fTitle == "文件夹") ? "" : fTitle
+                            isRenamingFolderTitle = true
+                            DispatchQueue.main.async {
+                                isFolderTitleFocused = true
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(fTitle)
+                                    .font(.system(size: 26, weight: .semibold))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                if isEditMode {
+                                    Image(systemName: "pencil.circle.fill")
+                                        .font(.system(size: 16))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if isEditMode {
+                        HStack(spacing: 10) {
+                            Button("改名/图标") {
+                                if isRenamingFolderTitle {
+                                    commitFolderRename(folder: folder)
+                                }
+                                openCustomize(key: folder.id, defaultTitle: fTitle)
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(.regularMaterial)
+                            .clipShape(Capsule())
+
+                            Text("拖出卡片外即刻移出")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+
+                // 居中的圆角玻璃文件夹卡片
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 16) {
                     ForEach(Array(folder.toolIds.enumerated()), id: \.element) { idx, tid in
                         if let tool = JoolsToolId(rawValue: tid) {
                             let tKey = "tool:\(tid)"
@@ -699,19 +871,20 @@ struct ToolboxHomeView: View {
                             let sign: Double = (idx % 2 == 0) ? 1.0 : -1.0
 
                             ZStack(alignment: .topTrailing) {
-                                VStack(spacing: 6) {
+                                VStack(spacing: 7) {
                                     homeIconView(
                                         item: HomeGridItem(id: tKey, isFolder: false, toolId: tid),
                                         custom: tCustom,
-                                        size: 48,
-                                        iconSize: 21,
-                                        radius: 14
+                                        size: 56,
+                                        iconSize: 24,
+                                        radius: 16
                                     )
                                     Text(tTitle)
                                         .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(.primary)
                                         .lineLimit(1)
                                 }
-                                .frame(width: 82)
+                                .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
                                 .contentShape(Rectangle())
                                 .onTapGesture {
@@ -733,160 +906,149 @@ struct ToolboxHomeView: View {
                                         if folder.toolIds.count <= 2 { openedFolderId = nil }
                                     } label: {
                                         Text("收纳")
-                                            .font(.system(size: 9, weight: .semibold))
+                                            .font(.system(size: 9.5, weight: .semibold))
                                             .foregroundColor(.white)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 2)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2.5)
                                             .background(Color.accentColor)
                                             .clipShape(Capsule())
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
-                            .offset(isFDragging ? folderDragOffset : .zero)
-                            .modifier(HomeJiggleModifier(active: isEditMode && !isFDragging, sign: sign))
-                            .zIndex(isFDragging ? 10 : 0)
-                            .gesture(
-                                (isEditMode && folderEntryLongPressToolId != tid)
-                                ? AnyGesture(
-                                    DragGesture(minimumDistance: 6, coordinateSpace: .named("FolderSheetSpace"))
-                                        .onChanged { val in
-                                            folderDraggedToolId = tid
-                                            folderDragOffset = val.translation
-                                        }
-                                        .onEnded { val in
-                                            handleFolderToolDragEnded(folder: folder, toolId: tid, val: val)
-                                        }
-                                        .map { _ in () }
-                                )
-                                : AnyGesture(
-                                    LongPressGesture(minimumDuration: 0.4)
-                                        .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("FolderSheetSpace")))
-                                        .onChanged { value in
-                                            switch value {
-                                            case .second(true, let drag):
-                                                if !isEditMode {
-                                                    folderEntryLongPressToolId = tid
-                                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
-                                                        isEditMode = true
-                                                    }
-                                                }
-                                                if let drag = drag,
-                                                   folderDraggedToolId == tid || hypot(drag.translation.width, drag.translation.height) > 6 {
-                                                    folderDraggedToolId = tid
-                                                    folderDragOffset = drag.translation
-                                                }
-                                            default:
-                                                break
-                                            }
-                                        }
-                                        .onEnded { value in
-                                            if case .second(true, let drag?) = value, folderDraggedToolId == tid {
-                                                handleFolderToolDragEnded(folder: folder, toolId: tid, val: drag)
-                                            } else {
-                                                folderDraggedToolId = nil
-                                                folderDragOffset = .zero
-                                            }
-                                            folderEntryLongPressToolId = nil
-                                        }
-                                        .map { _ in () }
-                                )
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: FolderItemFramePrefKey.self,
+                                        value: [tid: geo.frame(in: .named("FolderOverlaySpace"))]
+                                    )
+                                }
                             )
+                            .opacity(isFDragging ? 0.0 : 1.0)
+                            .modifier(HomeJiggleModifier(active: isEditMode && !isFDragging, sign: sign))
                         }
                     }
                 }
-                .padding()
+                .padding(20)
+                .frame(maxWidth: 340)
+                .background(.regularMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 32, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.20), radius: 24, x: 0, y: 10)
                 .background(
                     GeometryReader { geo in
                         Color.clear.preference(
                             key: FolderGridFramePrefKey.self,
-                            value: geo.frame(in: .named("FolderSheetSpace"))
+                            value: geo.frame(in: .named("FolderOverlaySpace"))
                         )
                     }
                 )
-                Spacer()
             }
-            .coordinateSpace(name: "FolderSheetSpace")
-            .onPreferenceChange(FolderGridFramePrefKey.self) { frame in
-                folderGridFrame = frame
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if isEditMode {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("改名/图标") {
-                            if isRenamingFolderTitle {
-                                commitFolderRename(folder: folder)
-                            }
-                            openCustomize(key: folder.id, defaultTitle: fTitle)
-                        }
-                    }
+            .padding(.horizontal, 24)
+            .opacity(folderExitedToHome ? 0.0 : 1.0)
+            .allowsHitTesting(!folderExitedToHome)
+
+            // 悬浮层：随手指移动的图标（不裁剪、不卡顿）
+            if let did = folderDraggedToolId,
+               let tool = JoolsToolId(rawValue: did),
+               let startCenter = folderDragStartCenter ?? folderItemFrames[did].map({ CGPoint(x: $0.midX, y: $0.midY) }) {
+                let tKey = "tool:\(did)"
+                let tCustom = prefs.toolCustomizations[tKey]
+                let tTitle = (tCustom?.customName.isEmpty == false) ? tCustom!.customName : tool.title
+                VStack(spacing: 7) {
+                    homeIconView(
+                        item: HomeGridItem(id: tKey, isFolder: false, toolId: did),
+                        custom: tCustom,
+                        size: 56,
+                        iconSize: 24,
+                        radius: 16
+                    )
+                    Text(tTitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
                 }
-                ToolbarItem(placement: .principal) {
-                    if isRenamingFolderTitle {
-                        TextField("文件夹名称", text: $folderTitleDraft)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 15, weight: .semibold))
-                            .multilineTextAlignment(.center)
-                            .frame(minWidth: 130, maxWidth: 210)
-                            .focused($isFolderTitleFocused)
-                            .submitLabel(.done)
-                            .onSubmit {
-                                commitFolderRename(folder: folder)
-                            }
-                    } else {
-                        Button {
-                            folderTitleDraft = fTitle
-                            isRenamingFolderTitle = true
-                            DispatchQueue.main.async {
-                                isFolderTitleFocused = true
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(fTitle)
-                                    .font(.headline)
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                                Image(systemName: "pencil")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("关闭") {
-                        if isRenamingFolderTitle {
-                            commitFolderRename(folder: folder)
-                        }
-                        openedFolderId = nil
-                    }
-                }
-            }
-            .onChange(of: isFolderTitleFocused) { focused in
-                if !focused && isRenamingFolderTitle {
-                    commitFolderRename(folder: folder)
-                }
-            }
-            .onDisappear {
-                if isRenamingFolderTitle {
-                    commitFolderRename(folder: folder)
-                }
-                folderEntryLongPressToolId = nil
-                folderDraggedToolId = nil
-                folderDragOffset = .zero
-                folderGridFrame = .zero
-            }
-            .sheet(isPresented: Binding(
-                get: { editingItemKey != nil },
-                set: { if !$0 { editingItemKey = nil } }
-            )) {
-                customizeItemSheet
+                .scaleEffect(1.08)
+                .shadow(color: .black.opacity(0.26), radius: 14, x: 0, y: 6)
+                .position(
+                    x: startCenter.x + folderDragOffset.width,
+                    y: startCenter.y + folderDragOffset.height
+                )
+                .allowsHitTesting(false)
+                .zIndex(200)
             }
         }
-        .presentationDetents([.medium])
+        .coordinateSpace(name: "FolderOverlaySpace")
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { folderOverlayGlobalOrigin = geo.frame(in: .global).origin }
+                    .onChange(of: geo.frame(in: .global)) { f in folderOverlayGlobalOrigin = f.origin }
+            }
+        )
+        .onPreferenceChange(FolderGridFramePrefKey.self) { frame in
+            folderGridFrame = frame
+        }
+        .onPreferenceChange(FolderItemFramePrefKey.self) { frames in
+            let validIds = Set(folder.toolIds)
+            folderItemFrames = frames.filter { validIds.contains($0.key) }
+        }
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: isEditMode ? 0.08 : 0.38, maximumDistance: 12)
+                .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("FolderOverlaySpace")))
+                .onChanged { value in
+                    switch value {
+                    case .second(true, let drag):
+                        if !isEditMode {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                                isEditMode = true
+                            }
+                        }
+                        if let drag = drag {
+                            if folderDraggedToolId == nil {
+                                if let hit = folderItemFrames.first(where: { $0.value.contains(drag.startLocation) }) {
+                                    folderDraggedToolId = hit.key
+                                    folderDragStartCenter = CGPoint(x: hit.value.midX, y: hit.value.midY)
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                }
+                            }
+                            if let did = folderDraggedToolId {
+                                handleFolderToolDragChanged(folder: folder, toolId: did, translation: drag.translation)
+                            }
+                        }
+                    default:
+                        break
+                    }
+                }
+                .onEnded { value in
+                    if let did = folderDraggedToolId {
+                        if case .second(true, let drag?) = value {
+                            handleFolderToolDragEnded(folder: folder, toolId: did, translation: drag.translation)
+                        } else {
+                            resetFolderDragState()
+                        }
+                    } else {
+                        resetFolderDragState()
+                    }
+                }
+        )
+        .onChange(of: isFolderTitleFocused) { focused in
+            if !focused && isRenamingFolderTitle {
+                commitFolderRename(folder: folder)
+            }
+        }
+        .onDisappear {
+            if isRenamingFolderTitle {
+                commitFolderRename(folder: folder)
+            }
+            resetFolderDragState()
+            folderItemFrames = [:]
+            folderGridFrame = .zero
+        }
     }
 
     private var stashedToolsSheet: some View {
