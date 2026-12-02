@@ -181,6 +181,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import com.jaben.tools.data.BrowserDownloadManager

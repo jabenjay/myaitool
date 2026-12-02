@@ -789,9 +789,8 @@ struct ToolboxHomeView: View {
 
         ZStack {
             // iOS 桌面文件夹全屏毛玻璃背景，拖出到桌面时自动隐去，露出桌面网格
-            Rectangle()
-                .fill(.thinMaterial)
-                .overlay(Color.black.opacity(0.32))
+            Color.clear
+                .contentShape(Rectangle())
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea(.all)
                 .opacity(folderExitedToHome ? 0.0 : 1.0)
