@@ -81,6 +81,7 @@ struct VodItem: Identifiable, Equatable {
     let typeName: String
     let siteKey: String
     let siteName: String
+    var latencyMs: Int = -1
 }
 
 struct VodEpisode: Identifiable, Equatable {
@@ -196,8 +197,9 @@ final class TvBoxRepository: ObservableObject {
         }
         let saved = defaults.string(forKey: activeSubKey) ?? ""
         activeSubscriptionId = subscriptions.first(where: { $0.id == saved })?.id
+            ?? subscriptions.first(where: { $0.id == "builtin_gao" })?.id
             ?? subscriptions.first?.id
-            ?? Self.presetFanTaiYingId
+            ?? "builtin_gao" 
 
         let savedThreads = defaults.integer(forKey: "tvbox_search_threads")
         if savedThreads >= 1 && savedThreads <= 64 {
@@ -385,7 +387,7 @@ final class TvBoxRepository: ObservableObject {
                     vodId: item.vodId, vodName: item.vodName, vodPic: sharedPic,
                     vodRemarks: item.vodRemarks, vodYear: item.vodYear, vodArea: item.vodArea,
                     vodActor: item.vodActor, vodContent: item.vodContent, typeName: item.typeName,
-                    siteKey: item.siteKey, siteName: item.siteName
+                    siteKey: item.siteKey, siteName: item.siteName, latencyMs: item.latencyMs
                 )
             }
             return item
@@ -395,7 +397,12 @@ final class TvBoxRepository: ObservableObject {
             let score = scoreSearchRelevance(item: item, normKw: normKw)
             return score > 0 ? (item, score) : nil
         }
-        .sorted { $0.1 > $1.1 }
+        .sorted { a, b in
+            if a.1 != b.1 { return a.1 > b.1 }
+            let la = a.0.latencyMs > 0 ? a.0.latencyMs : Int.max
+            let lb = b.0.latencyMs > 0 ? b.0.latencyMs : Int.max
+            return la < lb
+        }
         .map { $0.0 }
     }
 
@@ -909,19 +916,25 @@ final class TvBoxRepository: ObservableObject {
     func searchSite(site: TvBoxSite, keyword: String, page: Int = 1) async -> [VodItem] {
         guard site.isHttpDirectSupported, site.searchable else { return [] }
         let wd = keyword.trimmingCharacters(in: .whitespacesAndNewlines).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
+        let start = Date()
         if site.isAppYsV2 {
             let base = site.effectiveApi.hasSuffix("/") ? site.effectiveApi : site.effectiveApi + "/"
             let raw = (try? await httpGetText(urlStr: base + "search?text=\(wd)&pg=\(page)", timeout: 3.5)) ?? ""
-            return parseVodList(raw: raw, site: site)
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            return parseVodList(raw: raw, site: site).map { var copy = $0; copy.latencyMs = ms; return copy }
         }
         // 先请求轻量的 ac=list（体积小、速度快且兼容性最高），存活但无结果时再回退 ac=videolist
         guard let raw = try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=list&wd=\(wd)&pg=\(page)"), timeout: 3.5) else {
             return []
         }
         let items = parseVodList(raw: raw, site: site)
-        if !items.isEmpty { return items }
+        if !items.isEmpty {
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            return items.map { var copy = $0; copy.latencyMs = ms; return copy }
+        }
         let vl = (try? await httpGetText(urlStr: appendQuery(site.effectiveApi, "ac=videolist&wd=\(wd)&pg=\(page)"), timeout: 3.5)) ?? ""
-        return parseVodList(raw: vl, site: site)
+        let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+        return parseVodList(raw: vl, site: site).map { var copy = $0; copy.latencyMs = ms; return copy }
     }
 
     func fetchVodDetail(site: TvBoxSite, vodId: String) async throws -> VodDetail {

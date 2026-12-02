@@ -160,7 +160,9 @@ fun LegadoReaderScreen(
     var showLegadoSearchHistory by remember { mutableStateOf(false) }
     var legadoHistoryExpanded by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
+    var hasSearched by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<LegadoSearchBook>>(emptyList()) }
+    var showShelfAddMenu by remember { mutableStateOf(false) }
     var selectedExploreSourceIdx by remember { mutableIntStateOf(0) }
     var hotBoardKey by remember { mutableStateOf("yuepiao") }
     var hotBooks by remember { mutableStateOf<List<LegadoHotRankBook>>(emptyList()) }
@@ -191,9 +193,41 @@ fun LegadoReaderScreen(
         }
     }
 
-    BackHandler(enabled = selectedTab == 0 && (searchResults.isNotEmpty() || searchQuery.isNotEmpty())) {
+    val localBookPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val rawName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull().orEmpty().ifBlank { uri.lastPathSegment.orEmpty().substringAfterLast('/') }
+            val isEpub = rawName.lowercase(java.util.Locale.ROOT).endsWith(".epub")
+            val bookTitle = rawName.replace(Regex("\\.(txt|epub)$", RegexOption.IGNORE_CASE), "").trim()
+            scope.launch {
+                val entry = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                        if (bytes.isEmpty()) null
+                        else NovelReaderManager.importLocalBook(context, bookTitle, bytes, isEpub = isEpub)
+                    }.getOrNull()
+                }
+                if (entry != null) {
+                    bookshelf = NovelReaderManager.getBookshelf(context)
+                    Toast.makeText(context, "已导入《${entry.bookTitle}》(${entry.cachedChapters.size}章)", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "导入失败，请确认文件为 TXT 或 EPUB 格式", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val isInSearchResultsPage = selectedTab == 0 && (searchResults.isNotEmpty() || isSearching || hasSearched)
+    BackHandler(enabled = isInSearchResultsPage) {
         searchResults = emptyList()
         searchQuery = ""
+        isSearching = false
+        hasSearched = false
     }
     var showSourcesSheet by remember { mutableStateOf(false) }
     var searchThreads by remember { mutableIntStateOf(LegadoBookSourceManager.getSearchThreads(context)) }
@@ -453,9 +487,11 @@ fun LegadoReaderScreen(
         ) {
             IconButton(
                 onClick = {
-                    if (selectedTab == 0 && (searchResults.isNotEmpty() || searchQuery.isNotEmpty())) {
+                    if (isInSearchResultsPage) {
                         searchResults = emptyList()
                         searchQuery = ""
+                        isSearching = false
+                        hasSearched = false
                     } else {
                         onBack()
                     }
@@ -561,6 +597,8 @@ fun LegadoReaderScreen(
                                                 IconButton(onClick = {
                                                     searchQuery = ""
                                                     searchResults = emptyList()
+                                                    isSearching = false
+                                                    hasSearched = false
                                                 }) {
                                                     Icon(Icons.Rounded.Close, contentDescription = "清空")
                                                 }
@@ -574,6 +612,7 @@ fun LegadoReaderScreen(
                                                     focusManager.clearFocus()
                                                     scope.launch {
                                                         isSearching = true
+                                                        hasSearched = true
                                                         val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery, threads = searchThreads)
                                                         searchResults = res
                                                         isSearching = false
@@ -597,6 +636,7 @@ fun LegadoReaderScreen(
                                                 legadoSearchHistory = LegadoBookSourceManager.addSearchHistory(context, searchQuery)
                                                 scope.launch {
                                                     isSearching = true
+                                                        hasSearched = true
                                                     val res = LegadoBookSourceManager.searchAllEnabled(sources, searchQuery, threads = searchThreads)
                                                     searchResults = res
                                                     isSearching = false
@@ -674,6 +714,7 @@ fun LegadoReaderScreen(
                                                 focusManager.clearFocus()
                                                 scope.launch {
                                                     isSearching = true
+                                                        hasSearched = true
                                                     val res = LegadoBookSourceManager.searchAllEnabled(sources, hist, threads = searchThreads)
                                                     searchResults = res
                                                     isSearching = false
@@ -868,6 +909,7 @@ fun LegadoReaderScreen(
                                                 searchQuery = item.title
                                                 scope.launch {
                                                     isSearching = true
+                                                        hasSearched = true
                                                     val res = LegadoBookSourceManager.searchAllEnabled(sources, item.title, threads = searchThreads)
                                                     searchResults = res
                                                     isSearching = false
@@ -1042,8 +1084,15 @@ fun LegadoReaderScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = { reloadBookshelf() }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "刷新书架", modifier = Modifier.size(18.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                localBookPicker.launch(arrayOf("text/plain", "application/epub+zip", "*/*"))
+                            }) {
+                                Icon(Icons.Rounded.Add, contentDescription = "本地导入", modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = { reloadBookshelf() }) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "刷新书架", modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
 
@@ -1115,7 +1164,7 @@ fun LegadoReaderScreen(
                                                         shape = RoundedCornerShape(16.dp)
                                                     )
                                                     .background(visuals.cardContainerColor.copy(alpha = 0.35f))
-                                                    .clickable { selectedTab = 0 },
+                                                    .clickable { showShelfAddMenu = true },
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Column(
@@ -1129,7 +1178,7 @@ fun LegadoReaderScreen(
                                                         modifier = Modifier.size(20.dp)
                                                     )
                                                     Text(
-                                                        text = "去书城",
+                                                        text = "本地导入",
                                                         fontSize = 10.5.sp,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                                         maxLines = 1
@@ -2190,6 +2239,38 @@ fun LegadoReaderScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showPasteJsonDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showShelfAddMenu) {
+        AlertDialog(
+            onDismissRequest = { showShelfAddMenu = false },
+            title = { Text("添加书籍到书架") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            showShelfAddMenu = false
+                            localBookPicker.launch(arrayOf("text/plain", "application/epub+zip", "*/*"))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("本地导入 (TXT / EPUB)", modifier = Modifier.fillMaxWidth())
+                    }
+                    TextButton(
+                        onClick = {
+                            showShelfAddMenu = false
+                            selectedTab = 0
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("去书城找书", modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showShelfAddMenu = false }) { Text("取消") }
             }
         )
     }

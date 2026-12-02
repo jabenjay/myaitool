@@ -443,7 +443,9 @@ fun TvBoxScreen(
         parsedConfig = cfg
         cfg.sites.forEach { knownSitesByKey[it.key] = it }
         val savedKey = if (preferFirstSite) "" else repo.getSavedActiveSiteKey()
-        val savedSite = if (savedKey.isNotEmpty()) cfg.sites.firstOrNull { it.key == savedKey } else null
+        val doubanDefault = cfg.sites.firstOrNull { it.name.contains("豆瓣 | 搜索·插件") }
+            ?: cfg.sites.firstOrNull { it.name.contains("豆瓣") }
+        val savedSite = if (savedKey.isNotEmpty()) cfg.sites.firstOrNull { it.key == savedKey } else doubanDefault
         val preferred = savedSite ?: cfg.sites.firstOrNull()
         val orderedHttpSites = cfg.sites.filter { it.isHttpDirectSupported }
         if (orderedHttpSites.isEmpty() && savedSite == null) {
@@ -4251,13 +4253,38 @@ private fun TvBoxSearchResultsPage(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = item.siteName,
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = item.siteName,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (item.latencyMs > 0) {
+                                        val speedText = if (item.latencyMs >= 1000) {
+                                            String.format(java.util.Locale.US, "%.1fs", item.latencyMs / 1000f)
+                                        } else {
+                                            "${item.latencyMs}ms"
+                                        }
+                                        val speedColor = when {
+                                            item.latencyMs < 600 -> Color(0xFF2E9E5B)
+                                            item.latencyMs < 1500 -> Color(0xFFD9822B)
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                        Text(
+                                            text = speedText,
+                                            fontSize = 9.5.sp,
+                                            color = speedColor,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

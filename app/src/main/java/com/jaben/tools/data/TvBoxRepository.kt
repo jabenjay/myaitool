@@ -114,7 +114,10 @@ class TvBoxRepository(context: Context) {
     fun getActiveSubscriptionId(): String {
         val subs = getSubscriptions()
         val saved = prefs.getString(KEY_ACTIVE_SUB_ID, "").orEmpty()
-        return subs.firstOrNull { it.id == saved }?.id ?: subs.firstOrNull()?.id ?: PRESET_FANTAIYING_ID
+        return subs.firstOrNull { it.id == saved }?.id
+            ?: subs.firstOrNull { it.id == "builtin_gao" }?.id
+            ?: subs.firstOrNull()?.id
+            ?: "builtin_gao"
     }
 
     fun saveSubscriptionOrder(orderedIds: List<String>) {
@@ -646,8 +649,10 @@ class TvBoxRepository(context: Context) {
         return items.mapNotNull { item ->
             val score = scoreSearchRelevance(item, normKw)
             if (score > 0) item to score else null
-        }.sortedByDescending { it.second }
-            .map { it.first }
+        }.sortedWith(
+            compareByDescending<Pair<VodItem, Int>> { it.second }
+                .thenBy { if (it.first.latencyMs > 0) it.first.latencyMs else Int.MAX_VALUE }
+        ).map { it.first }
     }
 
     suspend fun searchSitesConcurrently(
@@ -698,10 +703,12 @@ class TvBoxRepository(context: Context) {
     suspend fun searchSite(site: TvBoxSite, keyword: String, page: Int = 1): List<VodItem> {
         if (!site.isHttpDirectSupported || !site.searchable) return emptyList()
         val wd = URLEncoder.encode(keyword.trim(), "UTF-8")
+        val startMs = System.currentTimeMillis()
         if (site.isAppYsV2) {
             val base = if (site.effectiveApi.endsWith("/")) site.effectiveApi else "${site.effectiveApi}/"
             val raw = runCatching { httpGetText("${base}search?text=$wd&pg=$page", 2_500, 3_500) }.getOrNull().orEmpty()
-            return parseVodList(raw, site)
+            val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+            return parseVodList(raw, site).map { it.copy(latencyMs = ms) }
         }
         // 先请求轻量的 ac=list（体积小、速度快且兼容性最高），存活但无结果时再回退 ac=videolist
         val firstRes = runCatching {
@@ -709,11 +716,15 @@ class TvBoxRepository(context: Context) {
         }
         val raw = firstRes.getOrNull() ?: return emptyList()
         val items = parseVodList(raw, site)
-        if (items.isNotEmpty()) return items
+        if (items.isNotEmpty()) {
+            val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+            return items.map { it.copy(latencyMs = ms) }
+        }
         val vlRaw = runCatching {
             httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 2_500, 3_500)
         }.getOrNull().orEmpty()
-        return parseVodList(vlRaw, site)
+        val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
+        return parseVodList(vlRaw, site).map { it.copy(latencyMs = ms) }
     }
 
     suspend fun fetchVodDetail(site: TvBoxSite, vodId: String): VodDetail {

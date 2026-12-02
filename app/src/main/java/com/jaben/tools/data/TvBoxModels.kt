@@ -79,7 +79,8 @@ data class VodItem(
     val vodContent: String = "",
     val typeName: String = "",
     val siteKey: String = "",
-    val siteName: String = ""
+    val siteName: String = "",
+    val latencyMs: Int = -1
 )
 
 data class VodEpisode(

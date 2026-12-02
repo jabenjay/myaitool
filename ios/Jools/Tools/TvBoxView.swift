@@ -1518,7 +1518,9 @@ struct TvBoxView: View {
         parsedConfig = cfg
         for s in cfg.sites { knownSitesByKey[s.key] = s }
         let saved = preferFirstSite ? "" : repo.savedActiveSiteKey()
-        let savedSite = !saved.isEmpty ? cfg.sites.first(where: { $0.key == saved }) : nil
+        let doubanDefault = cfg.sites.first(where: { $0.name.contains("豆瓣 | 搜索·插件") })
+            ?? cfg.sites.first(where: { $0.name.contains("豆瓣") })
+        let savedSite = !saved.isEmpty ? cfg.sites.first(where: { $0.key == saved }) : doubanDefault
         let preferred = savedSite ?? cfg.sites.first
         let orderedHttpSites = cfg.sites.filter { $0.isHttpDirectSupported }
         guard !orderedHttpSites.isEmpty || savedSite != nil else {
@@ -1813,10 +1815,23 @@ struct TvBoxView: View {
                                         .font(.system(size: 12.5, weight: .semibold))
                                         .foregroundColor(.primary)
                                         .lineLimit(1)
-                                    Text(item.siteName.isEmpty ? item.siteKey : item.siteName)
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(.accentColor)
-                                        .lineLimit(1)
+                                    HStack(spacing: 4) {
+                                        Text(item.siteName.isEmpty ? item.siteKey : item.siteName)
+                                            .font(.system(size: 10.5))
+                                            .foregroundColor(.accentColor)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 2)
+                                        if item.latencyMs > 0 {
+                                            let speedText = item.latencyMs >= 1000
+                                                ? String(format: "%.1fs", Double(item.latencyMs) / 1000.0)
+                                                : "\(item.latencyMs)ms"
+                                            let speedColor: Color = item.latencyMs < 600 ? .green : (item.latencyMs < 1500 ? .orange : .secondary)
+                                            Text(speedText)
+                                                .font(.system(size: 9.5, weight: .medium))
+                                                .foregroundColor(speedColor)
+                                                .lineLimit(1)
+                                        }
+                                    }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }

@@ -476,6 +476,139 @@ object NovelReaderManager {
         }
     }
 
+    fun importLocalBook(
+        context: Context,
+        title: String,
+        rawBytes: ByteArray,
+        isEpub: Boolean = false
+    ): NovelBookEntry? {
+        val cleanTitle = title.trim().ifBlank { "本地书籍" }
+        val bookId = makeBookId(cleanTitle, "local://$cleanTitle")
+        val chapters = mutableListOf<NovelChapterData>()
+
+        if (isEpub) {
+            runCatching {
+                val htmlEntries = linkedMapOf<String, String>()
+                java.util.zip.ZipInputStream(rawBytes.inputStream()).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val name = entry.name.lowercase(java.util.Locale.ROOT)
+                        if (!entry.isDirectory && (name.endsWith(".html") || name.endsWith(".xhtml") || name.endsWith(".htm"))) {
+                            val bytes = zis.readBytes()
+                            htmlEntries[entry.name] = bytes.toString(Charsets.UTF_8)
+                        }
+                        entry = zis.nextEntry
+                    }
+                }
+                val sortedKeys = htmlEntries.keys.sorted()
+                sortedKeys.forEachIndexed { idx, key ->
+                    val html = htmlEntries[key].orEmpty()
+                    val titleMatch = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(html)
+                    val chTitle = titleMatch?.groupValues?.getOrNull(1)
+                        ?.replace(Regex("<[^>]+>"), "")?.trim()
+                        ?.takeIf { it.isNotBlank() } ?: "第 ${idx + 1} 章"
+                    val plain = html
+                        .replace(Regex("<script[^>]*>.*?</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+                        .replace(Regex("<style[^>]*>.*?</style>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+                        .replace(Regex("<br\s*/?>|</p>|</div>|</h[1-6]>", RegexOption.IGNORE_CASE), "
+")
+                        .replace(Regex("<[^>]+>"), "")
+                        .replace("&nbsp;", " ")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&amp;", "&")
+                    val paras = plain.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    if (paras.isNotEmpty()) {
+                        chapters.add(
+                            NovelChapterData(
+                                url = "local://$bookId/ch_${chapters.size}",
+                                title = chTitle,
+                                paragraphs = paras,
+                                tocUrl = "local://$bookId/toc"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (chapters.isEmpty()) {
+            val utf8 = rawBytes.toString(Charsets.UTF_8)
+            val badCount = utf8.count { it == '\uFFFD' }
+            val text = if (badCount > utf8.length / 40) {
+                runCatching { String(rawBytes, Charset.forName("GB18030")) }.getOrDefault(utf8)
+            } else utf8
+
+            val lines = text.replace("
+", "
+").replace("", "
+").lines()
+            val chapterRegex = Regex("^\s*(第[0-9零一二三四五六七八九十百千万两]+[章节回卷集幕篇].*|Chapter\s+\d+.*|序章|楔子|尾声|番外.*)$")
+            var currentTitle = "正文"
+            val currentParas = mutableListOf<String>()
+            var currentChars = 0
+
+            fun flushChapter() {
+                if (currentParas.isNotEmpty()) {
+                    chapters.add(
+                        NovelChapterData(
+                            url = "local://$bookId/ch_${chapters.size}",
+                            title = currentTitle,
+                            paragraphs = currentParas.toList(),
+                            tocUrl = "local://$bookId/toc"
+                        )
+                    )
+                    currentParas.clear()
+                    currentChars = 0
+                }
+            }
+
+            for (rawLine in lines) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) continue
+                if (line.length <= 48 && chapterRegex.matches(line)) {
+                    flushChapter()
+                    currentTitle = line
+                } else {
+                    currentParas.add(line)
+                    currentChars += line.length
+                    if (currentChars >= 6000) {
+                        flushChapter()
+                        currentTitle = "第 ${chapters.size + 1} 节"
+                    }
+                }
+            }
+            flushChapter()
+        }
+
+        if (chapters.isEmpty()) return null
+        val linked = chapters.mapIndexed { idx, ch ->
+            ch.copy(
+                prevUrl = chapters.getOrNull(idx - 1)?.url,
+                nextUrl = chapters.getOrNull(idx + 1)?.url
+            )
+        }
+        val first = linked.first()
+        val entry = NovelBookEntry(
+            id = bookId,
+            bookTitle = cleanTitle,
+            sourceHost = "本地导入",
+            tocUrl = "local://$bookId/toc",
+            currentChapterUrl = first.url,
+            currentChapterTitle = first.title,
+            isFavorite = true,
+            cachedChapters = linked,
+            updatedAt = System.currentTimeMillis(),
+            coverUrl = "",
+            sourceUrl = "local://$bookId"
+        )
+        val current = getBookshelf(context).toMutableList()
+        current.removeAll { it.id == entry.id }
+        current.add(0, entry)
+        saveBookshelf(context, current)
+        return entry
+    }
+
     fun deleteBook(context: Context, bookId: String) {
         val list = getBookshelf(context).filterNot { it.id == bookId }
         saveBookshelf(context, list)

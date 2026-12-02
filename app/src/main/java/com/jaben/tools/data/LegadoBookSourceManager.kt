@@ -125,20 +125,22 @@ object LegadoBookSourceManager {
     private const val SOURCES_FILE = "legado_book_sources.json"
     private const val SAVED_IMPORTS_FILE = "legado_saved_imports.json"
 
-    const val DEFAULT_SUBSCRIPTION_URL = "https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json"
+    const val DEFAULT_SUBSCRIPTION_URL = "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json"
     private val FALLBACK_SUBSCRIPTION_URLS = listOf(
+        "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
+        "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yck-novel.json",
+        "https://raw.githubusercontent.com/liufuyou/read/main/sources/yck-novel.json",
         "https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
         "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
         "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
         "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
         "https://cdn.jsdmirror.com/gh/shidahuilang/shuyuan-bak@main/good.json",
-        "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
         "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan"
     )
 
     val PRESET_SUBSCRIPTIONS = listOf(
         LegadoPresetSubscription(
-            name = "默认书源",
+            name = "精选书源 (20260925)",
             urls = listOf(
                 "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
                 "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
@@ -427,7 +429,7 @@ object LegadoBookSourceManager {
         }
         val matchedPreset = PRESET_SUBSCRIPTIONS.firstOrNull { p -> p.urls.any { it == target } }
         val candidates = buildList {
-            if (target == DEFAULT_SUBSCRIPTION_URL || matchedPreset?.name == "默认书源") {
+            if (target == DEFAULT_SUBSCRIPTION_URL || matchedPreset?.name == "YCK 精选小说源 (267条)") {
                 FALLBACK_SUBSCRIPTION_URLS.forEach { if (it !in this) add(it) }
                 matchedPreset?.urls?.forEach { if (it !in this) add(it) }
             } else if (matchedPreset != null) {

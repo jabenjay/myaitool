@@ -26,7 +26,21 @@ struct LegadoReaderView: View {
     @State private var showLegadoSearchHistory = false
     @State private var legadoHistoryExpanded = false
     @State private var isSearching = false
+    @State private var hasSearched = false
     @State private var searchResults: [LegadoSearchBook] = []
+    @State private var showShelfAddMenu = false
+    @State private var showLocalBookImporter = false
+
+    private var isInSearchResultsPage: Bool {
+        selectedTab == 0 && (!searchResults.isEmpty || isSearching || hasSearched)
+    }
+
+    private func exitSearchResults() {
+        searchResults = []
+        searchQuery = ""
+        isSearching = false
+        hasSearched = false
+    }
     @State private var hotBoardKey: String = "yuepiao"
     @State private var hotBooks: [LegadoHotRankBook] = []
     @State private var isLoadingHotRank = false
@@ -103,6 +117,29 @@ struct LegadoReaderView: View {
         .joolsPageBackground(prefs)
         .navigationTitle("阅读")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(isInSearchResultsPage)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if isInSearchResultsPage {
+                    Button {
+                        exitSearchResults()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left")
+                            Text("书城")
+                        }
+                    }
+                }
+            }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                .onEnded { val in
+                    if isInSearchResultsPage && val.startLocation.x < 44 && val.translation.width > 64 && abs(val.translation.height) < 80 {
+                        exitSearchResults()
+                    }
+                }
+        )
         .onAppear {
             activeSourceName = LegadoBookSourceManager.shared.activeSourceName
             reloadBookshelf()
@@ -229,6 +266,32 @@ struct LegadoReaderView: View {
                 }
             )
         }
+        .confirmationDialog("添加书籍到书架", isPresented: $showShelfAddMenu, titleVisibility: .visible) {
+            Button("本地导入 (TXT)") {
+                showLocalBookImporter = true
+            }
+            Button("去书城找书") {
+                selectedTab = 0
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .fileImporter(
+            isPresented: $showLocalBookImporter,
+            allowedContentTypes: [.plainText],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let title = url.deletingPathExtension().lastPathComponent
+            if let data = try? Data(contentsOf: url),
+               let entry = NovelReaderManager.shared.importLocalTxtBook(title: title, data: data) {
+                reloadBookshelf()
+                toastMsg = "已导入《\(entry.bookTitle)》(\(entry.cachedChapters.count)章)"
+            } else {
+                toastMsg = "导入失败，请确认文件为 TXT 格式"
+            }
+        }
         .overlay(alignment: .bottom) {
             if let msg = toastMsg {
                 Text(msg)
@@ -284,8 +347,7 @@ struct LegadoReaderView: View {
                         }
                     if !searchQuery.isEmpty {
                         Button {
-                            searchQuery = ""
-                            searchResults = []
+                            exitSearchResults()
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundColor(.secondary)
@@ -472,11 +534,19 @@ struct LegadoReaderView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                 Spacer()
-                Button {
-                    reloadBookshelf()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14, weight: .semibold))
+                HStack(spacing: 14) {
+                    Button {
+                        showLocalBookImporter = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    Button {
+                        reloadBookshelf()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -690,7 +760,7 @@ struct LegadoReaderView: View {
             Image(systemName: "plus")
                 .font(.system(size: 16, weight: .medium))
                 .foregroundColor(.secondary.opacity(0.55))
-            Text("去书城")
+            Text("本地导入")
                 .font(.system(size: 10.5))
                 .foregroundColor(.secondary.opacity(0.65))
         }
@@ -702,7 +772,7 @@ struct LegadoReaderView: View {
                 .strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .onTapGesture { selectedTab = 0 }
+        .onTapGesture { showShelfAddMenu = true }
     }
 
     // MARK: - 书城详情与目录 Sheet
@@ -1424,6 +1494,7 @@ struct LegadoReaderView: View {
         legadoSearchHistory = LegadoBookSourceManager.shared.addSearchHistory(q)
         Task {
             isSearching = true
+            hasSearched = true
             let res = await LegadoBookSourceManager.shared.searchAllEnabled(sources: sources, keyword: q, threads: searchThreads)
             searchResults = res
             isSearching = false

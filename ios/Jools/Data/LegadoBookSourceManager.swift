@@ -123,20 +123,22 @@ struct LegadoSavedImport: Codable, Identifiable, Equatable {
 final class LegadoBookSourceManager {
     static let shared = LegadoBookSourceManager()
 
-    static let defaultSubscriptionUrl = "https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json"
+    static let defaultSubscriptionUrl = "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json"
     private let fallbackSubscriptionUrls = [
+        "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
+        "https://cdn.jsdelivr.net/gh/liufuyou/read@main/sources/yck-novel.json",
+        "https://raw.githubusercontent.com/liufuyou/read/main/sources/yck-novel.json",
         "https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
         "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
         "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
         "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
         "https://cdn.jsdmirror.com/gh/shidahuilang/shuyuan-bak@main/good.json",
-        "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
         "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan"
     ]
 
     static let presetSubscriptions: [LegadoPresetSubscription] = [
         LegadoPresetSubscription(
-            name: "默认书源",
+            name: "精选书源 (20260925)",
             urls: [
                 "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
                 "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
@@ -430,7 +432,7 @@ final class LegadoBookSourceManager {
         }
         let matchedPreset = Self.presetSubscriptions.first(where: { $0.urls.contains(target) })
         var candidates: [String] = []
-        if target == Self.defaultSubscriptionUrl || matchedPreset?.name == "默认书源" {
+        if target == Self.defaultSubscriptionUrl || matchedPreset?.name == "YCK 精选小说源 (267条)" {
             for u in fallbackSubscriptionUrls where !candidates.contains(u) { candidates.append(u) }
             for u in (matchedPreset?.urls ?? []) where !candidates.contains(u) { candidates.append(u) }
         } else if let mp = matchedPreset {

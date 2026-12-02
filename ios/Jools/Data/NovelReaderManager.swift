@@ -436,6 +436,85 @@ final class NovelReaderManager {
         saveBookshelf(list)
     }
 
+    func importLocalTxtBook(title: String, data: Data) -> NovelBookEntry? {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "本地书籍" : title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bookId = makeBookId(bookTitle: cleanTitle, url: "local://\(cleanTitle)")
+        var text = String(data: data, encoding: .utf8) ?? ""
+        if text.isEmpty {
+            let gbEnc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+            text = String(data: data, encoding: gbEnc) ?? ""
+        }
+        guard !text.isEmpty else { return nil }
+
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+        let chapterRegex = try? NSRegularExpression(pattern: "^\\s*(第[0-9零一二三四五六七八九十百千万两]+[章节回卷集幕篇].*|Chapter\\s+\\d+.*|序章|楔子|尾声|番外.*)$")
+
+        var rawChapters: [(title: String, paras: [String])] = []
+        var curTitle = "正文"
+        var curParas: [String] = []
+        var curChars = 0
+
+        func flush() {
+            if !curParas.isEmpty {
+                rawChapters.append((curTitle, curParas))
+                curParas = []
+                curChars = 0
+            }
+        }
+
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            let range = NSRange(location: 0, length: line.utf16.count)
+            if line.count <= 48, let rx = chapterRegex, rx.firstMatch(in: line, range: range) != nil {
+                flush()
+                curTitle = line
+            } else {
+                curParas.append(line)
+                curChars += line.count
+                if curChars >= 6000 {
+                    flush()
+                    curTitle = "第 \(rawChapters.count + 1) 节"
+                }
+            }
+        }
+        flush()
+        guard !rawChapters.isEmpty else { return nil }
+
+        let chapters: [NovelChapterData] = rawChapters.enumerated().map { idx, item in
+            let url = "local://\(bookId)/ch_\(idx)"
+            let prev = idx > 0 ? "local://\(bookId)/ch_\(idx - 1)" : nil
+            let next = idx + 1 < rawChapters.count ? "local://\(bookId)/ch_\(idx + 1)" : nil
+            return NovelChapterData(
+                url: url,
+                title: item.title,
+                paragraphs: item.paras,
+                prevUrl: prev,
+                nextUrl: next,
+                tocUrl: "local://\(bookId)/toc"
+            )
+        }
+        let first = chapters[0]
+        let entry = NovelBookEntry(
+            id: bookId,
+            bookTitle: cleanTitle,
+            sourceHost: "本地导入",
+            tocUrl: "local://\(bookId)/toc",
+            currentChapterUrl: first.url,
+            currentChapterTitle: first.title,
+            isFavorite: true,
+            cachedChapters: chapters,
+            updatedAt: Date().timeIntervalSince1970,
+            coverUrl: nil,
+            sourceUrl: "local://\(bookId)"
+        )
+        var list = getBookshelf()
+        list.removeAll { $0.id == entry.id }
+        list.insert(entry, at: 0)
+        saveBookshelf(list)
+        return entry
+    }
+
     func deleteBook(bookId: String) {
         let list = getBookshelf().filter { $0.id != bookId }
         saveBookshelf(list)
