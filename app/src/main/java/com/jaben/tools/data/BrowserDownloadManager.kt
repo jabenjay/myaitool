@@ -50,6 +50,7 @@ data class DownloadTaskItem(
     val status: DownloadStatus = DownloadStatus.DOWNLOADING,
     val savedUri: String? = null,
     val errorMessage: String? = null,
+    val speedBytesPerSec: Long = 0L,
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
@@ -60,6 +61,23 @@ class BrowserDownloadManager(
     private val prefs = context.getSharedPreferences("toolbox_downloads", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = mutableMapOf<String, Job>()
+    private val speedSamples = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    private fun computeSpeed(taskId: String, downloadedBytes: Long, prevSpeed: Long): Long {
+        val now = System.currentTimeMillis()
+        val prev = speedSamples[taskId]
+        if (prev == null) {
+            speedSamples[taskId] = now to downloadedBytes
+            return prevSpeed
+        }
+        val dt = now - prev.first
+        if (dt >= 400L) {
+            val spd = (((downloadedBytes - prev.second) * 1000L) / dt).coerceAtLeast(0L)
+            speedSamples[taskId] = now to downloadedBytes
+            return spd
+        }
+        return prevSpeed
+    }
 
     private val _items = MutableStateFlow(loadHistory())
     val items: StateFlow<List<DownloadTaskItem>> = _items.asStateFlow()
@@ -280,7 +298,7 @@ class BrowserDownloadManager(
                                 val now = System.currentTimeMillis()
                                 if (now - lastUiUpdate >= 180L) {
                                     lastUiUpdate = now
-                                    updateItem(item.id) { it.copy(downloadedBytes = downloaded) }
+                                    updateItem(item.id) { it.copy(downloadedBytes = downloaded, speedBytesPerSec = computeSpeed(item.id, downloaded, it.speedBytesPerSec)) }
                                 }
                             }
                         }
@@ -306,6 +324,7 @@ class BrowserDownloadManager(
                         subFolder = finalSub,
                         downloadedBytes = tempFile.length(),
                         totalBytes = if (looksLikeM3u8 || total <= 0) tempFile.length() else total,
+                        speedBytesPerSec = 0L,
                         status = DownloadStatus.COMPLETED,
                         savedUri = savedUri.toString()
                     )
@@ -539,7 +558,11 @@ class BrowserDownloadManager(
                 downloadedBytes += segBytes.size
                 val estTotal = ((downloadedBytes.toDouble() / (idx + 1).toDouble()) * totalSegs).toLong()
                 updateItem(taskId) {
-                    it.copy(downloadedBytes = downloadedBytes, totalBytes = maxOf(estTotal, downloadedBytes))
+                    it.copy(
+                        downloadedBytes = downloadedBytes,
+                        totalBytes = maxOf(estTotal, downloadedBytes),
+                        speedBytesPerSec = computeSpeed(taskId, downloadedBytes, it.speedBytesPerSec)
+                    )
                 }
             }
         }

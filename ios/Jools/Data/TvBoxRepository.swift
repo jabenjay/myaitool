@@ -360,7 +360,26 @@ final class TvBoxRepository: ObservableObject {
         }
     }
 
-    private func rankSearchResults(_ items: [VodItem], normKw: String) -> [VodItem] {
+    private func rankSearchResults(_ rawItems: [VodItem], normKw: String) -> [VodItem] {
+        var bestPicByTitle: [String: String] = [:]
+        for item in rawItems {
+            let k = normalizeSearchText(item.vodName)
+            let p = item.vodPic.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty && !p.isEmpty && bestPicByTitle[k] == nil {
+                bestPicByTitle[k] = p
+            }
+        }
+        let items = rawItems.map { item -> VodItem in
+            if item.vodPic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let sharedPic = bestPicByTitle[normalizeSearchText(item.vodName)] {
+                return VodItem(
+                    vodId: item.vodId, vodName: item.vodName, vodPic: sharedPic,
+                    vodRemarks: item.vodRemarks, vodYear: item.vodYear, vodArea: item.vodArea,
+                    vodContent: item.vodContent, siteKey: item.siteKey, siteName: item.siteName
+                )
+            }
+            return item
+        }
         guard !normKw.isEmpty else { return items }
         return items.compactMap { item -> (VodItem, Int)? in
             let score = scoreSearchRelevance(item: item, normKw: normKw)
@@ -579,14 +598,52 @@ final class TvBoxRepository: ObservableObject {
         }
     }
 
+    func fetchPosterData(urlStr: String) async -> Data? {
+        var clean = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        if clean.hasPrefix("//") { clean = "https:" + clean }
+        let candidates: [String]
+        if clean.lowercased().hasPrefix("http://") {
+            candidates = ["https://" + clean.dropFirst(7), clean]
+        } else if clean.lowercased().hasPrefix("https://") {
+            candidates = [clean, "http://" + clean.dropFirst(8)]
+        } else {
+            candidates = [clean]
+        }
+        for cand in candidates {
+            guard let url = makeURL(cand) else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 8)
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+            let host = (url.host ?? "").lowercased()
+            let referer = host.contains("douban") ? "https://movie.douban.com/" : "\(url.scheme ?? "https")://\(url.host ?? "")/"
+            req.setValue(referer, forHTTPHeaderField: "Referer")
+            if let (data, resp) = try? await tvBoxSession.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               !data.isEmpty {
+                return data
+            }
+        }
+        return nil
+    }
+
+    private func decodeTextData(_ data: Data) -> String {
+        if let utf8 = String(data: data, encoding: .utf8) {
+            return utf8.replacingOccurrences(of: "\u{FEFF}", with: "")
+        }
+        let gbkEnc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        if let gbk = String(data: data, encoding: gbkEnc) {
+            return gbk.replacingOccurrences(of: "\u{FEFF}", with: "")
+        }
+        return String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\u{FEFF}", with: "")
+    }
+
     private func httpGetText(urlStr: String, timeout: TimeInterval = 10) async throws -> String {
         let data = try await httpGetData(urlStr: urlStr, timeout: timeout)
-        let str = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-        return str.replacingOccurrences(of: "\u{FEFF}", with: "")
+        return decodeTextData(data)
     }
 
     private func decodeTvBoxConfig(data: Data) -> String {
-        let rawStr = (String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self))
+        let rawStr = decodeTextData(data)
             .replacingOccurrences(of: "\u{FEFF}", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -681,10 +738,26 @@ final class TvBoxRepository: ObservableObject {
         while i < chars.count {
             let c = chars[i]
             if inString {
-                out.append(c)
-                if escape { escape = false }
-                else if c == "\\" { escape = true }
-                else if c == "\"" { inString = false }
+                if escape {
+                    out.append(c)
+                    escape = false
+                } else if c == "\\" {
+                    out.append(c)
+                    escape = true
+                } else if c == "\"" {
+                    out.append(c)
+                    inString = false
+                } else if c == "\n" {
+                    out.append("\\n")
+                } else if c == "\r" {
+                    out.append("\\r")
+                } else if c == "\t" {
+                    out.append("\\t")
+                } else if let ascii = c.asciiValue, ascii < 0x20 {
+                    // 跳过未转义的控制字符
+                } else {
+                    out.append(c)
+                }
                 i += 1
                 continue
             }
@@ -707,6 +780,17 @@ final class TvBoxRepository: ObservableObject {
                     continue
                 }
             }
+            // 去除尾随逗号 (trailing comma before } or ])
+            if c == "," {
+                var j = i + 1
+                while j < chars.count && (chars[j] == " " || chars[j] == "\t" || chars[j] == "\n" || chars[j] == "\r") {
+                    j += 1
+                }
+                if j < chars.count && (chars[j] == "}" || chars[j] == "]") {
+                    i += 1
+                    continue
+                }
+            }
             out.append(c)
             i += 1
         }
@@ -714,8 +798,12 @@ final class TvBoxRepository: ObservableObject {
     }
 
     private func parseTvBoxJSON(_ text: String) throws -> TvBoxParsedConfig {
-        guard let data = text.data(using: .utf8),
-              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        var sanitized = stripJSONComments(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sanitized.hasPrefix("{"), let firstBrace = sanitized.firstIndex(of: "{"), let lastBrace = sanitized.lastIndex(of: "}") , firstBrace < lastBrace {
+            sanitized = String(sanitized[firstBrace...lastBrace])
+        }
+        guard let data = sanitized.data(using: .utf8),
+              let obj = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) as? [String: Any] else {
             throw NSError(domain: "TvBox", code: -2, userInfo: [NSLocalizedDescriptionKey: "配置 JSON 解析失败"])
         }
 

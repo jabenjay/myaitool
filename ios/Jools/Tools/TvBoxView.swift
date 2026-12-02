@@ -94,7 +94,7 @@ struct TvBoxView: View {
                     }
                     .navigationTitle(selectedDetail?.item.vodName ?? "影视")
                     .navigationBarTitleDisplayMode(.inline)
-                    .navigationBarBackButtonHidden(isShowingSearchResults && selectedDetail == nil && homeTab == 0)
+                    .navigationBarBackButtonHidden((selectedDetail != nil) || (isShowingSearchResults && homeTab == 0))
                     .toolbar { toolbarContent }
                 )
             )
@@ -210,7 +210,24 @@ struct TvBoxView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        if isShowingSearchResults && selectedDetail == nil && homeTab == 0 {
+        if selectedDetail != nil {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button {
+                    selectedDetail = nil
+                    player.pause()
+                    resolvedStreamURL = ""
+                    sniffingURL = nil
+                    danmakuComments = []
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text(isShowingSearchResults ? "搜索结果" : "影视库")
+                            .font(.system(size: 16))
+                    }
+                }
+            }
+        } else if isShowingSearchResults && homeTab == 0 {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button {
                     isShowingSearchResults = false
@@ -753,7 +770,7 @@ struct TvBoxView: View {
                                         Color(.secondarySystemBackground)
                                             .aspectRatio(0.72, contentMode: .fit)
                                             .overlay(
-                                                TvBoxPosterImageView(urlString: item.vodPic)
+                                                TvBoxPosterImageView(urlString: item.vodPic, title: item.vodName)
                                             )
                                             .clipped()
                                             .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -1021,11 +1038,12 @@ struct TvBoxView: View {
                         } label: {
                             Group {
                                 if isBuffering {
-                                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: false)) { tl in
-                                        let deg = (tl.date.timeIntervalSinceReferenceDate * 360.0).truncatingRemainder(dividingBy: 360.0)
-                                        Image(systemName: "arrow.clockwise")
-                                            .font(.system(size: fullscreenMode ? 24 : 17, weight: .semibold))
-                                            .foregroundColor(.white)
+                                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { tl in
+                                        let deg = (tl.date.timeIntervalSinceReferenceDate * 420.0).truncatingRemainder(dividingBy: 360.0)
+                                        Circle()
+                                            .trim(from: 0.14, to: 0.90)
+                                            .stroke(Color.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                            .frame(width: fullscreenMode ? 24 : 18, height: fullscreenMode ? 24 : 18)
                                             .rotationEffect(.degrees(deg))
                                     }
                                 } else {
@@ -1772,7 +1790,7 @@ struct TvBoxView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     ZStack(alignment: .bottomLeading) {
-                                        TvBoxPosterImageView(urlString: item.vodPic)
+                                        TvBoxPosterImageView(urlString: item.vodPic, title: item.vodName)
                                             .frame(height: 156)
                                             .frame(maxWidth: .infinity)
                                             .clipped()
@@ -2691,6 +2709,7 @@ private final class TvBoxPosterCache {
 
 private struct TvBoxPosterImageView: View {
     let urlString: String
+    var title: String = ""
     @State private var image: UIImage? = nil
 
     var body: some View {
@@ -2704,22 +2723,30 @@ private struct TvBoxPosterImageView: View {
                     .overlay(Image(systemName: "film").foregroundColor(.secondary))
             }
         }
-        .task(id: urlString) {
+        .task(id: "\(urlString)|\(title)") {
+            image = nil
             let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            if let cached = TvBoxPosterCache.shared.object(forKey: trimmed as NSString) {
+            let cacheKey = (!trimmed.isEmpty ? trimmed : "title:\(title)") as NSString
+            if let cached = TvBoxPosterCache.shared.object(forKey: cacheKey) {
                 image = cached
                 return
             }
-            guard let url = URL(string: trimmed) else { return }
-            var req = URLRequest(url: url, timeoutInterval: 10)
-            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-            req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-               let uiImg = UIImage(data: data) {
-                TvBoxPosterCache.shared.setObject(uiImg, forKey: trimmed as NSString)
+            if !trimmed.isEmpty,
+               let data = await TvBoxRepository.shared.fetchPosterData(urlStr: trimmed),
+               let uiImg = UIImage(data: data), uiImg.size.width >= 16, uiImg.size.height >= 16 {
+                TvBoxPosterCache.shared.setObject(uiImg, forKey: cacheKey)
                 image = uiImg
+                return
+            }
+            let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanTitle.isEmpty {
+                let suggestions = await TvBoxRepository.shared.searchDoubanSuggest(query: cleanTitle)
+                if let pic = suggestions.first(where: { !$0.vodPic.isEmpty })?.vodPic,
+                   let data = await TvBoxRepository.shared.fetchPosterData(urlStr: pic),
+                   let uiImg = UIImage(data: data), uiImg.size.width >= 16, uiImg.size.height >= 16 {
+                    TvBoxPosterCache.shared.setObject(uiImg, forKey: cacheKey)
+                    image = uiImg
+                }
             }
         }
     }
@@ -2981,6 +3008,31 @@ private struct TvBoxEpisodeDownloadSheet: View {
 }
 
 private struct TvBoxDownloadedTabView: View {
+    private static func formatByteCount(_ b: Int64) -> String {
+        if b >= 1024 * 1024 * 1024 {
+            return String(format: "%.2f GB", Double(b) / (1024.0 * 1024.0 * 1024.0))
+        } else if b >= 1024 * 1024 {
+            return String(format: "%.1f MB", Double(b) / (1024.0 * 1024.0))
+        } else if b >= 1024 {
+            return String(format: "%.0f KB", Double(b) / 1024.0)
+        }
+        return "\(b) B"
+    }
+
+    private static func formatBytesMeta(_ item: BrowserDownloadItem) -> String {
+        var parts: [String] = []
+        if item.status == .completed && item.totalBytes > 0 {
+            parts.append(formatByteCount(item.totalBytes))
+        } else if item.totalBytes > 0 {
+            parts.append("\(formatByteCount(item.downloadedBytes)) / \(formatByteCount(item.totalBytes))")
+        } else if item.downloadedBytes > 0 {
+            parts.append(formatByteCount(item.downloadedBytes))
+        }
+        if item.status == .downloading && item.speedBytesPerSec > 0 {
+            parts.append("\(formatByteCount(item.speedBytesPerSec))/s")
+        }
+        return parts.joined(separator: " · ")
+    }
     let items: [BrowserDownloadItem]
     @ObservedObject var danmakuMgr: TvBoxDanmakuManager
     @ObservedObject var downloadMgr: BrowserDownloadManager
@@ -3035,9 +3087,19 @@ private struct TvBoxDownloadedTabView: View {
                                         .foregroundColor(.primary)
                                         .lineLimit(1)
                                     HStack(spacing: 6) {
-                                        Text(item.status == .completed ? "已完成" : (item.status == .downloading ? "下载中" : "未完成"))
+                                        let pctText = (item.status == .downloading && item.totalBytes > 0)
+                                            ? " \(Int((item.progress * 100).rounded()))%"
+                                            : ""
+                                        Text(item.status == .completed ? "已完成" : (item.status == .downloading ? "下载中\(pctText)" : "未完成"))
                                             .font(.system(size: 11.5))
                                             .foregroundColor(isDone ? .accentColor : .secondary)
+                                        let sizeLabel = Self.formatBytesMeta(item)
+                                        if !sizeLabel.isEmpty {
+                                            Text(sizeLabel)
+                                                .font(.system(size: 11))
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                        }
                                         if hasDm {
                                             Text("含弹幕")
                                                 .font(.system(size: 10, weight: .medium))
@@ -3046,6 +3108,15 @@ private struct TvBoxDownloadedTabView: View {
                                                 .background(Color.accentColor.opacity(0.15))
                                                 .foregroundColor(.accentColor)
                                                 .clipShape(RoundedRectangle(cornerRadius: 5))
+                                        }
+                                    }
+                                    if item.status == .downloading {
+                                        if item.totalBytes > 0 {
+                                            ProgressView(value: min(max(item.progress, 0), 1))
+                                                .progressViewStyle(.linear)
+                                        } else {
+                                            ProgressView()
+                                                .progressViewStyle(.linear)
                                         }
                                     }
                                 }

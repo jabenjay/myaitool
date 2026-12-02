@@ -225,29 +225,66 @@ private fun TvBoxPosterImage(
     contentDescription: String?,
     modifier: Modifier = Modifier
 ) {
-    var bmp by remember(url) { mutableStateOf(if (url.isNotBlank()) tvBoxImageCache.get(url) else null) }
-    LaunchedEffect(url) {
-        if (url.isNotBlank() && bmp == null) {
+    val cacheKey = url.ifBlank { "title:${contentDescription.orEmpty()}" }
+    var bmp by remember(cacheKey) { mutableStateOf(if (cacheKey.isNotBlank()) tvBoxImageCache.get(cacheKey) else null) }
+    LaunchedEffect(cacheKey) {
+        if (bmp == null) {
             val loaded = withContext(Dispatchers.IO) {
-                runCatching {
-                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                        instanceFollowRedirects = true
-                        connectTimeout = 8_000
-                        readTimeout = 10_000
-                        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-                        setRequestProperty("Referer", "https://movie.douban.com/")
+                fun fetchBmp(raw: String): android.graphics.Bitmap? {
+                    var clean = raw.trim()
+                    if (clean.isBlank()) return null
+                    if (clean.startsWith("//")) clean = "https:$clean"
+                    val tries = if (clean.startsWith("http://", ignoreCase = true)) {
+                        listOf("https://" + clean.drop(7), clean)
+                    } else listOf(clean)
+                    for (cand in tries) {
+                        val b = runCatching {
+                            val parsed = URL(cand)
+                            val host = parsed.host.lowercase()
+                            val ref = if (host.contains("douban")) "https://movie.douban.com/" else "${parsed.protocol}://${parsed.host}/"
+                            val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                                instanceFollowRedirects = true
+                                connectTimeout = 8_000
+                                readTimeout = 10_000
+                                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                                setRequestProperty("Referer", ref)
+                            }
+                            try {
+                                if (conn.responseCode in 200..299) {
+                                    conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                                } else null
+                            } finally {
+                                conn.disconnect()
+                            }
+                        }.getOrNull()
+                        if (b != null && b.width >= 16 && b.height >= 16) return b
                     }
-                    try {
-                        if (conn.responseCode in 200..299) {
-                            conn.inputStream.use { BitmapFactory.decodeStream(it) }
-                        } else null
-                    } finally {
-                        conn.disconnect()
+                    return null
+                }
+                var img = fetchBmp(url)
+                if (img == null && !contentDescription.isNullOrBlank()) {
+                    val suggestUrl = "https://movie.douban.com/j/subject_suggest?q=${java.net.URLEncoder.encode(contentDescription.trim(), "UTF-8")}"
+                    val dbImgUrl = runCatching {
+                        val conn = (URL(suggestUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 5_000
+                            readTimeout = 6_000
+                            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                            setRequestProperty("Referer", "https://movie.douban.com/")
+                        }
+                        val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
+                        val arr = org.json.JSONArray(jsonStr)
+                        (0 until arr.length()).firstNotNullOfOrNull { idx ->
+                            arr.optJSONObject(idx)?.optString("img")?.trim()?.takeIf { it.startsWith("http") }
+                        }
+                    }.getOrNull()
+                    if (!dbImgUrl.isNullOrBlank()) {
+                        img = fetchBmp(dbImgUrl)
                     }
-                }.getOrNull()
+                }
+                img
             }
             if (loaded != null) {
-                tvBoxImageCache.put(url, loaded)
+                tvBoxImageCache.put(cacheKey, loaded)
                 bmp = loaded
             }
         }
@@ -2326,23 +2363,10 @@ private fun TvBoxPlayerSection(
                             .background(Color.Black.copy(alpha = 0.5f))
                     ) {
                         if (isBuffering) {
-                            val spinTransition = rememberInfiniteTransition(label = "bufferingSpin")
-                            val spinAngle by spinTransition.animateFloat(
-                                initialValue = 0f,
-                                targetValue = 360f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(durationMillis = 900, easing = LinearEasing),
-                                    repeatMode = RepeatMode.Restart
-                                ),
-                                label = "spinAngle"
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "加载中",
-                                tint = Color.White,
-                                modifier = Modifier
-                                    .size(if (isFullscreen) 30.dp else 22.dp)
-                                    .graphicsLayer { rotationZ = spinAngle }
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(if (isFullscreen) 26.dp else 20.dp)
                             )
                         } else {
                             Icon(
@@ -3937,10 +3961,34 @@ private fun TvBoxDownloadedTab(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val sizeText = buildString {
+                                    fun fmtBytes(b: Long): String = when {
+                                        b >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
+                                        b >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0))
+                                        b >= 1024L -> String.format(Locale.US, "%.0f KB", b / 1024.0)
+                                        else -> "${b} B"
+                                    }
+                                    if (item.downloadedBytes > 0L || item.totalBytes > 0L) {
+                                        if (item.status == DownloadStatus.COMPLETED && item.totalBytes > 0L) {
+                                            append(fmtBytes(item.totalBytes))
+                                        } else if (item.totalBytes > 0L) {
+                                            append("${fmtBytes(item.downloadedBytes)} / ${fmtBytes(item.totalBytes)}")
+                                        } else {
+                                            append(fmtBytes(item.downloadedBytes))
+                                        }
+                                    }
+                                    if (item.status == DownloadStatus.DOWNLOADING && item.speedBytesPerSec > 0L) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("${fmtBytes(item.speedBytesPerSec)}/s")
+                                    }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     val statusText = when (item.status) {
                                         DownloadStatus.COMPLETED -> "已完成"
-                                        DownloadStatus.DOWNLOADING -> "下载中"
+                                        DownloadStatus.DOWNLOADING -> if (item.totalBytes > 0L) {
+                                            val pct = ((item.downloadedBytes * 100L) / item.totalBytes).coerceIn(0L, 100L)
+                                            "下载中 $pct%"
+                                        } else "下载中"
                                         DownloadStatus.FAILED -> "下载失败"
                                         DownloadStatus.CANCELLED -> "已取消"
                                     }
@@ -3949,6 +3997,15 @@ private fun TvBoxDownloadedTab(
                                         fontSize = 11.5.sp,
                                         color = if (isDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (sizeText.isNotBlank()) {
+                                        Text(
+                                            text = sizeText,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     if (hasDm) {
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
@@ -3961,6 +4018,19 @@ private fun TvBoxDownloadedTab(
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
+                                    }
+                                }
+                                if (item.status == DownloadStatus.DOWNLOADING) {
+                                    if (item.totalBytes > 0L) {
+                                        val frac = (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                        LinearProgressIndicator(
+                                            progress = { frac },
+                                            modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(RoundedCornerShape(2.dp))
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(RoundedCornerShape(2.dp))
+                                        )
                                     }
                                 }
                             }

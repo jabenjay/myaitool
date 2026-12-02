@@ -1,5 +1,6 @@
 import Foundation
 import CommonCrypto
+import AVFoundation
 
 enum BrowserDownloadStatus: String, Codable {
     case downloading
@@ -21,6 +22,57 @@ struct BrowserDownloadItem: Identifiable, Codable, Equatable {
     var createdAt: TimeInterval
     var errorMessage: String?
     var importedToUnsignedIpa: Bool = false
+    var speedBytesPerSec: Int64 = 0
+
+    init(
+        id: String = UUID().uuidString,
+        fileName: String,
+        sourceUrl: String,
+        mimeType: String,
+        status: BrowserDownloadStatus,
+        progress: Double,
+        downloadedBytes: Int64,
+        totalBytes: Int64,
+        localFileName: String? = nil,
+        customSavedPath: String? = nil,
+        createdAt: TimeInterval,
+        errorMessage: String? = nil,
+        importedToUnsignedIpa: Bool = false,
+        speedBytesPerSec: Int64 = 0
+    ) {
+        self.id = id
+        self.fileName = fileName
+        self.sourceUrl = sourceUrl
+        self.mimeType = mimeType
+        self.status = status
+        self.progress = progress
+        self.downloadedBytes = downloadedBytes
+        self.totalBytes = totalBytes
+        self.localFileName = localFileName
+        self.customSavedPath = customSavedPath
+        self.createdAt = createdAt
+        self.errorMessage = errorMessage
+        self.importedToUnsignedIpa = importedToUnsignedIpa
+        self.speedBytesPerSec = speedBytesPerSec
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        fileName = try c.decode(String.self, forKey: .fileName)
+        sourceUrl = try c.decode(String.self, forKey: .sourceUrl)
+        mimeType = try c.decode(String.self, forKey: .mimeType)
+        status = try c.decode(BrowserDownloadStatus.self, forKey: .status)
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        downloadedBytes = try c.decodeIfPresent(Int64.self, forKey: .downloadedBytes) ?? 0
+        totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes) ?? -1
+        localFileName = try c.decodeIfPresent(String.self, forKey: .localFileName)
+        customSavedPath = try c.decodeIfPresent(String.self, forKey: .customSavedPath)
+        createdAt = try c.decodeIfPresent(TimeInterval.self, forKey: .createdAt) ?? Date().timeIntervalSince1970
+        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        importedToUnsignedIpa = try c.decodeIfPresent(Bool.self, forKey: .importedToUnsignedIpa) ?? false
+        speedBytesPerSec = try c.decodeIfPresent(Int64.self, forKey: .speedBytesPerSec) ?? 0
+    }
 }
 
 @MainActor
@@ -36,6 +88,7 @@ final class BrowserDownloadManager: ObservableObject {
     }
     private var metaURL: URL { downloadsDir.appendingPathComponent("downloads_meta.json") }
     private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var speedSamples: [String: (time: Date, bytes: Int64)] = [:]
 
     private init() {
         ensureDir()
@@ -264,28 +317,38 @@ final class BrowserDownloadManager: ObservableObject {
                             destURL: destURL
                         )
                         received = (try? fm.attributesOfItem(atPath: destURL.path)[.size] as? NSNumber)?.int64Value ?? 0
-                        if !hlsInfo.isFmp4 && resolvedName.lowercased().hasSuffix(".m3u8") {
-                            let tsName = (resolvedName as NSString).deletingPathExtension + ".ts"
-                            let newDest = targetDir.appendingPathComponent(
+                        if !hlsInfo.isFmp4 {
+                            let baseName = (resolvedName as NSString).deletingPathExtension
+                            let mp4Name = baseName + ".mp4"
+                            let tmpTs = fm.temporaryDirectory.appendingPathComponent("hls_\(id).ts")
+                            try? fm.removeItem(at: tmpTs)
+                            try? fm.moveItem(at: destURL, to: tmpTs)
+                            let mp4Dest = targetDir.appendingPathComponent(
                                 (customDirURL != nil || targetDir != downloadsDir)
-                                ? tsName
-                                : "\(Int(Date().timeIntervalSince1970))_\(tsName)"
+                                ? mp4Name
+                                : "\(Int(Date().timeIntervalSince1970))_\(mp4Name)"
                             )
-                            try? fm.removeItem(at: newDest)
-                            try? fm.moveItem(at: destURL, to: newDest)
-                            resolvedName = tsName
-                            destURLToClean = newDest
-                        } else if !hlsInfo.isFmp4 && resolvedName.lowercased().hasSuffix(".mp4") {
-                            let tsName = (resolvedName as NSString).deletingPathExtension + ".ts"
-                            let newDest = targetDir.appendingPathComponent(
-                                (customDirURL != nil || targetDir != downloadsDir)
-                                ? tsName
-                                : "\(Int(Date().timeIntervalSince1970))_\(tsName)"
-                            )
-                            try? fm.removeItem(at: newDest)
-                            try? fm.moveItem(at: destURL, to: newDest)
-                            resolvedName = tsName
-                            destURLToClean = newDest
+                            try? fm.removeItem(at: mp4Dest)
+                            let converted = await remuxTsToMp4(tsURL: tmpTs, mp4URL: mp4Dest)
+                            if converted,
+                               let sz = (try? fm.attributesOfItem(atPath: mp4Dest.path)[.size] as? NSNumber)?.int64Value,
+                               sz > 1024 {
+                                try? fm.removeItem(at: tmpTs)
+                                received = sz
+                                resolvedName = mp4Name
+                                destURLToClean = mp4Dest
+                            } else {
+                                let tsName = baseName + ".ts"
+                                let tsDest = targetDir.appendingPathComponent(
+                                    (customDirURL != nil || targetDir != downloadsDir)
+                                    ? tsName
+                                    : "\(Int(Date().timeIntervalSince1970))_\(tsName)"
+                                )
+                                try? fm.removeItem(at: tsDest)
+                                try? fm.moveItem(at: tmpTs, to: tsDest)
+                                resolvedName = tsName
+                                destURLToClean = tsDest
+                            }
                         }
                     } else if !buffer.isEmpty {
                         try handle.write(contentsOf: buffer)
@@ -523,10 +586,42 @@ final class BrowserDownloadManager: ObservableObject {
 
     private func updateProgress(id: String, downloaded: Int64, total: Int64, fileName: String) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        let now = Date()
+        if let prev = speedSamples[id] {
+            let dt = now.timeIntervalSince(prev.time)
+            if dt >= 0.4 {
+                items[idx].speedBytesPerSec = max(0, Int64(Double(downloaded - prev.bytes) / dt))
+                speedSamples[id] = (now, downloaded)
+            }
+        } else {
+            speedSamples[id] = (now, downloaded)
+        }
         items[idx].fileName = fileName
         items[idx].downloadedBytes = downloaded
         items[idx].totalBytes = total
         items[idx].progress = total > 0 ? min(1.0, Double(downloaded) / Double(total)) : 0
+    }
+
+    private func remuxTsToMp4(tsURL: URL, mp4URL: URL) async -> Bool {
+        let asset = AVURLAsset(url: tsURL)
+        let presets = [AVAssetExportPresetPassthrough, AVAssetExportPresetHighestQuality]
+        for preset in presets {
+            guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
+            guard exporter.supportedFileTypes.contains(.mp4) else { continue }
+            exporter.outputURL = mp4URL
+            exporter.outputFileType = .mp4
+            exporter.shouldOptimizeForNetworkUse = true
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                exporter.exportAsynchronously {
+                    cont.resume()
+                }
+            }
+            if exporter.status == .completed {
+                return true
+            }
+            try? fm.removeItem(at: mp4URL)
+        }
+        return false
     }
 
 
