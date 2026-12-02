@@ -164,7 +164,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.jaben.tools.data.DanmakuAnimeResult
@@ -332,11 +335,21 @@ fun TvBoxScreen(
     val repo = remember { TvBoxRepository(context) }
     val danmakuMgr = remember { TvBoxDanmakuManager(context) }
     val sharedExoPlayer = remember {
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+            .setAllowCrossProtocolRedirects(true)
+            .setKeepPostFor302Redirects(true)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(12_000)
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(60_000, 120_000, 1_500, 3_000)
+            .setBufferDurationsMs(45_000, 120_000, 1_000, 2_000)
+            .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build()
             .apply {
@@ -391,7 +404,24 @@ fun TvBoxScreen(
     var isShowingSearchResults by remember { mutableStateOf(false) }
     var tvSearchHistory by remember { mutableStateOf(repo.getSearchHistory()) }
     var showTvSearchHistory by remember { mutableStateOf(false) }
+    val isImeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+    var prevImeVisible by remember { mutableStateOf(false) }
     var isTvSearchFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(isImeVisible) {
+        if (isImeVisible && !prevImeVisible) {
+            if (isTvSearchFocused && tvSearchHistory.isNotEmpty()) {
+                showTvSearchHistory = true
+                tvHistoryExpanded = false
+            }
+        } else if (!isImeVisible && prevImeVisible) {
+            showTvSearchHistory = false
+            tvHistoryExpanded = false
+            if (isTvSearchFocused) {
+                focusManager.clearFocus()
+            }
+        }
+        prevImeVisible = isImeVisible
+    }
     var tvHistoryExpanded by remember { mutableStateOf(false) }
     var searchResultItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var showSearchLogDialog by remember { mutableStateOf(false) }
@@ -706,12 +736,26 @@ fun TvBoxScreen(
             sniffingWebUrl = snifferTarget
         }
 
-        failoverJob = scope.launch {
-            for (step in 0 until 14) {
-                kotlinx.coroutines.delay(400L)
+        if (detail.item.siteKey == "__local__") {
+            failoverJob = null
+        } else failoverJob = scope.launch {
+            // 未加载出影片时长时 15s 触发换源；若已解析出影片时长或已有缓冲进度，额外宽限至最多 35s 等待起播
+            for (step in 0 until 30) {
+                kotlinx.coroutines.delay(500L)
                 if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
                 if (sharedExoPlayer.isPlaying || (sharedExoPlayer.playbackState == Player.STATE_READY && sharedExoPlayer.currentPosition > 300L)) {
                     return@launch
+                }
+            }
+            if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
+            val hasDurationOrBuffer = sharedExoPlayer.duration > 0L || sharedExoPlayer.bufferedPosition > 500L
+            if (hasDurationOrBuffer) {
+                for (extra in 0 until 40) {
+                    kotlinx.coroutines.delay(500L)
+                    if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
+                    if (sharedExoPlayer.isPlaying || (sharedExoPlayer.playbackState == Player.STATE_READY && sharedExoPlayer.currentPosition > 300L)) {
+                        return@launch
+                    }
                 }
             }
             if (activePlaybackToken != token || selectedDetail == null) return@launch
@@ -1324,7 +1368,7 @@ fun TvBoxScreen(
                                 }
                                 LazyColumn(
                                     state = sourceListState,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .nestedScroll(pullRefreshConn)
@@ -1342,7 +1386,7 @@ fun TvBoxScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
@@ -1772,7 +1816,7 @@ fun TvBoxScreen(
                                             }
                                             LazyColumn(
                                                 state = inlineListState,
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .heightIn(max = 240.dp)
@@ -1791,7 +1835,7 @@ fun TvBoxScreen(
                                                         Row(
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
-                                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                                .padding(horizontal = 8.dp, vertical = 5.dp),
                                                             verticalAlignment = Alignment.CenterVertically,
                                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                         ) {
@@ -2385,12 +2429,24 @@ fun TvBoxScreen(
                                 }
                             }
 
+                            val posterGridScrollConn = remember {
+                                object : NestedScrollConnection {
+                                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                        if (kotlin.math.abs(available.y) > 1f && (showTvSearchHistory || isTvSearchFocused)) {
+                                            showTvSearchHistory = false
+                                            tvHistoryExpanded = false
+                                            focusManager.clearFocus()
+                                        }
+                                        return Offset.Zero
+                                    }
+                                }
+                            }
                             LazyVerticalGrid(
                                 columns = if (isTablet) GridCells.Adaptive(minSize = 136.dp) else GridCells.Fixed(3),
                                 contentPadding = PaddingValues(14.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).nestedScroll(posterGridScrollConn)
                             ) {
                                 items(vodItems, key = { "${it.siteKey}_${it.vodId}_${it.vodName}" }) { item ->
                                     Card(
@@ -2840,11 +2896,13 @@ private fun TvBoxPlayerSection(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) isBuffering = false
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
+                isBuffering = playbackState == Player.STATE_BUFFERING && !exoPlayer.isPlaying
             }
             override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
                 playerError = error.localizedMessage ?: "视频播放失败"
             }
         }
@@ -2889,6 +2947,7 @@ private fun TvBoxPlayerSection(
                 exoPlayer.play()
             }
             isPlaying = exoPlayer.isPlaying
+            isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING && !isPlaying
             if (isPlaying && currentPosMs - lastSaved > 8_000L) {
                 lastSaved = currentPosMs
                 onPositionUpdate(currentPosMs)
@@ -3192,7 +3251,7 @@ private fun TvBoxPlayerSection(
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.5f))
                     ) {
-                        if (isBuffering) {
+                        if (isBuffering && !isPlaying) {
                             CircularProgressIndicator(
                                 color = Color.White,
                                 strokeWidth = 2.5.dp,
@@ -3574,9 +3633,10 @@ fun TvBoxDanmakuOverlay(
             while (i >= l && activeIndices.size < effectiveMaxCount) {
                 if (i !in activeIndices && i in assignedTracks.indices && assignedTracks[i] >= 0) {
                     val c = comments[i]
-                    val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
+                    val isFixed = (c.mode == 4 || c.mode == 5)
+                    val entryWindow = if (isFixed) 0.8f else 0.45f
                     val age = curSec - c.timeSec
-                    if (age in 0f..maxAge) {
+                    if (age in 0f..entryWindow) {
                         activeIndices.add(i)
                     }
                 }

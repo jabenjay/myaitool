@@ -178,7 +178,7 @@ final class AppPreferences: ObservableObject {
     @Published var toolCustomizations: [String: ToolCustomization] = [:]
 
     private init() {
-        self.uiStyle = AppUIStyle(rawValue: defaults.string(forKey: "ui_style") ?? "") ?? .liquidGlass
+        self.uiStyle = AppUIStyle(rawValue: defaults.string(forKey: "ui_style") ?? "") ?? .standard
         let savedGlass = defaults.double(forKey: "glass_opacity")
         self.glassOpacity = (savedGlass >= 0.15 && savedGlass <= 0.95) ? savedGlass : 0.55
         self.themeMode = AppThemeMode(rawValue: defaults.string(forKey: "theme_mode") ?? "") ?? .system

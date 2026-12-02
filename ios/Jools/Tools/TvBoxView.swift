@@ -623,12 +623,16 @@ struct TvBoxView: View {
                                         }
                                     }
                                 }
-                                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                                        if !isSearchFocused {
-                                            showTvSearchHistory = false
-                                        }
+                                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                                    if isSearchFocused && !tvSearchHistory.isEmpty {
+                                        showTvSearchHistory = true
+                                        tvHistoryExpanded = false
                                     }
+                                }
+                                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                                    showTvSearchHistory = false
+                                    tvHistoryExpanded = false
+                                    isSearchFocused = false
                                 }
                             if !searchQuery.isEmpty {
                                 Button { searchQuery = "" } label: {
@@ -848,6 +852,16 @@ struct TvBoxView: View {
                     }
                     .padding(14)
                 }
+                .scrollDismissesKeyboard(.immediately)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 6).onChanged { _ in
+                        if showTvSearchHistory || isSearchFocused {
+                            showTvSearchHistory = false
+                            tvHistoryExpanded = false
+                            isSearchFocused = false
+                        }
+                    }
+                )
             }
         }
     }
@@ -2416,11 +2430,24 @@ struct TvBoxView: View {
 
     private func scheduleFailoverWatchdog(token: UUID, detail: VodDetail, epIdx: Int, seekSec: Double) {
         failoverTask = Task { @MainActor in
-            for _ in 0..<14 {
-                try? await Task.sleep(nanoseconds: 400_000_000)
+            for _ in 0..<30 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 if Task.isCancelled || activePlaybackToken != token || selectedDetail == nil || userPaused { return }
                 if player.timeControlStatus == .playing || player.currentTime().seconds > 0.4 {
                     return
+                }
+            }
+            if Task.isCancelled || activePlaybackToken != token || selectedDetail == nil || userPaused { return }
+            let durSec = player.currentItem?.duration.seconds ?? 0
+            let hasDuration = durSec.isFinite && durSec > 0
+            let hasBuffer = !(player.currentItem?.loadedTimeRanges.isEmpty ?? true)
+            if hasDuration || hasBuffer {
+                for _ in 0..<40 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    if Task.isCancelled || activePlaybackToken != token || selectedDetail == nil || userPaused { return }
+                    if player.timeControlStatus == .playing || player.currentTime().seconds > 0.4 {
+                        return
+                    }
                 }
             }
             guard !Task.isCancelled, activePlaybackToken == token, selectedDetail != nil else { return }
@@ -2909,9 +2936,10 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
                 while i >= l && nextIndices.count < effectiveMaxCount {
                     if !nextSet.contains(i) && i < assignedTracks.count && assignedTracks[i] >= 0 {
                         let c = comments[i]
-                        let maxAge = (c.mode == 4 || c.mode == 5) ? fixedDuration : scrollDuration
+                        let isFixed = (c.mode == 4 || c.mode == 5)
+                        let entryWindow: CGFloat = isFixed ? 0.8 : 0.45
                         let age = curSec - c.timeSec
-                        if age >= 0 && age <= maxAge {
+                        if age >= 0 && age <= entryWindow {
                             nextIndices.append(i)
                             nextSet.insert(i)
                         }
