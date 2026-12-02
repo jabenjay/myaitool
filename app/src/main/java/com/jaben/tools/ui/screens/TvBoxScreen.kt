@@ -2527,6 +2527,7 @@ fun TvBoxScreen(
                 danmakuMgr = danmakuMgr,
                 downloadManager = dm,
                 downloadThreads = tvDownloadThreads,
+                showInGallery = tvShowInGallery,
                 onDismiss = { showEpisodeDownloadDialog = false }
             )
         } else {
@@ -4736,6 +4737,7 @@ private fun TvBoxEpisodeDownloadDialog(
     danmakuMgr: TvBoxDanmakuManager,
     downloadManager: BrowserDownloadManager,
     downloadThreads: Int = 4,
+    showInGallery: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -4893,7 +4895,7 @@ private fun TvBoxEpisodeDownloadDialog(
                                             mimeType = "video/mp4",
                                             contentLength = -1L,
                                             customFileName = fileName,
-                                            customDirPath = if (tvShowInGallery) "Download/Jools/Videos/$cleanVod" else "app_private://TvBoxVideos/$cleanVod",
+                                            customDirPath = if (showInGallery) "Download/Jools/Videos/$cleanVod" else "app_private://TvBoxVideos/$cleanVod",
                                             threadCount = downloadThreads,
                                             vodTitle = cleanVod,
                                             episodeTitle = cleanEp

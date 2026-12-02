@@ -403,7 +403,7 @@ class BrowserDownloadManager(
                     val targetDir = File(baseRoot, rel).apply { mkdirs() }
                     val destFile = File(targetDir, finalFileName)
                     tempFile.copyTo(destFile, overwrite = true)
-                    Uri.fromFile(destFile)
+                    android.net.Uri.fromFile(destFile)
                 } else {
                     OutputStorageHelper.saveFileToCustomTarget(
                         context = context,
