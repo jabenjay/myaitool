@@ -123,6 +123,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.graphicsLayer
@@ -322,6 +323,7 @@ fun TvBoxScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val repo = remember { TvBoxRepository(context) }
     val danmakuMgr = remember { TvBoxDanmakuManager(context) }
@@ -908,6 +910,7 @@ fun TvBoxScreen(
         if (q.isEmpty()) return
         showTvSearchHistory = false
         tvHistoryExpanded = false
+        focusManager.clearFocus()
         tvSearchHistory = repo.addSearchHistory(q)
         activeSearchKeyword = q
         selectedDetail = null
@@ -1597,25 +1600,27 @@ fun TvBoxScreen(
                             item.fileName.endsWith(".ts", ignoreCase = true)
                     }
                     Column(modifier = Modifier.fillMaxSize()) {
-                        TabRow(
-                            selectedTabIndex = homeTab,
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ) {
-                            Tab(
-                                selected = homeTab == 0,
-                                onClick = { homeTab = 0 },
-                                text = { Text("影视库", maxLines = 1) }
-                            )
-                            Tab(
-                                selected = homeTab == 1,
-                                onClick = { homeTab = 1 },
-                                text = {
-                                    Text(
-                                        if (videoDownloads.isNotEmpty()) "已下载 (${videoDownloads.size})" else "已下载",
-                                        maxLines = 1
-                                    )
-                                }
-                            )
+                        if (!isShowingSearchResults || homeTab == 1) {
+                            TabRow(
+                                selectedTabIndex = homeTab,
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ) {
+                                Tab(
+                                    selected = homeTab == 0,
+                                    onClick = { homeTab = 0 },
+                                    text = { Text("影视库", maxLines = 1) }
+                                )
+                                Tab(
+                                    selected = homeTab == 1,
+                                    onClick = { homeTab = 1 },
+                                    text = {
+                                        Text(
+                                            if (videoDownloads.isNotEmpty()) "已下载 (${videoDownloads.size})" else "已下载",
+                                            maxLines = 1
+                                        )
+                                    }
+                                )
+                            }
                         }
                         if (isShowingSearchResults) {
                             TvBoxSearchResultsPage(
@@ -1850,82 +1855,6 @@ fun TvBoxScreen(
                                             }
                                         }
                                     }
-                                    val qTrimHist = searchQuery.trim()
-                                    val matchedTvHistory = if (qTrimHist.isEmpty()) tvSearchHistory else tvSearchHistory.filter { it.contains(qTrimHist, ignoreCase = true) }
-                                    DropdownMenu(
-                                        expanded = showTvSearchHistory && matchedTvHistory.isNotEmpty(),
-                                        onDismissRequest = {
-                                            if (!isTvSearchFocused) {
-                                                showTvSearchHistory = false
-                                                tvHistoryExpanded = false
-                                            }
-                                        },
-                                        properties = PopupProperties(focusable = false),
-                                        modifier = Modifier
-                                            .widthIn(min = 240.dp, max = 360.dp)
-                                            .heightIn(max = 320.dp)
-                                    ) {
-                                        val visibleItems = if (tvHistoryExpanded || qTrimHist.isNotEmpty()) matchedTvHistory else matchedTvHistory.take(5)
-                                        visibleItems.forEach { hist ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Rounded.History,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(16.dp),
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Text(
-                                                            text = hist,
-                                                            fontSize = 13.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                        IconButton(
-                                                            onClick = {
-                                                                tvSearchHistory = repo.removeSearchHistory(hist)
-                                                                if (tvSearchHistory.isEmpty()) showTvSearchHistory = false
-                                                            },
-                                                            modifier = Modifier.size(26.dp)
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Rounded.Close,
-                                                                contentDescription = "删除",
-                                                                modifier = Modifier.size(15.dp),
-                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                            )
-                                                        }
-                                                    }
-                                                },
-                                                onClick = {
-                                                    searchQuery = hist
-                                                    performSearch(hist)
-                                                }
-                                            )
-                                        }
-                                        if (!tvHistoryExpanded && qTrimHist.isEmpty() && matchedTvHistory.size > 5) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.Center
-                                                    ) {
-                                                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Spacer(modifier = Modifier.width(4.dp))
-                                                        Text("展开 (${tvSearchHistory.size})", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                                                    }
-                                                },
-                                                onClick = { tvHistoryExpanded = true }
-                                            )
-                                        }
-                                    }
                                 }
                                 FilledTonalButton(
                                     onClick = { performSearch(searchQuery) },
@@ -1934,6 +1863,70 @@ fun TvBoxScreen(
                                     modifier = Modifier.height(40.dp)
                                 ) {
                                     Text("搜索", fontSize = 13.sp, maxLines = 1)
+                                }
+                            }
+
+                            val qTrimHist = searchQuery.trim()
+                            val matchedTvHistory = if (qTrimHist.isEmpty()) tvSearchHistory else tvSearchHistory.filter { it.contains(qTrimHist, ignoreCase = true) }
+                            if (showTvSearchHistory && matchedTvHistory.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 4.dp,
+                                    shadowElevation = 6.dp,
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    LazyColumn(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 220.dp)
+                                    ) {
+                                        items(matchedTvHistory, key = { it }) { hist ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(44.dp)
+                                                    .clickable {
+                                                        searchQuery = hist
+                                                        performSearch(hist)
+                                                    }
+                                                    .padding(horizontal = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.History,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = hist,
+                                                    fontSize = 13.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(
+                                                    onClick = {
+                                                        tvSearchHistory = repo.removeSearchHistory(hist)
+                                                        if (tvSearchHistory.isEmpty()) showTvSearchHistory = false
+                                                    },
+                                                    modifier = Modifier.size(26.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Close,
+                                                        contentDescription = "删除",
+                                                        modifier = Modifier.size(15.dp),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 

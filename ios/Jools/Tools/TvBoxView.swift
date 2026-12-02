@@ -125,14 +125,16 @@ struct TvBoxView: View {
     @ViewBuilder
     private func homeTabContent(isIPadWide: Bool) -> some View {
         VStack(spacing: 0) {
-            Picker("", selection: $homeTab) {
-                Text("影视库").tag(0)
-                let dlCount = videoDownloads.count
-                Text(dlCount > 0 ? "已下载 (\(dlCount))" : "已下载").tag(1)
+            if !isShowingSearchResults || homeTab == 1 {
+                Picker("", selection: $homeTab) {
+                    Text("影视库").tag(0)
+                    let dlCount = videoDownloads.count
+                    Text(dlCount > 0 ? "已下载 (\(dlCount))" : "已下载").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
 
             if homeTab == 1 {
                 downloadedTabView
@@ -2026,8 +2028,8 @@ struct TvBoxView: View {
         sniffingURL = nil
         isPlaying = false
         isBuffering = false
-        currentTime = 0
-        duration = 0
+        currentTimeSec = 0
+        durationSec = 0
         danmakuComments = []
         danmakuLabel = ""
     }
@@ -2250,7 +2252,7 @@ struct TvBoxView: View {
                     var candidateConfigs: [(String, TvBoxParsedConfig)] = []
                     if !cfg.sites.isEmpty { candidateConfigs.append((sub.name, cfg)) }
                     for r in cfg.repos.prefix(4) {
-                        if let inner = try? await repo.loadConfig(sub: sub, overrideUrl: r.url), !inner.sites.isEmpty {
+                        if let inner = try? await repo.loadConfig(sub: sub, overrideURL: r.url), !inner.sites.isEmpty {
                             candidateConfigs.append(("\(sub.name)·\(r.name)", inner))
                         }
                     }

@@ -341,7 +341,7 @@ final class TvBoxRepository: ObservableObject {
             let innerConfigs = await withTaskGroup(of: TvBoxParsedConfig?.self) { group in
                 for (sub, repoEntry) in uniqueRepos {
                     group.addTask {
-                        try? await self.loadConfig(sub: sub, overrideUrl: repoEntry.url)
+                        try? await self.loadConfig(sub: sub, overrideURL: repoEntry.url)
                     }
                 }
                 var out: [TvBoxParsedConfig] = []
@@ -649,6 +649,20 @@ final class TvBoxRepository: ObservableObject {
     }
 
     private func httpGetData(urlStr: String, timeout: TimeInterval = 12) async throws -> Data {
+        if GitHubMirrorHelper.isGitHubUrl(urlStr) {
+            let candidates = await GitHubMirrorHelper.buildCandidateURLs(urlStr)
+            var lastErr: Error?
+            for cand in candidates {
+                if let u = makeURL(cand) {
+                    do {
+                        return try await performGet(url: u, userAgent: "okhttp/3.12.11", timeout: timeout)
+                    } catch {
+                        lastErr = error
+                    }
+                }
+            }
+            if let lastErr { throw lastErr }
+        }
         guard let url = makeURL(urlStr) else {
             throw NSError(domain: "TvBox", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效接口地址"])
         }

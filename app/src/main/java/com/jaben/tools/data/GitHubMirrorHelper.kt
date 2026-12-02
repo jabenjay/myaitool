@@ -11,6 +11,10 @@ object GitHubMirrorHelper {
     private val MIRROR_PREFIXES = listOf(
         "https://gh-proxy.com/",
         "https://ghfast.top/",
+        "https://ghproxy.net/",
+        "https://mirror.ghproxy.com/",
+        "https://gh.ddlc.top/",
+        "https://gh.llkk.cc/",
         "https://ghproxy.1888866.xyz/",
         "https://github.akams.cn/"
     )
@@ -35,6 +39,7 @@ object GitHubMirrorHelper {
             host == "gist.githubusercontent.com" ||
             host == "objects.githubusercontent.com" ||
             host == "release-assets.githubusercontent.com" ||
+            host == "codeload.github.com" ||
             host.endsWith(".github.com") && host != "api.github.com"
     }
 

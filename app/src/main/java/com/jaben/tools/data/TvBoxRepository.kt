@@ -34,6 +34,28 @@ class TvBoxRepository(context: Context) {
 
     private val prefs = context.getSharedPreferences("jools_tvbox_repo", Context.MODE_PRIVATE)
 
+    private val appContext = context.applicationContext
+
+    private val tvBoxSslSocketFactory: javax.net.ssl.SSLSocketFactory? by lazy {
+        runCatching {
+            val tm = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+                override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+            })
+            val sc = javax.net.ssl.SSLContext.getInstance("TLS")
+            sc.init(null, tm, java.security.SecureRandom())
+            sc.socketFactory
+        }.getOrNull()
+    }
+
+    private val tvBoxHostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+
+    private val searchDispatcher by lazy {
+        java.util.concurrent.Executors.newFixedThreadPool(48).asCoroutineDispatcher()
+    }
+
+
     companion object {
         const val PRESET_FANTAIYING_ID = "preset_fantaiying"
         const val PRESET_FANTAIYING_URL = "http://www.饭太硬.cc/tv"
@@ -198,7 +220,7 @@ class TvBoxRepository(context: Context) {
     fun addSearchHistory(query: String): List<String> {
         val clean = query.trim()
         if (clean.isEmpty()) return getSearchHistory()
-        val updated = (listOf(clean) + getSearchHistory().filterNot { it.equals(clean, ignoreCase = true) }).take(20)
+        val updated = (listOf(clean) + getSearchHistory().filterNot { it.equals(clean, ignoreCase = true) }).take(30)
         prefs.edit().putString(KEY_SEARCH_HISTORY, JSONArray(updated).toString()).apply()
         return updated
     }
@@ -319,6 +341,17 @@ class TvBoxRepository(context: Context) {
         allowSchemeFallback: Boolean = true
     ): ByteArray = withContext(Dispatchers.IO) {
         val primary = normalizeIdnUrl(rawUrl)
+        if (GitHubMirrorHelper.isGitHubResourceUrl(primary) && GitHubMirrorHelper.isEnabled(appContext)) {
+            var lastErr: Exception? = null
+            for (cand in GitHubMirrorHelper.buildCandidateUrls(appContext, primary)) {
+                try {
+                    return@withContext httpGetBytesOnce(cand, connectTimeoutMs, readTimeoutMs)
+                } catch (e: Exception) {
+                    lastErr = e
+                }
+            }
+            if (lastErr != null) throw lastErr
+        }
         try {
             httpGetBytesOnce(primary, connectTimeoutMs, readTimeoutMs)
         } catch (e: Exception) {

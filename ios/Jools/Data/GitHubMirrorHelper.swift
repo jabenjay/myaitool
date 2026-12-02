@@ -4,6 +4,10 @@ enum GitHubMirrorHelper {
     private static let mirrorPrefixes = [
         "https://gh-proxy.com/",
         "https://ghfast.top/",
+        "https://ghproxy.net/",
+        "https://mirror.ghproxy.com/",
+        "https://gh.ddlc.top/",
+        "https://gh.llkk.cc/",
         "https://ghproxy.1888866.xyz/",
         "https://github.akams.cn/"
     ]
@@ -22,7 +26,9 @@ enum GitHubMirrorHelper {
         return lower.hasPrefix("https://github.com/") ||
             lower.hasPrefix("https://raw.githubusercontent.com/") ||
             lower.hasPrefix("https://gist.githubusercontent.com/") ||
-            lower.hasPrefix("https://objects.githubusercontent.com/")
+            lower.hasPrefix("https://objects.githubusercontent.com/") ||
+            lower.hasPrefix("https://release-assets.githubusercontent.com/") ||
+            lower.hasPrefix("https://codeload.github.com/")
     }
 
     static func buildFallbackMirrorURLs(_ rawUrl: String) -> [String] {
