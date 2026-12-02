@@ -76,6 +76,7 @@ struct TvBoxView: View {
     @State private var activeSearchKeyword: String = ""
     @State private var searchSelectedSiteKey: String = ""
     @State private var isSearchingVod: Bool = false
+    @State private var isProbingMetrics: Bool = false
 
     // Player gesture & seekbar states
     @State private var longPressSeekMode: Int = 0
@@ -2030,10 +2031,14 @@ struct TvBoxView: View {
             }
             isSearchingVod = false
             if !results.isEmpty && activeSearchKeyword == q {
+                isProbingMetrics = true
                 let enriched = await repo.probeSearchResultsMetrics(items: results, sites: orderedSites, keyword: q)
                 if activeSearchKeyword == q {
                     searchResultItems = enriched
+                    isProbingMetrics = false
                 }
+            } else {
+                isProbingMetrics = false
             }
         }
     }
@@ -2165,7 +2170,7 @@ struct TvBoxView: View {
                                         .font(.system(size: 10.5))
                                         .foregroundColor(.accentColor)
                                         .lineLimit(1)
-                                    if item.latencyMs > 0 || item.speedKbps > 0 {
+                                    if item.speedKbps > 0 || (!isProbingMetrics && item.latencyMs > 0) || (isProbingMetrics && item.siteKey != "__douban_hot__") {
                                         HStack(spacing: 4) {
                                             if item.speedKbps > 0 {
                                                 let rateText = item.speedKbps >= 1024
@@ -2176,8 +2181,22 @@ struct TvBoxView: View {
                                                     .font(.system(size: 9, weight: .medium))
                                                     .foregroundColor(rateColor)
                                                     .lineLimit(1)
-                                            }
-                                            if item.latencyMs > 0 {
+                                                if item.latencyMs > 0 {
+                                                    let latText = item.latencyMs >= 1000
+                                                        ? String(format: "%.1fs", Double(item.latencyMs) / 1000.0)
+                                                        : "\(item.latencyMs)ms"
+                                                    let latColor: Color = item.latencyMs < 600 ? .green : (item.latencyMs < 1500 ? .orange : .secondary)
+                                                    Text(latText)
+                                                        .font(.system(size: 9, weight: .medium))
+                                                        .foregroundColor(latColor)
+                                                        .lineLimit(1)
+                                                }
+                                            } else if isProbingMetrics && item.siteKey != "__douban_hot__" {
+                                                Text("测速中")
+                                                    .font(.system(size: 9, weight: .medium))
+                                                    .foregroundColor(.secondary)
+                                                    .lineLimit(1)
+                                            } else if item.latencyMs > 0 {
                                                 let latText = item.latencyMs >= 1000
                                                     ? String(format: "%.1fs", Double(item.latencyMs) / 1000.0)
                                                     : "\(item.latencyMs)ms"

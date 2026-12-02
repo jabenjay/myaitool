@@ -1,4 +1,5 @@
-# Android 更新日志 (v137)
+# Android 更新日志 (v140)
 
-### 优化
-- **换源列表严格精确匹配剧名**：`refreshFullscreenSourcePicker` 与 `openFullscreenSourcePicker` 移除模糊包含（`contains`）匹配，仅保留与当前播放剧名完全一致（忽略首尾空格与大小写）的片源，防止换源时误跳到名称相近的其他影片。
+### 修复与优化
+- **修复手动暂停后瞬间恢复播放的问题**：`TvBoxVideoPlayer` 的播放状态监听协程改用 `rememberUpdatedState(userPaused)` 读取最新暂停状态，彻底避免因捕获旧值导致手动暂停 200ms 后被自动拉起播放。
+- **搜索结果优先测速并扩大测速覆盖**：`probeSearchResultsMetrics` 优先按不同站点去重测速（最多 28 个，并发 10），并兼容非标准后缀直链；测速完成前卡片显示「测速中」而非先展示延迟，测速完成后按「速率优先、延迟在后」展示并排序。

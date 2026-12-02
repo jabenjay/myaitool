@@ -1117,15 +1117,18 @@ final class TvBoxRepository: ObservableObject {
             return item
         }
 
-        var seenItems = Set<String>()
-        var candidates: [VodItem] = []
-        for item in initial {
-            if item.siteKey == "__douban_hot__" || item.vodId.hasPrefix("douban_") { continue }
-            if seenItems.insert("\(item.siteKey)_\(item.vodId)").inserted {
-                candidates.append(item)
-                if candidates.count >= 20 { break }
-            }
+        let nonDouban = initial.filter { $0.siteKey != "__douban_hot__" && !$0.vodId.hasPrefix("douban_") }
+        var seenSites = Set<String>()
+        var bySite: [VodItem] = []
+        for item in nonDouban where seenSites.insert(item.siteKey).inserted {
+            bySite.append(item)
         }
+        var seenItems = Set(bySite.map { "\($0.siteKey)_\($0.vodId)" })
+        var candidates = bySite
+        for item in nonDouban where seenItems.insert("\(item.siteKey)_\(item.vodId)").inserted {
+            candidates.append(item)
+        }
+        if candidates.count > 28 { candidates = Array(candidates.prefix(28)) }
         guard !candidates.isEmpty else { return initial }
 
         let metrics = await withTaskGroup(of: (String, String, Double, String, Int)?.self) { group in
@@ -1134,13 +1137,14 @@ final class TvBoxRepository: ObservableObject {
                 group.addTask {
                     guard let detail = try? await self.fetchVodDetail(site: site, vodId: item.vodId) else { return nil }
                     let epCount = detail.playLines.map { $0.episodes.count }.max() ?? 0
-                    let streamUrl = detail.playLines
-                        .flatMap { $0.episodes }
-                        .map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .first {
-                            let l = $0.lowercased()
-                            return l.contains(".m3u8") || l.contains(".mp4") || l.contains(".flv") || l.hasSuffix(".ts")
-                        }
+                    let allUrls = detail.playLines.flatMap { $0.episodes }.map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    let streamUrl = allUrls.first {
+                        let l = $0.lowercased()
+                        return l.contains(".m3u8") || l.contains(".mp4") || l.contains(".flv") || l.contains(".ts")
+                    } ?? allUrls.first {
+                        let l = $0.lowercased()
+                        return (l.hasPrefix("http://") || l.hasPrefix("https://")) && !l.contains(".html") && !l.contains(".htm")
+                    }
                     guard let streamUrl else {
                         return (item.siteKey, item.vodId, -1.0, "", epCount)
                     }

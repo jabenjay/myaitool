@@ -1062,18 +1062,18 @@ class TvBoxRepository(context: Context) {
         }
         onUpdated(initial)
 
-        val candidates = initial
-            .filter { it.siteKey != "__douban_hot__" && !it.vodId.startsWith("douban_") }
-            .distinctBy { "${it.siteKey}_${it.vodId}" }
-            .take(20)
+        val nonDouban = initial.filter { it.siteKey != "__douban_hot__" && !it.vodId.startsWith("douban_") }
+        val bySite = nonDouban.distinctBy { it.siteKey }
+        val extra = nonDouban.filter { item -> bySite.none { it.siteKey == item.siteKey && it.vodId == item.vodId } }
+        val candidates = (bySite + extra).distinctBy { "${it.siteKey}_${it.vodId}" }.take(28)
         if (candidates.isEmpty()) return@withContext initial
 
         val siteSpeedMap = java.util.concurrent.ConcurrentHashMap<String, Double>()
         val itemResMap = java.util.concurrent.ConcurrentHashMap<String, String>()
         val itemEpCountMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
-        val sem = Semaphore(6)
+        val sem = Semaphore(10)
 
-        withTimeoutOrNull(6_500L) {
+        withTimeoutOrNull(9_500L) {
             coroutineScope {
                 candidates.map { item ->
                     async {
@@ -1084,13 +1084,14 @@ class TvBoxRepository(context: Context) {
                             if (epCount > 0) {
                                 itemEpCountMap["${item.siteKey}_${item.vodId}"] = epCount
                             }
-                            val streamUrl = detail.playLines
-                                .flatMap { it.episodes }
-                                .map { it.url.trim() }
-                                .firstOrNull {
-                                    val l = it.lowercase(Locale.ROOT)
-                                    l.contains(".m3u8") || l.contains(".mp4") || l.contains(".flv") || l.endsWith(".ts")
-                                } ?: return@withPermit
+                            val allUrls = detail.playLines.flatMap { it.episodes }.map { it.url.trim() }
+                            val streamUrl = allUrls.firstOrNull {
+                                val l = it.lowercase(Locale.ROOT)
+                                l.contains(".m3u8") || l.contains(".mp4") || l.contains(".flv") || l.contains(".ts")
+                            } ?: allUrls.firstOrNull {
+                                val l = it.lowercase(Locale.ROOT)
+                                (l.startsWith("http://") || l.startsWith("https://")) && !l.contains(".html") && !l.contains(".htm")
+                            } ?: return@withPermit
                             val (kbps, res) = probeStreamSpeedAndResolution(streamUrl)
                             if (kbps > 0.0) {
                                 siteSpeedMap[item.siteKey] = kbps

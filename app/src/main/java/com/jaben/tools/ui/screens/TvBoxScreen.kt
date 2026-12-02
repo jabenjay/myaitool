@@ -387,6 +387,7 @@ fun TvBoxScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
+    var isProbingMetrics by remember { mutableStateOf(false) }
     var isShowingSearchResults by remember { mutableStateOf(false) }
     var tvSearchHistory by remember { mutableStateOf(repo.getSearchHistory()) }
     var showTvSearchHistory by remember { mutableStateOf(false) }
@@ -986,18 +987,27 @@ fun TvBoxScreen(
             }
             isSearching = false
             if (results.isNotEmpty() && activeSearchKeyword == q) {
-                repo.probeSearchResultsMetrics(
-                    items = finalResults,
-                    sites = orderedSites,
-                    keyword = q,
-                    onUpdated = { enriched ->
-                        withContext(Dispatchers.Main) {
-                            if (activeSearchKeyword == q) {
-                                searchResultItems = enriched
+                isProbingMetrics = true
+                try {
+                    repo.probeSearchResultsMetrics(
+                        items = finalResults,
+                        sites = orderedSites,
+                        keyword = q,
+                        onUpdated = { enriched ->
+                            withContext(Dispatchers.Main) {
+                                if (activeSearchKeyword == q) {
+                                    searchResultItems = enriched
+                                }
                             }
                         }
+                    )
+                } finally {
+                    if (activeSearchKeyword == q) {
+                        isProbingMetrics = false
                     }
-                )
+                }
+            } else {
+                isProbingMetrics = false
             }
         }
     }
@@ -1935,6 +1945,7 @@ fun TvBoxScreen(
                                 keyword = activeSearchKeyword,
                                 items = searchResultItems,
                                 isSearching = isSearching,
+                                isProbingMetrics = isProbingMetrics,
                                 searchThreads = tvSearchThreads,
                                 isTablet = isTablet,
                                 onBackToLibrary = { isShowingSearchResults = false },
@@ -2862,6 +2873,7 @@ private fun TvBoxPlayerSection(
         }
     }
 
+    val latestUserPaused by rememberUpdatedState(userPaused)
     LaunchedEffect(exoPlayer, streamUrl) {
         var lastSaved = 0L
         while (true) {
@@ -2872,7 +2884,7 @@ private fun TvBoxPlayerSection(
                 durationMs = dur
                 barSliderRatio = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
             }
-            if (!userPaused && !exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY && !exoPlayer.playWhenReady && streamUrl.isNotBlank() && !isSniffing) {
+            if (!latestUserPaused && !exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY && !exoPlayer.playWhenReady && streamUrl.isNotBlank() && !isSniffing) {
                 exoPlayer.playWhenReady = true
                 exoPlayer.play()
             }
@@ -5174,6 +5186,7 @@ private fun TvBoxSearchResultsPage(
     keyword: String,
     items: List<VodItem>,
     isSearching: Boolean,
+    isProbingMetrics: Boolean = false,
     searchThreads: Int,
     isTablet: Boolean,
     onBackToLibrary: () -> Unit,
@@ -5372,7 +5385,7 @@ private fun TvBoxSearchResultsPage(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (item.latencyMs > 0 || item.speedKbps > 0.0) {
+                                if (item.speedKbps > 0.0 || (!isProbingMetrics && item.latencyMs > 0) || (isProbingMetrics && item.siteKey != "__douban_hot__")) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -5395,8 +5408,32 @@ private fun TvBoxSearchResultsPage(
                                                 color = rateColor,
                                                 maxLines = 1
                                             )
-                                        }
-                                        if (item.latencyMs > 0) {
+                                            if (item.latencyMs > 0) {
+                                                val latText = if (item.latencyMs >= 1000) {
+                                                    String.format(java.util.Locale.US, "%.1fs", item.latencyMs / 1000f)
+                                                } else {
+                                                    "${item.latencyMs}ms"
+                                                }
+                                                val latColor = when {
+                                                    item.latencyMs < 600 -> Color(0xFF2E9E5B)
+                                                    item.latencyMs < 1500 -> Color(0xFFD9822B)
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                                Text(
+                                                    text = latText,
+                                                    fontSize = 9.sp,
+                                                    color = latColor,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        } else if (isProbingMetrics && item.siteKey != "__douban_hot__") {
+                                            Text(
+                                                text = "测速中",
+                                                fontSize = 9.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        } else if (item.latencyMs > 0) {
                                             val latText = if (item.latencyMs >= 1000) {
                                                 String.format(java.util.Locale.US, "%.1fs", item.latencyMs / 1000f)
                                             } else {

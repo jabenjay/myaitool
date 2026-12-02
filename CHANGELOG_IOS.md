@@ -1,4 +1,4 @@
-# iOS 更新日志 (v138)
+# iOS 更新日志 (v140)
 
-### 修复
-- **修复 iOS CI 编译报错**：在 `TvBoxView.loadStreamInPlayer` 的本地 `.ts` 异步播放任务中为 `player.seek(to:)` 补充 `await`。
+### 优化
+- **搜索结果优先测速并扩大测速覆盖**：`probeSearchResultsMetrics` 优先按不同站点去重测速（最多 28 个），并兼容非标准后缀直链；测速完成前卡片显示「测速中」而非先展示延迟，测速完成后按「速率优先、延迟在后」展示并排序。
