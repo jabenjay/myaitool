@@ -36,7 +36,7 @@ class TvBoxRepository(context: Context) {
     private val prefs = context.getSharedPreferences("jools_tvbox_repo", Context.MODE_PRIVATE)
 
     private val appContext = context.applicationContext
-    private val spiderManager by lazy { TvBoxSpiderManager(appContext) }
+    private val spiderManager by lazy { TvBoxSpiderManager(appContext) { appendSearchLog(it) } }
     private val siteSpiderJarMap = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private val searchLogBuffer = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -900,7 +900,7 @@ class TvBoxRepository(context: Context) {
             bgScope.launch {
                 val part = runCatching {
                     sem.withPermit {
-                        withTimeoutOrNull(4_500L) {
+                        withTimeoutOrNull(if (site.isHttpDirectSupported) 4_500L else 8_500L) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }

@@ -25,7 +25,10 @@ import javax.net.ssl.X509TrustManager
  * 1. 通过 DexClassLoader 动态加载配置中的 spider.jar，反射调用 com.github.catvod.spider.*
  * 2. 若站点为 csp_XBPQ / csp_XYQHiker 且 jar 不可用，自动回退至内置纯 Kotlin 规则解析引擎。
  */
-class TvBoxSpiderManager(private val context: Context) {
+class TvBoxSpiderManager(
+    private val context: Context,
+    private val onLog: ((String) -> Unit)? = null
+) {
 
     private val appContext = context.applicationContext
     private val jarCacheDir = File(appContext.codeCacheDir, "tvbox_spiders").apply { mkdirs() }
@@ -136,8 +139,15 @@ class TvBoxSpiderManager(private val context: Context) {
                     null,
                     appContext.classLoader
                 )
+                runCatching {
+                    val initCls = loader.loadClass("com.github.catvod.spider.Init")
+                    initCls.getMethod("init", Context::class.java).invoke(null, appContext)
+                }
+                onLog?.invoke("[JAR-OK] 加载成功: $url (${jarFile.length() / 1024}KB)")
                 classLoaders[url] = loader
                 loader
+            }.onFailure { err ->
+                onLog?.invoke("[JAR-ERR] $url -> ${err.javaClass.simpleName}: ${err.message}")
             }.getOrNull()
         }
     }
@@ -154,9 +164,12 @@ class TvBoxSpiderManager(private val context: Context) {
         return 0
     }
 
-    private suspend fun resolveExtString(rawExt: String): String {
+    private suspend fun resolveExtString(rawExt: String, forceDownloadJson: Boolean = false): String {
         val t = rawExt.trim()
-        if (t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true)) {
+        val lower = t.lowercase()
+        if ((lower.startsWith("http://") || lower.startsWith("https://")) &&
+            (forceDownloadJson || lower.endsWith(".json") || lower.endsWith(".txt"))
+        ) {
             return runCatching {
                 String(downloadBytes(t, 6_000), Charsets.UTF_8)
             }.getOrDefault(t)
@@ -180,7 +193,7 @@ class TvBoxSpiderManager(private val context: Context) {
                 ?: runCatching { loader.loadClass(clsName) }.getOrNull()
                 ?: return@runCatching null
             val instance = clazz.getDeclaredConstructor().newInstance()
-            val extText = resolveExtString(site.ext)
+            val extText = resolveExtString(site.ext, forceDownloadJson = false)
             val init2 = runCatching { clazz.getMethod("init", Context::class.java, String::class.java) }.getOrNull()
             if (init2 != null) {
                 init2.invoke(instance, appContext, extText)
@@ -190,6 +203,9 @@ class TvBoxSpiderManager(private val context: Context) {
             }
             spiderInstances[cacheKey] = instance
             instance
+        }.onFailure { err ->
+            val cause = (err as? java.lang.reflect.InvocationTargetException)?.targetException ?: err
+            onLog?.invoke("[SPIDER-INIT-ERR] ${site.name} (${site.api}): ${cause.javaClass.simpleName}: ${cause.message}")
         }.getOrNull()
     }
 
@@ -238,15 +254,26 @@ class TvBoxSpiderManager(private val context: Context) {
         withContext(Dispatchers.IO) {
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
-                val raw = runCatching {
+                val res = runCatching {
                     inst.javaClass.getMethod(
                         "searchContent",
                         String::class.java,
                         Boolean::class.javaPrimitiveType
                     ).invoke(inst, keyword, false) as? String
-                }.getOrNull().orEmpty()
-                val items = parseSpiderVodList(raw, site)
-                if (items.isNotEmpty()) return@withContext items
+                }
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull()
+                    val cause = (err as? java.lang.reflect.InvocationTargetException)?.targetException ?: err
+                    onLog?.invoke("[ERR-JAR] ${site.name}: ${cause?.javaClass?.simpleName}: ${cause?.message}")
+                } else {
+                    val raw = res.getOrNull().orEmpty()
+                    val items = parseSpiderVodList(raw, site)
+                    if (items.isNotEmpty()) return@withContext items
+                    onLog?.invoke("[EMPTY-JAR] ${site.name} len=${raw.length}")
+                }
+            } else if (!site.isXbpqOrXyq) {
+                val jarSpec = site.jar.ifBlank { configSpiderUrl }
+                onLog?.invoke("[SKIP-JAR] ${site.name} (${site.api}) jar=${jarSpec.take(50)}")
             }
             if (site.isXbpqOrXyq) {
                 return@withContext xbpqSearch(site, keyword)
@@ -384,7 +411,7 @@ class TvBoxSpiderManager(private val context: Context) {
     // ==================== 内置轻量 XBPQ / XYQHiker JSON 规则回退引擎 ====================
 
     private suspend fun loadRuleJson(site: TvBoxSite): JSONObject? {
-        val txt = resolveExtString(site.ext)
+        val txt = resolveExtString(site.ext, forceDownloadJson = true)
         return runCatching { JSONObject(txt) }.getOrNull()
     }
 
