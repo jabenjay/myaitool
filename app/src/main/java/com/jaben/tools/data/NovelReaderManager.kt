@@ -510,8 +510,7 @@ object NovelReaderManager {
                     val plain = html
                         .replace(Regex("<script[^>]*>.*?</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
                         .replace(Regex("<style[^>]*>.*?</style>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
-                        .replace(Regex("<br\s*/?>|</p>|</div>|</h[1-6]>", RegexOption.IGNORE_CASE), "
-")
+                        .replace(Regex("<br\\s*/?>|</p>|</div>|</h[1-6]>", RegexOption.IGNORE_CASE), "\n")
                         .replace(Regex("<[^>]+>"), "")
                         .replace("&nbsp;", " ")
                         .replace("&lt;", "<")
@@ -539,11 +538,8 @@ object NovelReaderManager {
                 runCatching { String(rawBytes, Charset.forName("GB18030")) }.getOrDefault(utf8)
             } else utf8
 
-            val lines = text.replace("
-", "
-").replace("", "
-").lines()
-            val chapterRegex = Regex("^\s*(第[0-9零一二三四五六七八九十百千万两]+[章节回卷集幕篇].*|Chapter\s+\d+.*|序章|楔子|尾声|番外.*)$")
+            val lines = text.replace("\r\n", "\n").replace("\r", "\n").lines()
+            val chapterRegex = Regex("^\\s*(第[0-9零一二三四五六七八九十百千万两]+[章节回卷集幕篇].*|Chapter\\s+\\d+.*|序章|楔子|尾声|番外.*)$")
             var currentTitle = "正文"
             val currentParas = mutableListOf<String>()
             var currentChars = 0

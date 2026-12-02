@@ -1438,6 +1438,113 @@ object LegadoBookSourceManager {
         return if (isReversed) result.reversed() else result
     }
 
+    private fun chineseNumeralToInt(raw: String): Int? {
+        val map = mapOf(
+            '零' to 0, '〇' to 0,
+            '一' to 1, '壹' to 1,
+            '二' to 2, '两' to 2, '贰' to 2,
+            '三' to 3, '叁' to 3,
+            '四' to 4, '肆' to 4,
+            '五' to 5, '伍' to 5,
+            '六' to 6, '陆' to 6,
+            '七' to 7, '柒' to 7,
+            '八' to 8, '捌' to 8,
+            '九' to 9, '玖' to 9
+        )
+        val unitMap = mapOf('十' to 10, '拾' to 10, '百' to 100, '佰' to 100, '千' to 1000, '仟' to 1000, '万' to 10000)
+        var total = 0
+        var section = 0
+        var num = 0
+        var hasDigit = false
+        for (ch in raw) {
+            val d = map[ch]
+            if (d != null) {
+                num = d
+                hasDigit = true
+            } else {
+                val u = unitMap[ch] ?: return null
+                hasDigit = true
+                if (u == 10000) {
+                    section = (section + num) * 10000
+                    total += section
+                    section = 0
+                    num = 0
+                } else {
+                    val v = if (num == 0 && u == 10) 1 else num
+                    section += v * u
+                    num = 0
+                }
+            }
+        }
+        if (!hasDigit) return null
+        return total + section + num
+    }
+
+    private fun parseChapterNumber(title: String): Int? {
+        val t = title.trim()
+        if (t.isEmpty()) return null
+        Regex("第\s*(\d+)\s*[章节回卷集幕篇话]").find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        Regex("(?:Chapter|Ch\.?)\s*(\d+)", RegexOption.IGNORE_CASE).find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        Regex("第\s*([零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+)\s*[章节回卷集幕篇话]")
+            .find(t)?.groupValues?.getOrNull(1)?.let { chineseNumeralToInt(it) }?.let { return it }
+        Regex("^(\d{1,5})(?:[\.、:\s\-]|$)").find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        return null
+    }
+
+    private fun normalizeTocOrder(chapters: List<LegadoTocChapter>): List<LegadoTocChapter> {
+        if (chapters.size < 4) return chapters
+        val nums = chapters.map { parseChapterNumber(it.title) }
+        val numbered = nums.mapIndexedNotNull { idx, n -> if (n != null && n > 0) idx to n else null }
+        if (numbered.size < 4) return chapters
+
+        var asc = 0
+        var desc = 0
+        for (i in 1 until numbered.size) {
+            val prev = numbered[i - 1].second
+            val curr = numbered[i].second
+            if (curr > prev) asc++
+            else if (curr < prev) desc++
+        }
+
+        // 情况 A：整本目录完全倒序（如 第500章 -> 第499章 -> ... -> 第1章）
+        if (desc > asc * 2 && numbered.first().second > numbered.last().second) {
+            return chapters.reversed()
+        }
+
+        // 情况 B：顶部混入倒序“最新章节”块，紧接着才是 第1章 -> 第2章...
+        val firstNum = numbered.first().second
+        if (firstNum > 20) {
+            val maxPrefixScan = minOf(25, chapters.size - 3)
+            for (k in 1..maxPrefixScan) {
+                val nk = nums[k]
+                if (nk != null && nk in 1..5) {
+                    var tailAsc = 0
+                    var tailDesc = 0
+                    var prevTail: Int? = null
+                    for (j in k until chapters.size) {
+                        val nj = nums[j] ?: continue
+                        if (nj <= 0) continue
+                        if (prevTail != null) {
+                            if (nj > prevTail) tailAsc++
+                            else if (nj < prevTail) tailDesc++
+                        }
+                        prevTail = nj
+                    }
+                    if (tailAsc >= 3 && tailAsc > tailDesc * 2) {
+                        val tailSet = chapters.subList(k, chapters.size).map { it.url }.toHashSet()
+                        val prefixRemaining = chapters.subList(0, k).filter { it.url !in tailSet }
+                        return if (prefixRemaining.isEmpty()) {
+                            chapters.subList(k, chapters.size)
+                        } else {
+                            chapters.subList(k, chapters.size) + prefixRemaining.reversed()
+                        }
+                    }
+                }
+            }
+        }
+        return chapters
+    }
+
     private fun extractNextTocUrls(html: String, baseUrl: String, source: LegadoBookSource): List<String> {
         val nextRule = source.ruleToc.nextTocUrl.trim()
         val found = ArrayList<String>()
@@ -1547,7 +1654,7 @@ object LegadoBookSourceManager {
                 pageCount++
             }
         }
-        return allChapters
+        return normalizeTocOrder(allChapters)
     }
 
     private fun extractMetaContent(html: String, key: String): String {

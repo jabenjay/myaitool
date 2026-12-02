@@ -1256,6 +1256,120 @@ final class LegadoBookSourceManager {
         return isReversed ? out.reversed() : out
     }
 
+    private func chineseNumeralToInt(_ raw: String) -> Int? {
+        let map: [Character: Int] = [
+            "零": 0, "〇": 0,
+            "一": 1, "壹": 1,
+            "二": 2, "两": 2, "贰": 2,
+            "三": 3, "叁": 3,
+            "四": 4, "肆": 4,
+            "五": 5, "伍": 5,
+            "六": 6, "陆": 6,
+            "七": 7, "柒": 7,
+            "八": 8, "捌": 8,
+            "九": 9, "玖": 9
+        ]
+        let unitMap: [Character: Int] = ["十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000, "万": 10000]
+        var total = 0
+        var section = 0
+        var num = 0
+        var hasDigit = false
+        for ch in raw {
+            if let d = map[ch] {
+                num = d
+                hasDigit = true
+            } else if let u = unitMap[ch] {
+                hasDigit = true
+                if u == 10000 {
+                    section = (section + num) * 10000
+                    total += section
+                    section = 0
+                    num = 0
+                } else {
+                    let v = (num == 0 && u == 10) ? 1 : num
+                    section += v * u
+                    num = 0
+                }
+            } else {
+                return nil
+            }
+        }
+        return hasDigit ? (total + section + num) : nil
+    }
+
+    private func parseChapterNumber(_ title: String) -> Int? {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return nil }
+        if let m = firstMatch(in: t, pattern: "第\\s*(\\d+)\\s*[章节回卷集幕篇话]"), let v = Int(m) {
+            return v
+        }
+        if let m = firstMatch(in: t, pattern: "(?i)(?:Chapter|Ch\\.?)\\s*(\\d+)"), let v = Int(m) {
+            return v
+        }
+        if let m = firstMatch(in: t, pattern: "第\\s*([零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+)\\s*[章节回卷集幕篇话]"),
+           let v = chineseNumeralToInt(m) {
+            return v
+        }
+        if let m = firstMatch(in: t, pattern: "^(\\d{1,5})(?:[\\.、:\\s\\-]|$)"), let v = Int(m) {
+            return v
+        }
+        return nil
+    }
+
+    private func normalizeTocOrder(_ chapters: [LegadoTocChapter]) -> [LegadoTocChapter] {
+        guard chapters.count >= 4 else { return chapters }
+        let nums = chapters.map { parseChapterNumber($0.title) }
+        let numbered = nums.enumerated().compactMap { idx, n -> (Int, Int)? in
+            guard let n, n > 0 else { return nil }
+            return (idx, n)
+        }
+        guard numbered.count >= 4 else { return chapters }
+
+        var asc = 0
+        var desc = 0
+        for i in 1..<numbered.count {
+            let prev = numbered[i - 1].1
+            let curr = numbered[i].1
+            if curr > prev { asc += 1 }
+            else if curr < prev { desc += 1 }
+        }
+
+        // 情况 A：整本目录完全倒序（如 第500章 -> 第499章 -> ... -> 第1章）
+        if desc > asc * 2 && numbered.first!.1 > numbered.last!.1 {
+            return Array(chapters.reversed())
+        }
+
+        // 情况 B：顶部混入倒序“最新章节”块，紧接着才是 第1章 -> 第2章...
+        if numbered.first!.1 > 20 {
+            let maxPrefixScan = min(25, chapters.count - 3)
+            for k in 1...maxPrefixScan {
+                if let nk = nums[k], nk >= 1 && nk <= 5 {
+                    var tailAsc = 0
+                    var tailDesc = 0
+                    var prevTail: Int? = nil
+                    for j in k..<chapters.count {
+                        guard let nj = nums[j], nj > 0 else { continue }
+                        if let p = prevTail {
+                            if nj > p { tailAsc += 1 }
+                            else if nj < p { tailDesc += 1 }
+                        }
+                        prevTail = nj
+                    }
+                    if tailAsc >= 3 && tailAsc > tailDesc * 2 {
+                        let tailUrls = Set(chapters[k...].map { $0.url })
+                        let prefixRemaining = chapters[0..<k].filter { !tailUrls.contains($0.url) }
+                        if prefixRemaining.isEmpty {
+                            return Array(chapters[k...])
+                        } else {
+                            return Array(chapters[k...]) + Array(prefixRemaining.reversed())
+                        }
+                    }
+                }
+            }
+        }
+        return chapters
+    }
+
     private func extractNextTocUrls(_ html: String, baseUrl: String, source: LegadoBookSource) -> [String] {
         let nextRule = source.ruleToc.nextTocUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         var found: [String] = []
@@ -1361,7 +1475,7 @@ final class LegadoBookSourceManager {
                 pageCount += 1
             }
         }
-        return allChapters
+        return normalizeTocOrder(allChapters)
     }
 
     private func extractMetaContent(_ html: String, key: String) -> String? {
