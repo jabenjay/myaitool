@@ -2574,7 +2574,7 @@ struct TvBoxView: View {
                 player.automaticallyWaitsToMinimizeStalling = true
                 player.replaceCurrentItem(with: item)
                 if seekSec > 0 {
-                    player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
+                    await player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
                 }
                 if !userPaused {
                     player.play()
