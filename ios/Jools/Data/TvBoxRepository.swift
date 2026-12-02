@@ -136,6 +136,7 @@ final class TvBoxRepository: ObservableObject {
     @Published var activeSubscriptionId: String = TvBoxRepository.presetFanTaiYingId
     @Published private(set) var watchHistory: [TvBoxWatchHistory] = []
     @Published var searchThreads: Int = 16
+    @Published var downloadThreads: Int = 4
 
     private let defaults = UserDefaults.standard
     private let subKey = "jools_tvbox_subscriptions"
@@ -207,6 +208,10 @@ final class TvBoxRepository: ObservableObject {
         let savedThreads = defaults.integer(forKey: "tvbox_search_threads")
         if savedThreads >= 1 && savedThreads <= 64 {
             searchThreads = savedThreads
+        }
+        let savedDlThreads = defaults.integer(forKey: "tvbox_download_threads")
+        if savedDlThreads > 0 {
+            downloadThreads = min(16, max(1, savedDlThreads))
         }
 
         if let hData = defaults.data(forKey: historyKey),
@@ -366,6 +371,12 @@ final class TvBoxRepository: ObservableObject {
         let clamped = max(1, min(64, value))
         searchThreads = clamped
         defaults.set(clamped, forKey: "tvbox_search_threads")
+    }
+
+    func setDownloadThreads(_ value: Int) {
+        let clamped = max(1, min(16, value))
+        downloadThreads = clamped
+        defaults.set(clamped, forKey: "tvbox_download_threads")
     }
 
     func searchSitesConcurrently(

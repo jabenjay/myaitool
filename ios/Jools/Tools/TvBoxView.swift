@@ -130,7 +130,7 @@ struct TvBoxView: View {
                 Picker("", selection: $homeTab) {
                     Text("影视库").tag(0)
                     let dlCount = videoDownloads.count
-                    Text(dlCount > 0 ? "已下载 (\(dlCount))" : "已下载").tag(1)
+                    Text(dlCount > 0 ? "下载管理 (\(dlCount))" : "下载管理").tag(1)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 14)
@@ -158,42 +158,55 @@ struct TvBoxView: View {
             items: videoDownloads,
             danmakuMgr: danmakuMgr,
             downloadMgr: downloadMgr,
-            onPlayDownloaded: playDownloadedItem,
+            onPlayDownloaded: playDownloadedFolder,
+            onPauseDownload: { item in downloadMgr.pauseDownload(item) },
+            onResumeDownload: { item in downloadMgr.resumeDownload(item) },
             onDeleteDownloaded: deleteDownloadedItem,
             onOpenDownloader: { onOpenDownloader?() }
         )
     }
 
-    private func playDownloadedItem(_ dlItem: BrowserDownloadItem) {
-        if let localURL = downloadMgr.localFileURL(for: dlItem) {
-            let titleClean = (dlItem.fileName as NSString).deletingPathExtension
-            let fakeVod = VodItem(
-                vodId: "local_\(dlItem.id)",
-                vodName: titleClean,
-                vodPic: "",
-                vodRemarks: "本地已下载",
-                vodYear: "",
-                vodArea: "",
-                vodActor: "",
-                vodContent: "",
-                typeName: "本地",
-                siteKey: "__local__",
-                siteName: "本地下载"
-            )
-            let fakeEp = VodEpisode(name: "本地播放", url: localURL.absoluteString)
-            selectedDetail = VodDetail(
-                item: fakeVod,
-                playLines: [VodPlayLine(flag: "本地文件", episodes: [fakeEp])]
-            )
-            currentLineIndex = 0
-            currentEpisodeIndex = 0
-            initialSeekSec = 0
-            sniffingURL = nil
-            loadStreamInPlayer(urlStr: localURL.absoluteString, seekSec: 0)
-            let localDm = danmakuMgr.loadLocalDanmaku(for: dlItem.fileName)
-            danmakuComments = localDm
-            danmakuLabel = localDm.isEmpty ? "" : "本地弹幕 (\(localDm.count)条)"
+    private func playDownloadedFolder(folderTitle: String, folderItems: [BrowserDownloadItem], clickedIndex: Int) {
+        var validPairs: [(item: BrowserDownloadItem, url: URL)] = []
+        for it in folderItems {
+            if let u = downloadMgr.localFileURL(for: it) {
+                validPairs.append((it, u))
+            }
         }
+        guard !validPairs.isEmpty else { return }
+        let safeIdx = min(max(0, clickedIndex), validPairs.count - 1)
+        let clicked = validPairs[safeIdx]
+        let eps = validPairs.map { pair in
+            let base = (pair.item.fileName as NSString).deletingPathExtension
+            let fallbackEp = base.contains("_") ? String(base.split(separator: "_", maxSplits: 1).last ?? Substring(base)) : base
+            let epTitle = pair.item.episodeTitle.isEmpty ? fallbackEp : pair.item.episodeTitle
+            return VodEpisode(name: epTitle, url: pair.url.absoluteString)
+        }
+        let fakeVod = VodItem(
+            vodId: "local_\(folderTitle)",
+            vodName: folderTitle,
+            vodPic: "",
+            vodRemarks: "本地已下载 (\(eps.count)集)",
+            vodYear: "",
+            vodArea: "",
+            vodActor: "",
+            vodContent: "",
+            typeName: "本地",
+            siteKey: "__local__",
+            siteName: "本地下载"
+        )
+        let detail = VodDetail(
+            item: fakeVod,
+            playLines: [VodPlayLine(flag: "本地文件", episodes: eps)]
+        )
+        selectedDetail = detail
+        triedLineIndices = []
+        triedSiteKeys = []
+        triedSubIds = []
+        playEpisode(detail: detail, lineIdx: 0, epIdx: safeIdx, seekSec: 0)
+        let localDm = danmakuMgr.loadLocalDanmaku(for: clicked.item.fileName)
+        danmakuComments = localDm
+        danmakuLabel = localDm.isEmpty ? "" : "本地弹幕 (\(localDm.count)条)"
     }
 
     private func deleteDownloadedItem(_ dlItem: BrowserDownloadItem, deleteLocal: Bool) {
@@ -2336,6 +2349,18 @@ struct TvBoxView: View {
             positionSec: seekSec, updatedAt: Date().timeIntervalSince1970
         ))
 
+        if detail.item.siteKey == "__local__" {
+            let cleanVod = detail.item.vodName.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+            let ext = URL(string: ep.url)?.pathExtension.lowercased() ?? "mp4"
+            let keys = ["\(cleanVod)_\(cleanEp).\(ext.isEmpty ? "mp4" : ext)", "\(cleanVod)_\(cleanEp).mp4", "\(cleanVod)_\(cleanEp).ts", ep.name]
+            let found = keys.map { danmakuMgr.loadLocalDanmaku(for: $0) }.first(where: { !$0.isEmpty }) ?? []
+            danmakuComments = found
+            danmakuLabel = found.isEmpty ? "" : "本地弹幕 (\(found.count)条)"
+            isLoadingDanmaku = false
+            return
+        }
+
         Task {
             isLoadingDanmaku = true
             danmakuComments = []
@@ -3077,6 +3102,40 @@ private struct TvBoxSettingsSheet: View {
                         } footer: {
                             Text("同时并发搜索多个影视站点，线程越高搜索越快（范围 1 ~ 64，默认 16）。")
                         }
+
+                        Section {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("下载线程")
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                    Spacer()
+                                    Text("\(repo.downloadThreads) 线程")
+                                        .font(.system(size: 13.5, weight: .bold))
+                                        .foregroundColor(.accentColor)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(repo.downloadThreads) },
+                                        set: { repo.setDownloadThreads(Int($0.rounded())) }
+                                    ),
+                                    in: 1...16,
+                                    step: 1
+                                )
+                                Stepper(
+                                    "微调线程数：\(repo.downloadThreads)",
+                                    value: Binding(
+                                        get: { repo.downloadThreads },
+                                        set: { repo.setDownloadThreads($0) }
+                                    ),
+                                    in: 1...16
+                                )
+                                .font(.system(size: 13))
+                            }
+                        } header: {
+                            Text("下载性能")
+                        } footer: {
+                            Text("默认多线程并发下载影视分片与资源，线程越高下载越快（范围 1 ~ 16，默认 4）。")
+                        }
                     }
                 } else {
                     List {
@@ -3605,7 +3664,15 @@ private struct TvBoxEpisodeDownloadSheet: View {
                     let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_")
                     let ext = resolved.lowercased().contains(".mkv") ? "mkv" : "mp4"
                     let fileName = "\(cleanVod)_\(cleanEp).\(ext)"
-                    downloadMgr.startDownload(urlStr: resolved, suggestedName: fileName, mimeType: "video/mp4")
+                    downloadMgr.startDownload(
+                        urlStr: resolved,
+                        suggestedName: fileName,
+                        mimeType: "video/mp4",
+                        customSubPath: "Downloads/Videos/\(cleanVod)",
+                        threadCount: repo.downloadThreads,
+                        vodTitle: cleanVod,
+                        episodeTitle: cleanEp
+                    )
                     if downloadDanmaku {
                         let (_, comments) = await danmakuMgr.autoFetchDanmaku(
                             vodTitle: vodName,
@@ -3650,23 +3717,49 @@ private struct TvBoxDownloadedTabView: View {
         }
         return parts.joined(separator: " · ")
     }
+
+    private static func resolveShowFolder(_ item: BrowserDownloadItem) -> String {
+        if !item.vodTitle.isEmpty { return item.vodTitle }
+        if let sub = item.customSubPath?.trimmingCharacters(in: CharacterSet(charactersIn: "/")), !sub.isEmpty {
+            let tail = (sub as NSString).lastPathComponent
+            if !tail.isEmpty && tail.lowercased() != "videos" && tail.lowercased() != "downloads" {
+                return tail
+            }
+        }
+        let base = (item.fileName as NSString).deletingPathExtension
+        if let idx = base.lastIndex(of: "_") {
+            return String(base[..<idx])
+        }
+        return base
+    }
+
     let items: [BrowserDownloadItem]
     @ObservedObject var danmakuMgr: TvBoxDanmakuManager
     @ObservedObject var downloadMgr: BrowserDownloadManager
-    let onPlayDownloaded: (BrowserDownloadItem) -> Void
+    let onPlayDownloaded: (String, [BrowserDownloadItem], Int) -> Void
+    let onPauseDownload: (BrowserDownloadItem) -> Void
+    let onResumeDownload: (BrowserDownloadItem) -> Void
     let onDeleteDownloaded: (BrowserDownloadItem, Bool) -> Void
     let onOpenDownloader: () -> Void
 
     @State private var pendingDelete: BrowserDownloadItem? = nil
     @State private var deleteLocalFile: Bool = true
+    @State private var expandedFolders: Set<String> = []
 
     var body: some View {
+        let pendingItems = items.filter { $0.status != .completed || downloadMgr.localFileURL(for: $0) == nil }
+        let completedItems = items.filter { $0.status == .completed && downloadMgr.localFileURL(for: $0) != nil }
+        let grouped = Dictionary(grouping: completedItems) { Self.resolveShowFolder($0) }
+        let folders = grouped.keys.sorted().map { key in
+            (name: key, list: (grouped[key] ?? []).sorted { $0.createdAt < $1.createdAt })
+        }
+
         VStack(spacing: 8) {
             HStack {
-                Text("已下载视频 (\(items.count))")
+                Text("下载管理 (\(items.count))")
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Button("打开下载管理") { onOpenDownloader() }
+                Button("浏览器下载") { onOpenDownloader() }
                     .font(.system(size: 13))
             }
             .padding(.horizontal, 14)
@@ -3678,7 +3771,7 @@ private struct TvBoxDownloadedTabView: View {
                     Image(systemName: "arrow.down.circle")
                         .font(.system(size: 34))
                         .foregroundColor(.secondary.opacity(0.5))
-                    Text("暂无已下载的影视视频")
+                    Text("暂无下载任务或已下载视频")
                         .font(.system(size: 14))
                         .foregroundColor(.secondary)
                     Text("在播放器倍速左侧点击下载按钮即可缓存")
@@ -3687,72 +3780,171 @@ private struct TvBoxDownloadedTabView: View {
                 }
                 Spacer()
             } else {
-                List(items) { item in
-                    let isDone = item.status == .completed && downloadMgr.localFileURL(for: item) != nil
-                    let hasDm = danmakuMgr.hasLocalDanmaku(for: item.fileName)
-                    HStack(spacing: 10) {
-                        Button {
-                            if isDone { onPlayDownloaded(item) } else { onOpenDownloader() }
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: isDone ? "play.circle.fill" : "arrow.down.circle")
-                                    .font(.system(size: 22))
-                                    .foregroundColor(.accentColor)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.fileName)
-                                        .font(.system(size: 14, weight: .medium))
-                                        .foregroundColor(.primary)
-                                        .lineLimit(1)
-                                    HStack(spacing: 6) {
-                                        let pctText = (item.status == .downloading && item.totalBytes > 0)
-                                            ? " \(Int((item.progress * 100).rounded()))%"
-                                            : ""
-                                        Text(item.status == .completed ? "已完成" : (item.status == .downloading ? "下载中\(pctText)" : "未完成"))
-                                            .font(.system(size: 11.5))
-                                            .foregroundColor(isDone ? .accentColor : .secondary)
-                                        let sizeLabel = Self.formatBytesMeta(item)
-                                        if !sizeLabel.isEmpty {
-                                            Text(sizeLabel)
-                                                .font(.system(size: 11))
-                                                .foregroundColor(.secondary)
-                                                .lineLimit(1)
+                List {
+                    if !pendingItems.isEmpty {
+                        Section("进行中 / 未完成 (\(pendingItems.count))") {
+                            ForEach(pendingItems) { item in
+                                HStack(spacing: 10) {
+                                    Image(systemName: item.status == .failed ? "exclamationmark.triangle.fill" : "arrow.down.circle")
+                                        .font(.system(size: 20))
+                                        .foregroundColor(item.status == .failed ? .red : .accentColor)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.fileName)
+                                            .font(.system(size: 13.5, weight: .medium))
+                                            .lineLimit(1)
+                                        HStack(spacing: 6) {
+                                            let pctText = (item.status == .downloading && item.totalBytes > 0)
+                                                ? " \(Int((item.progress * 100).rounded()))%"
+                                                : ""
+                                            let statusStr: String = {
+                                                switch item.status {
+                                                case .downloading: return "下载中\(pctText)"
+                                                case .paused: return "已暂停"
+                                                case .failed: return "下载失败"
+                                                case .completed: return "已完成"
+                                                }
+                                            }()
+                                            Text(statusStr)
+                                                .font(.system(size: 11.5))
+                                                .foregroundColor(item.status == .failed ? .red : .secondary)
+                                            let sizeLabel = Self.formatBytesMeta(item)
+                                            if !sizeLabel.isEmpty {
+                                                Text(sizeLabel)
+                                                    .font(.system(size: 11))
+                                                    .foregroundColor(.secondary)
+                                                    .lineLimit(1)
+                                            }
                                         }
-                                        if hasDm {
-                                            Text("含弹幕")
-                                                .font(.system(size: 10, weight: .medium))
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Color.accentColor.opacity(0.15))
-                                                .foregroundColor(.accentColor)
-                                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                                        if item.status == .downloading || item.status == .paused {
+                                            if item.totalBytes > 0 {
+                                                ProgressView(value: min(max(item.progress, 0), 1))
+                                                    .progressViewStyle(.linear)
+                                            } else if item.status == .downloading {
+                                                ProgressView()
+                                                    .progressViewStyle(.linear)
+                                            }
                                         }
                                     }
+                                    Spacer(minLength: 4)
                                     if item.status == .downloading {
-                                        if item.totalBytes > 0 {
-                                            ProgressView(value: min(max(item.progress, 0), 1))
-                                                .progressViewStyle(.linear)
+                                        Button("暂停") { onPauseDownload(item) }
+                                            .font(.system(size: 12, weight: .medium))
+                                            .buttonStyle(.bordered)
+                                    } else {
+                                        Button(item.status == .failed ? "重试" : "继续") { onResumeDownload(item) }
+                                            .font(.system(size: 12, weight: .medium))
+                                            .buttonStyle(.borderedProminent)
+                                    }
+                                    Button(role: .destructive) {
+                                        deleteLocalFile = true
+                                        pendingDelete = item
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .foregroundColor(.red)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                    }
+
+                    if !folders.isEmpty {
+                        Section("已下载 · 剧集文件夹 (\(folders.count))") {
+                            ForEach(folders, id: \.name) { folder in
+                                let isExpanded = expandedFolders.contains(folder.name)
+                                let totalSize = folder.list.reduce(Int64(0)) { $0 + max($1.totalBytes, $1.downloadedBytes) }
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Button {
+                                        if isExpanded {
+                                            expandedFolders.remove(folder.name)
                                         } else {
-                                            ProgressView()
-                                                .progressViewStyle(.linear)
+                                            expandedFolders.insert(folder.name)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "folder.fill")
+                                                .font(.system(size: 22))
+                                                .foregroundColor(.accentColor)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(folder.name)
+                                                    .font(.system(size: 14.5, weight: .semibold))
+                                                    .foregroundColor(.primary)
+                                                    .lineLimit(1)
+                                                Text("共 \(folder.list.count) 集\(totalSize > 0 ? " · " + Self.formatByteCount(totalSize) : "")")
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundColor(.secondary)
+                                            }
+                                            Spacer()
+                                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundColor(.secondary)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if isExpanded {
+                                        ForEach(Array(folder.list.enumerated()), id: \.element.id) { idx, epItem in
+                                            let base = (epItem.fileName as NSString).deletingPathExtension
+                                            let fallbackEp = base.contains("_") ? String(base.split(separator: "_", maxSplits: 1).last ?? Substring(base)) : base
+                                            let epTitle = epItem.episodeTitle.isEmpty ? fallbackEp : epItem.episodeTitle
+                                            let hasDm = danmakuMgr.hasLocalDanmaku(for: epItem.fileName)
+                                            HStack(spacing: 8) {
+                                                Button {
+                                                    onPlayDownloaded(folder.name, folder.list, idx)
+                                                } label: {
+                                                    HStack(spacing: 8) {
+                                                        Image(systemName: "play.circle.fill")
+                                                            .font(.system(size: 19))
+                                                            .foregroundColor(.accentColor)
+                                                        VStack(alignment: .leading, spacing: 2) {
+                                                            Text(epTitle)
+                                                                .font(.system(size: 13.5, weight: .medium))
+                                                                .foregroundColor(.primary)
+                                                                .lineLimit(1)
+                                                            HStack(spacing: 6) {
+                                                                let sz = max(epItem.totalBytes, epItem.downloadedBytes)
+                                                                if sz > 0 {
+                                                                    Text(Self.formatByteCount(sz))
+                                                                        .font(.system(size: 11))
+                                                                        .foregroundColor(.secondary)
+                                                                }
+                                                                if hasDm {
+                                                                    Text("含弹幕")
+                                                                        .font(.system(size: 10, weight: .medium))
+                                                                        .padding(.horizontal, 5)
+                                                                        .padding(.vertical, 1)
+                                                                        .background(Color.accentColor.opacity(0.15))
+                                                                        .foregroundColor(.accentColor)
+                                                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                                                }
+                                                            }
+                                                        }
+                                                        Spacer()
+                                                    }
+                                                }
+                                                .buttonStyle(.plain)
+
+                                                Button(role: .destructive) {
+                                                    deleteLocalFile = true
+                                                    pendingDelete = epItem
+                                                } label: {
+                                                    Image(systemName: "trash")
+                                                        .font(.system(size: 13))
+                                                        .foregroundColor(.red)
+                                                }
+                                                .buttonStyle(.borderless)
+                                            }
+                                            .padding(.leading, 18)
+                                            .padding(.vertical, 4)
                                         }
                                     }
                                 }
-                                Spacer()
+                                .padding(.vertical, 4)
                             }
                         }
-                        .buttonStyle(.plain)
-
-                        Button(role: .destructive) {
-                            deleteLocalFile = true
-                            pendingDelete = item
-                        } label: {
-                            Image(systemName: "trash")
-                                .foregroundColor(.red)
-                        }
-                        .buttonStyle(.borderless)
                     }
                 }
-                .listStyle(.plain)
+                .listStyle(.insetGrouped)
             }
         }
         .alert("确认删除", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {

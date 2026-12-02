@@ -423,6 +423,7 @@ fun TvBoxScreen(
     // 弹窗状态
     var showSettingsDialog by remember { mutableStateOf(false) }
     var tvSearchThreads by remember { mutableIntStateOf(repo.getSearchThreads()) }
+    var tvDownloadThreads by remember { mutableIntStateOf(repo.getDownloadThreads()) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showDanmakuSearchDialog by remember { mutableStateOf(false) }
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
@@ -800,6 +801,21 @@ fun TvBoxScreen(
             )
         )
         watchHistory = repo.getWatchHistory()
+
+        // 本地已下载视频优先加载本地缓存弹幕
+        if (detail.item.siteKey == "__local__") {
+            val cleanVod = detail.item.vodName.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
+            val cleanEp = ep.name.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
+            val ext = ep.url.substringAfterLast('.', "mp4").substringBefore('?').lowercase()
+            val dmKeyCandidates = listOf("${cleanVod}_${cleanEp}.$ext", "${cleanVod}_${cleanEp}.mp4", "${cleanVod}_${cleanEp}.ts", ep.name)
+            val localDm = dmKeyCandidates.firstNotNullOfOrNull { k ->
+                danmakuMgr.loadLocalDanmaku(k).takeIf { it.isNotEmpty() }
+            }.orEmpty()
+            danmakuComments = localDm
+            danmakuLabel = if (localDm.isNotEmpty()) "本地弹幕 (${localDm.size}条)" else ""
+            isLoadingDanmaku = false
+            return
+        }
 
         // 自动匹配并加载 LogVar 弹幕
         scope.launch {
@@ -1859,7 +1875,7 @@ fun TvBoxScreen(
                                     onClick = { homeTab = 1 },
                                     text = {
                                         Text(
-                                            if (videoDownloads.isNotEmpty()) "已下载 (${videoDownloads.size})" else "已下载",
+                                            if (videoDownloads.isNotEmpty()) "下载管理 (${videoDownloads.size})" else "下载管理",
                                             maxLines = 1
                                         )
                                     }
@@ -1881,33 +1897,40 @@ fun TvBoxScreen(
                             TvBoxDownloadedTab(
                                 items = videoDownloads,
                                 danmakuMgr = danmakuMgr,
-                                onPlayDownloaded = { dlItem ->
-                                    val uri = dlItem.savedUri
-                                    if (!uri.isNullOrBlank()) {
-                                        val titleClean = dlItem.fileName.substringBeforeLast('.')
+                                onPlayDownloaded = { folderTitle, folderItems, clickedIdx ->
+                                    val valid = folderItems.filter { !it.savedUri.isNullOrBlank() }
+                                    val safeIdx = clickedIdx.coerceIn(0, (valid.size - 1).coerceAtLeast(0))
+                                    val clicked = valid.getOrNull(safeIdx)
+                                    if (clicked != null && !clicked.savedUri.isNullOrBlank()) {
+                                        val eps = valid.map { d ->
+                                            val epLabel = d.episodeTitle.ifBlank {
+                                                d.fileName.substringBeforeLast('.').substringAfter('_', d.fileName.substringBeforeLast('.'))
+                                            }
+                                            VodEpisode(name = epLabel, url = d.savedUri!!)
+                                        }
                                         val fakeVod = VodItem(
-                                            vodId = "local_${dlItem.id}",
-                                            vodName = titleClean,
+                                            vodId = "local_${folderTitle.hashCode()}",
+                                            vodName = folderTitle,
                                             vodPic = "",
-                                            vodRemarks = "本地已下载",
+                                            vodRemarks = "本地已下载 (${eps.size}集)",
                                             siteKey = "__local__",
                                             siteName = "本地下载"
                                         )
-                                        val fakeEp = VodEpisode(name = "本地播放", url = uri)
                                         selectedDetail = VodDetail(
                                             item = fakeVod,
-                                            playLines = listOf(VodPlayLine(flag = "本地文件", episodes = listOf(fakeEp)))
+                                            playLines = listOf(VodPlayLine(flag = "本地文件", episodes = eps))
                                         )
-                                        currentLineIndex = 0
-                                        currentEpisodeIndex = 0
-                                        initialSeekMs = 0L
-                                        resolvedStreamUrl = uri
-                                        sniffingWebUrl = null
-                                        val localDm = danmakuMgr.loadLocalDanmaku(dlItem.fileName)
+                                        triedLineIndices.clear()
+                                        triedSiteKeys.clear()
+                                        triedSubIds.clear()
+                                        playEpisode(selectedDetail!!, 0, safeIdx, 0L)
+                                        val localDm = danmakuMgr.loadLocalDanmaku(clicked.fileName)
                                         danmakuComments = localDm
                                         danmakuLabel = if (localDm.isNotEmpty()) "本地弹幕 (${localDm.size}条)" else ""
                                     }
                                 },
+                                onPauseDownload = { dlItem -> dm.pauseDownload(dlItem.id) },
+                                onResumeDownload = { dlItem -> dm.resumeDownload(dlItem.id) },
                                 onDeleteDownloaded = { dlItem, deleteLocalFile ->
                                     if (deleteLocalFile && !dlItem.savedUri.isNullOrBlank()) {
                                         runCatching {
@@ -2373,6 +2396,7 @@ fun TvBoxScreen(
                 repo = repo,
                 danmakuMgr = danmakuMgr,
                 downloadManager = dm,
+                downloadThreads = tvDownloadThreads,
                 onDismiss = { showEpisodeDownloadDialog = false }
             )
         } else {
@@ -2391,6 +2415,11 @@ fun TvBoxScreen(
             onSearchThreadsChange = { t ->
                 tvSearchThreads = t
                 repo.setSearchThreads(t)
+            },
+            downloadThreads = tvDownloadThreads,
+            onDownloadThreadsChange = { t ->
+                tvDownloadThreads = t
+                repo.setDownloadThreads(t)
             },
             onDismiss = { showSettingsDialog = false },
             onSelectSub = { sub ->
@@ -3579,6 +3608,8 @@ private fun TvBoxSettingsDialog(
     activeDanmakuSourceId: String,
     searchThreads: Int,
     onSearchThreadsChange: (Int) -> Unit,
+    downloadThreads: Int,
+    onDownloadThreadsChange: (Int) -> Unit,
     onDismiss: () -> Unit,
     onSelectSub: (TvBoxSubscription) -> Unit,
     onAddSub: (String, String) -> Unit,
@@ -3689,6 +3720,57 @@ private fun TvBoxSettingsDialog(
                                     OutlinedButton(
                                         onClick = { onSearchThreadsChange((searchThreads + 1).coerceIn(1, 64)) },
                                         enabled = searchThreads < 64
+                                    ) { Text("+1") }
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("下载线程", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                                    Text(
+                                        text = "$downloadThreads 线程",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Text(
+                                    text = "默认多线程并发下载影视分片与资源，线程越高下载越快（范围 1 ~ 16，默认 4）。",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Slider(
+                                    value = downloadThreads.toFloat(),
+                                    onValueChange = { onDownloadThreadsChange(it.roundToInt().coerceIn(1, 16)) },
+                                    valueRange = 1f..16f
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onDownloadThreadsChange((downloadThreads - 1).coerceIn(1, 16)) },
+                                        enabled = downloadThreads > 1
+                                    ) { Text("-1") }
+                                    TextButton(onClick = { onDownloadThreadsChange(4) }) {
+                                        Text("恢复默认 (4)")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onDownloadThreadsChange((downloadThreads + 1).coerceIn(1, 16)) },
+                                        enabled = downloadThreads < 16
                                     ) { Text("+1") }
                                 }
                             }
@@ -4437,6 +4519,7 @@ private fun TvBoxEpisodeDownloadDialog(
     repo: TvBoxRepository,
     danmakuMgr: TvBoxDanmakuManager,
     downloadManager: BrowserDownloadManager,
+    downloadThreads: Int = 4,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -4593,7 +4676,11 @@ private fun TvBoxEpisodeDownloadDialog(
                                             contentDisposition = null,
                                             mimeType = "video/mp4",
                                             contentLength = -1L,
-                                            customFileName = fileName
+                                            customFileName = fileName,
+                                            customDirPath = "Download/Jools/Videos/$cleanVod",
+                                            threadCount = downloadThreads,
+                                            vodTitle = cleanVod,
+                                            episodeTitle = cleanEp
                                         )
                                         if (downloadDanmaku) {
                                             runCatching {
@@ -4628,13 +4715,45 @@ private fun TvBoxEpisodeDownloadDialog(
 private fun TvBoxDownloadedTab(
     items: List<DownloadTaskItem>,
     danmakuMgr: TvBoxDanmakuManager,
-    onPlayDownloaded: (DownloadTaskItem) -> Unit,
+    onPlayDownloaded: (String, List<DownloadTaskItem>, Int) -> Unit,
+    onPauseDownload: (DownloadTaskItem) -> Unit,
+    onResumeDownload: (DownloadTaskItem) -> Unit,
     onDeleteDownloaded: (DownloadTaskItem, Boolean) -> Unit,
     onOpenDownloader: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var pendingDeleteItem by remember { mutableStateOf<DownloadTaskItem?>(null) }
     var deleteLocalFile by remember { mutableStateOf(true) }
+    var expandedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun fmtBytes(b: Long): String = when {
+        b >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
+        b >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0))
+        b >= 1024L -> String.format(Locale.US, "%.0f KB", b / 1024.0)
+        else -> "${b} B"
+    }
+
+    fun resolveShowFolder(item: DownloadTaskItem): String {
+        if (item.vodTitle.isNotBlank()) return item.vodTitle
+        val dirTail = item.customDirPath?.trim()?.trim('/')?.substringAfterLast('/')?.trim().orEmpty()
+        if (dirTail.isNotBlank() && !dirTail.equals("Videos", ignoreCase = true) && !dirTail.equals("Jools", ignoreCase = true)) {
+            return dirTail
+        }
+        val base = item.fileName.substringBeforeLast('.')
+        return if (base.contains('_')) base.substringBeforeLast('_') else base
+    }
+
+    val pendingItems = remember(items) {
+        items.filter { it.status != DownloadStatus.COMPLETED || it.savedUri.isNullOrBlank() }
+    }
+    val completedItems = remember(items) {
+        items.filter { it.status == DownloadStatus.COMPLETED && !it.savedUri.isNullOrBlank() }
+    }
+    val groupedFolders = remember(completedItems) {
+        completedItems.groupBy { resolveShowFolder(it) }.entries.map { (folder, list) ->
+            folder to list.sortedBy { it.createdAtMs }
+        }
+    }
 
     Column(modifier = modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -4643,12 +4762,12 @@ private fun TvBoxDownloadedTab(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "已下载视频 (${items.size})",
+                text = "下载管理 (${items.size})",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold
             )
             TextButton(onClick = onOpenDownloader) {
-                Text("打开下载管理", fontSize = 12.5.sp)
+                Text("浏览器下载", fontSize = 12.5.sp)
             }
         }
 
@@ -4661,7 +4780,7 @@ private fun TvBoxDownloadedTab(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier.size(36.dp)
                     )
-                    Text("暂无已下载的影视视频", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.5.sp)
+                    Text("暂无下载任务或已下载视频", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.5.sp)
                     Text("在播放器倍速左侧点击下载按钮即可缓存", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), fontSize = 11.5.sp)
                 }
             }
@@ -4670,115 +4789,248 @@ private fun TvBoxDownloadedTab(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(items, key = { it.id }) { item ->
-                    val hasDm = remember(item.fileName) { danmakuMgr.hasLocalDanmaku(item.fileName) }
-                    val isDone = item.status == DownloadStatus.COMPLETED && !item.savedUri.isNullOrBlank()
-                    Surface(
-                        onClick = { if (isDone) onPlayDownloaded(item) else onOpenDownloader() },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                if (pendingItems.isNotEmpty()) {
+                    item(key = "__hdr_pending__") {
+                        Text(
+                            text = "进行中 / 未完成 (${pendingItems.size})",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+                    }
+                    items(pendingItems, key = { "pending_${it.id}" }) { item ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(
-                                imageVector = if (isDone) Icons.Rounded.PlayArrow else Icons.Rounded.Download,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(
-                                    text = item.fileName,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    tint = if (item.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
                                 )
-                                val sizeText = buildString {
-                                    fun fmtBytes(b: Long): String = when {
-                                        b >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
-                                        b >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0))
-                                        b >= 1024L -> String.format(Locale.US, "%.0f KB", b / 1024.0)
-                                        else -> "${b} B"
-                                    }
-                                    if (item.downloadedBytes > 0L || item.totalBytes > 0L) {
-                                        if (item.status == DownloadStatus.COMPLETED && item.totalBytes > 0L) {
-                                            append(fmtBytes(item.totalBytes))
-                                        } else if (item.totalBytes > 0L) {
-                                            append("${fmtBytes(item.downloadedBytes)} / ${fmtBytes(item.totalBytes)}")
-                                        } else {
-                                            append(fmtBytes(item.downloadedBytes))
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = item.fileName,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val sizeText = buildString {
+                                        if (item.downloadedBytes > 0L || item.totalBytes > 0L) {
+                                            if (item.totalBytes > 0L) {
+                                                append("${fmtBytes(item.downloadedBytes)} / ${fmtBytes(item.totalBytes)}")
+                                            } else {
+                                                append(fmtBytes(item.downloadedBytes))
+                                            }
+                                        }
+                                        if (item.status == DownloadStatus.DOWNLOADING && item.speedBytesPerSec > 0L) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("${fmtBytes(item.speedBytesPerSec)}/s")
                                         }
                                     }
-                                    if (item.status == DownloadStatus.DOWNLOADING && item.speedBytesPerSec > 0L) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append("${fmtBytes(item.speedBytesPerSec)}/s")
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     val statusText = when (item.status) {
-                                        DownloadStatus.COMPLETED -> "已完成"
                                         DownloadStatus.DOWNLOADING -> if (item.totalBytes > 0L) {
                                             val pct = ((item.downloadedBytes * 100L) / item.totalBytes).coerceIn(0L, 100L)
                                             "下载中 $pct%"
                                         } else "下载中"
-                                        DownloadStatus.FAILED -> "下载失败"
-                                        DownloadStatus.CANCELLED -> "已取消"
+                                        DownloadStatus.PAUSED -> "已暂停"
+                                        DownloadStatus.FAILED -> "下载失败${if (!item.errorMessage.isNullOrBlank()) ": ${item.errorMessage}" else ""}"
+                                        DownloadStatus.CANCELLED -> "未完成"
+                                        DownloadStatus.COMPLETED -> "已完成"
                                     }
-                                    Text(
-                                        text = statusText,
-                                        fontSize = 11.5.sp,
-                                        color = if (isDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (sizeText.isNotBlank()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = sizeText,
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            text = statusText,
+                                            fontSize = 11.5.sp,
+                                            color = if (item.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
+                                        if (sizeText.isNotBlank()) {
+                                            Text(text = sizeText, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        }
                                     }
-                                    if (hasDm) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer
-                                        ) {
-                                            Text(
-                                                text = "含弹幕",
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    if (item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.PAUSED) {
+                                        if (item.totalBytes > 0L) {
+                                            val frac = (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                            LinearProgressIndicator(
+                                                progress = { frac },
+                                                modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(RoundedCornerShape(2.dp))
+                                            )
+                                        } else if (item.status == DownloadStatus.DOWNLOADING) {
+                                            LinearProgressIndicator(
+                                                modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(RoundedCornerShape(2.dp))
                                             )
                                         }
                                     }
                                 }
                                 if (item.status == DownloadStatus.DOWNLOADING) {
-                                    if (item.totalBytes > 0L) {
-                                        val frac = (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
-                                        LinearProgressIndicator(
-                                            progress = { frac },
-                                            modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(RoundedCornerShape(2.dp))
-                                        )
-                                    } else {
-                                        LinearProgressIndicator(
-                                            modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(RoundedCornerShape(2.dp))
-                                        )
+                                    FilledTonalButton(
+                                        onClick = { onPauseDownload(item) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Text("暂停", fontSize = 11.5.sp, maxLines = 1)
+                                    }
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = { onResumeDownload(item) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Text(if (item.status == DownloadStatus.FAILED) "重试" else "继续", fontSize = 11.5.sp, maxLines = 1)
                                     }
                                 }
+                                IconButton(
+                                    onClick = {
+                                        deleteLocalFile = true
+                                        pendingDeleteItem = item
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(18.dp))
+                                }
                             }
-                            IconButton(
-                                onClick = {
-                                    deleteLocalFile = true
-                                    pendingDeleteItem = item
-                                },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                if (groupedFolders.isNotEmpty()) {
+                    item(key = "__hdr_done__") {
+                        Text(
+                            text = "已下载 · 剧集文件夹 (${groupedFolders.size})",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(groupedFolders, key = { "folder_${it.first}" }) { (folderName, folderItems) ->
+                        val isExpanded = folderName in expandedFolders
+                        val totalSize = folderItems.sumOf { maxOf(it.totalBytes, it.downloadedBytes, 0L) }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            expandedFolders = if (isExpanded) expandedFolders - folderName else expandedFolders + folderName
+                                        }
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = folderName,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "共 ${folderItems.size} 集${if (totalSize > 0L) " · ${fmtBytes(totalSize)}" else ""}",
+                                            fontSize = 11.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isExpanded) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        folderItems.forEachIndexed { idx, epItem ->
+                                            val hasDm = remember(epItem.fileName) { danmakuMgr.hasLocalDanmaku(epItem.fileName) }
+                                            val epTitle = epItem.episodeTitle.ifBlank {
+                                                epItem.fileName.substringBeforeLast('.').substringAfter('_', epItem.fileName.substringBeforeLast('.'))
+                                            }
+                                            Surface(
+                                                onClick = { onPlayDownloaded(folderName, folderItems, idx) },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Text(
+                                                            text = epTitle,
+                                                            fontSize = 13.5.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                            val sz = maxOf(epItem.totalBytes, epItem.downloadedBytes)
+                                                            if (sz > 0L) {
+                                                                Text(fmtBytes(sz), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                            }
+                                                            if (hasDm) {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(5.dp),
+                                                                    color = MaterialTheme.colorScheme.primaryContainer
+                                                                ) {
+                                                                    Text(
+                                                                        text = "含弹幕",
+                                                                        fontSize = 10.sp,
+                                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            deleteLocalFile = true
+                                                            pendingDeleteItem = epItem
+                                                        },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(16.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -4819,7 +5071,6 @@ private fun TvBoxDownloadedTab(
         )
     }
 }
-
 
 @Composable
 private fun TvBoxSearchResultsPage(

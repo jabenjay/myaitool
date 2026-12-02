@@ -4,6 +4,7 @@ import AVFoundation
 
 enum BrowserDownloadStatus: String, Codable {
     case downloading
+    case paused
     case completed
     case failed
 }
@@ -23,6 +24,11 @@ struct BrowserDownloadItem: Identifiable, Codable, Equatable {
     var errorMessage: String?
     var importedToUnsignedIpa: Bool = false
     var speedBytesPerSec: Int64 = 0
+    var customSubPath: String? = nil
+    var refererUrl: String? = nil
+    var threadCount: Int = 4
+    var vodTitle: String = ""
+    var episodeTitle: String = ""
 
     init(
         id: String = UUID().uuidString,
@@ -38,7 +44,12 @@ struct BrowserDownloadItem: Identifiable, Codable, Equatable {
         createdAt: TimeInterval,
         errorMessage: String? = nil,
         importedToUnsignedIpa: Bool = false,
-        speedBytesPerSec: Int64 = 0
+        speedBytesPerSec: Int64 = 0,
+        customSubPath: String? = nil,
+        refererUrl: String? = nil,
+        threadCount: Int = 4,
+        vodTitle: String = "",
+        episodeTitle: String = ""
     ) {
         self.id = id
         self.fileName = fileName
@@ -54,6 +65,11 @@ struct BrowserDownloadItem: Identifiable, Codable, Equatable {
         self.errorMessage = errorMessage
         self.importedToUnsignedIpa = importedToUnsignedIpa
         self.speedBytesPerSec = speedBytesPerSec
+        self.customSubPath = customSubPath
+        self.refererUrl = refererUrl
+        self.threadCount = threadCount
+        self.vodTitle = vodTitle
+        self.episodeTitle = episodeTitle
     }
 
     init(from decoder: Decoder) throws {
@@ -72,6 +88,11 @@ struct BrowserDownloadItem: Identifiable, Codable, Equatable {
         errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
         importedToUnsignedIpa = try c.decodeIfPresent(Bool.self, forKey: .importedToUnsignedIpa) ?? false
         speedBytesPerSec = try c.decodeIfPresent(Int64.self, forKey: .speedBytesPerSec) ?? 0
+        customSubPath = try c.decodeIfPresent(String.self, forKey: .customSubPath)
+        refererUrl = try c.decodeIfPresent(String.self, forKey: .refererUrl)
+        threadCount = try c.decodeIfPresent(Int.self, forKey: .threadCount) ?? 4
+        vodTitle = try c.decodeIfPresent(String.self, forKey: .vodTitle) ?? ""
+        episodeTitle = try c.decodeIfPresent(String.self, forKey: .episodeTitle) ?? ""
     }
 }
 
@@ -88,6 +109,7 @@ final class BrowserDownloadManager: ObservableObject {
     }
     private var metaURL: URL { downloadsDir.appendingPathComponent("downloads_meta.json") }
     private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var pausedIds = Set<String>()
     private var speedSamples: [String: (time: Date, bytes: Int64)] = [:]
 
     private init() {
@@ -142,7 +164,10 @@ final class BrowserDownloadManager: ObservableObject {
         mimeType: String = "",
         customDirURL: URL? = nil,
         customSubPath: String? = nil,
-        refererUrl: String? = nil
+        refererUrl: String? = nil,
+        threadCount: Int = 4,
+        vodTitle: String = "",
+        episodeTitle: String = ""
     ) {
         ensureDir()
         guard let url = URL(string: urlStr) else { return }
@@ -164,10 +189,68 @@ final class BrowserDownloadManager: ObservableObject {
             localFileName: nil,
             createdAt: Date().timeIntervalSince1970,
             errorMessage: nil,
-            importedToUnsignedIpa: false
+            importedToUnsignedIpa: false,
+            speedBytesPerSec: 0,
+            customSubPath: customSubPath,
+            refererUrl: refererUrl,
+            threadCount: max(1, min(16, threadCount)),
+            vodTitle: vodTitle,
+            episodeTitle: episodeTitle
         )
         items.insert(item, at: 0)
         saveMeta()
+        launchDownloadTask(item: item, customDirURL: customDirURL)
+    }
+
+    func pauseDownload(_ item: BrowserDownloadItem) {
+        pausedIds.insert(item.id)
+        activeTasks[item.id]?.cancel()
+        activeTasks.removeValue(forKey: item.id)
+        if let idx = items.firstIndex(where: { $0.id == item.id }) {
+            items[idx].status = .paused
+            items[idx].speedBytesPerSec = 0
+            saveMeta()
+        }
+    }
+
+    func resumeDownload(_ item: BrowserDownloadItem) {
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        guard items[idx].status != .downloading && items[idx].status != .completed else { return }
+        pausedIds.remove(item.id)
+        items[idx].status = .downloading
+        items[idx].errorMessage = nil
+        items[idx].speedBytesPerSec = 0
+        saveMeta()
+        launchDownloadTask(item: items[idx], customDirURL: nil)
+    }
+
+    func retryDownload(_ item: BrowserDownloadItem) {
+        resumeDownload(item)
+    }
+
+    private func partFileURL(for id: String) -> URL {
+        let cache = fm.temporaryDirectory.appendingPathComponent("jools_dl_parts", isDirectory: true)
+        try? fm.createDirectory(at: cache, withIntermediateDirectories: true)
+        return cache.appendingPathComponent("\(id).part")
+    }
+
+    private func hlsSegDirURL(for id: String) -> URL {
+        let cache = fm.temporaryDirectory.appendingPathComponent("jools_dl_parts", isDirectory: true)
+            .appendingPathComponent("hls_\(id)", isDirectory: true)
+        try? fm.createDirectory(at: cache, withIntermediateDirectories: true)
+        return cache
+    }
+
+    private func launchDownloadTask(item: BrowserDownloadItem, customDirURL: URL?) {
+        activeTasks[item.id]?.cancel()
+        pausedIds.remove(item.id)
+        let id = item.id
+        let urlStr = item.sourceUrl
+        let safeName = item.fileName
+        let mimeType = item.mimeType
+        let customSubPath = item.customSubPath
+        let refererUrl = item.refererUrl
+        let threads = max(1, min(16, item.threadCount))
 
         let task = Task {
             let candidates = GitHubMirrorHelper.buildCandidateURLs(urlStr)
@@ -180,8 +263,13 @@ final class BrowserDownloadManager: ObservableObject {
                 guard let candURL = URL(string: candStr) else { continue }
                 var destURLToClean: URL? = nil
                 do {
+                    let partURL = partFileURL(for: id)
+                    let existingPartSize = (try? fm.attributesOfItem(atPath: partURL.path)[.size] as? NSNumber)?.int64Value ?? 0
                     var req = URLRequest(url: candURL, timeoutInterval: 60)
                     req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+                    if existingPartSize > 0 {
+                        req.setValue("bytes=\(existingPartSize)-", forHTTPHeaderField: "Range")
+                    }
                     if let ref = refererUrl, !ref.isEmpty {
                         req.setValue(ref, forHTTPHeaderField: "Referer")
                         if let ru = URL(string: ref), let scheme = ru.scheme, let host = ru.host {
@@ -191,7 +279,9 @@ final class BrowserDownloadManager: ObservableObject {
                     }
 
                     let (bytes, response) = try await URLSession.shared.bytes(for: req)
-                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    let httpStatus = (response as? HTTPURLResponse)?.statusCode ?? 200
+                    let isPartialResume = (httpStatus == 206 && existingPartSize > 0)
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode), http.statusCode != 206 {
                         throw NSError(domain: "JoolsDownload", code: http.statusCode, userInfo: [
                             NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"
                         ])
@@ -213,7 +303,7 @@ final class BrowserDownloadManager: ObservableObject {
                         ])
                     }
 
-                    let expected = response.expectedContentLength
+                    let expected = isPartialResume && response.expectedContentLength > 0 ? (existingPartSize + response.expectedContentLength) : response.expectedContentLength
                     var resolvedName = safeName
                     if let respName = response.suggestedFilename, !respName.isEmpty, respName != "Unknown", !respName.lowercased().hasSuffix(".html") {
                         resolvedName = respName.replacingOccurrences(of: "/", with: "_")
@@ -249,14 +339,17 @@ final class BrowserDownloadManager: ObservableObject {
                         : "\(Int(Date().timeIntervalSince1970))_\(resolvedName)"
                     let destURL = targetDir.appendingPathComponent(storedName)
                     destURLToClean = destURL
-                    if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
-                    fm.createFile(atPath: destURL.path, contents: nil)
-                    let handle = try FileHandle(forWritingTo: destURL)
+                    if !isPartialResume || !fm.fileExists(atPath: partURL.path) {
+                        if fm.fileExists(atPath: partURL.path) { try? fm.removeItem(at: partURL) }
+                        fm.createFile(atPath: partURL.path, contents: nil)
+                    }
+                    let handle = try FileHandle(forWritingTo: partURL)
+                    if isPartialResume { try handle.seekToEnd() }
                     defer { try? handle.close() }
 
                     var buffer = Data()
                     buffer.reserveCapacity(64 * 1024)
-                    var received: Int64 = 0
+                    var received: Int64 = isPartialResume ? existingPartSize : 0
                     var lastUiUpdate = Date()
                     var headerChecked = false
                     let needsZipHeader = ["ipa", "zip"].contains((resolvedName as NSString).pathExtension.lowercased())
@@ -314,6 +407,8 @@ final class BrowserDownloadManager: ObservableObject {
                             playlistUrl: response.url ?? candURL,
                             playlistText: playlistStr,
                             refererUrl: refererUrl ?? candStr,
+                            segDir: hlsSegDirURL(for: id),
+                            threads: threads,
                             destURL: destURL
                         )
                         received = (try? fm.attributesOfItem(atPath: destURL.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -350,8 +445,13 @@ final class BrowserDownloadManager: ObservableObject {
                                 destURLToClean = tsDest
                             }
                         }
-                    } else if !buffer.isEmpty {
-                        try handle.write(contentsOf: buffer)
+                    } else {
+                        if !buffer.isEmpty {
+                            try handle.write(contentsOf: buffer)
+                        }
+                        try handle.close()
+                        if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
+                        try fm.moveItem(at: partURL, to: destURL)
                     }
                     if needsZipHeader && received < 22 {
                         throw NSError(domain: "JoolsDownload", code: -4, userInfo: [
@@ -361,6 +461,8 @@ final class BrowserDownloadManager: ObservableObject {
 
                     let importedIpa = false
 
+                    try? fm.removeItem(at: partFileURL(for: id))
+                    try? fm.removeItem(at: hlsSegDirURL(for: id))
                     if let idx = items.firstIndex(where: { $0.id == id }) {
                         items[idx].fileName = resolvedName
                         items[idx].status = .completed
@@ -383,9 +485,11 @@ final class BrowserDownloadManager: ObservableObject {
             }
 
             if !succeeded {
+                let wasPaused = pausedIds.remove(id) != nil
                 if let idx = items.firstIndex(where: { $0.id == id }) {
-                    items[idx].status = .failed
-                    items[idx].errorMessage = lastError.localizedDescription
+                    items[idx].status = wasPaused ? .paused : .failed
+                    items[idx].speedBytesPerSec = 0
+                    items[idx].errorMessage = wasPaused ? nil : lastError.localizedDescription
                     saveMeta()
                 }
             }
@@ -479,6 +583,8 @@ final class BrowserDownloadManager: ObservableObject {
         playlistUrl: URL,
         playlistText: String,
         refererUrl: String?,
+        segDir: URL,
+        threads: Int,
         destURL: URL
     ) async throws -> (isFmp4: Bool, Void) {
         var mediaUrl = playlistUrl
@@ -543,42 +649,88 @@ final class BrowserDownloadManager: ObservableObject {
             throw NSError(domain: "JoolsDownload", code: -6, userInfo: [NSLocalizedDescriptionKey: "播放列表中没有视频分片"])
         }
 
+        try? fm.createDirectory(at: segDir, withIntermediateDirectories: true)
+        var totalDownloaded: Int64 = 0
+        let totalCount = segments.count
+
+        let initFile = segDir.appendingPathComponent("init.bin")
+        if let initUrl = mapUri {
+            if !fm.fileExists(atPath: initFile.path) {
+                let initData = try await fetchHlsData(url: initUrl, refererUrl: refererUrl)
+                try initData.write(to: initFile)
+            }
+            totalDownloaded += (try? fm.attributesOfItem(atPath: initFile.path)[.size] as? NSNumber)?.int64Value ?? 0
+        }
+
+        // Pre-fetch unique keys once so concurrent workers don't duplicate key fetches
+        var keyCache: [URL: Data] = [:]
+        for seg in segments {
+            if let kUrl = seg.keyUri, keyCache[kUrl] == nil {
+                if let fetched = try? await fetchHlsData(url: kUrl, refererUrl: refererUrl) {
+                    keyCache[kUrl] = fetched
+                }
+            }
+        }
+
+        let maxConcurrent = max(1, min(16, threads))
+        var doneCount = 0
+        var nextIdx = 0
+        let localKeyCache = keyCache
+        let destName = destURL.lastPathComponent
+
+        try await withThrowingTaskGroup(of: Int64.self) { group in
+            func enqueueOne(_ idx: Int) {
+                let seg = segments[idx]
+                let segURL = segDir.appendingPathComponent(String(format: "seg_%06d.bin", idx))
+                group.addTask {
+                    if Task.isCancelled { throw CancellationError() }
+                    if let sz = (try? FileManager.default.attributesOfItem(atPath: segURL.path)[.size] as? NSNumber)?.int64Value, sz > 0 {
+                        return sz
+                    }
+                    var segData = try await self.fetchHlsData(url: seg.url, refererUrl: refererUrl)
+                    if let kUrl = seg.keyUri, let keyData = localKeyCache[kUrl] {
+                        let iv = self.buildHlsIvData(ivHex: seg.ivHex, seq: seg.seq)
+                        if let dec = self.decryptAes128Cbc(data: segData, key: keyData, iv: iv) {
+                            segData = dec
+                        }
+                    }
+                    try segData.write(to: segURL)
+                    return Int64(segData.count)
+                }
+            }
+
+            while nextIdx < min(maxConcurrent, segments.count) {
+                enqueueOne(nextIdx)
+                nextIdx += 1
+            }
+
+            for try await segSize in group {
+                if Task.isCancelled { throw CancellationError() }
+                doneCount += 1
+                totalDownloaded += segSize
+                let estTotal = Int64((Double(totalDownloaded) / Double(max(1, doneCount))) * Double(totalCount))
+                updateProgress(id: id, downloaded: totalDownloaded, total: max(estTotal, totalDownloaded), fileName: destName)
+                if nextIdx < segments.count {
+                    enqueueOne(nextIdx)
+                    nextIdx += 1
+                }
+            }
+        }
+
+        if Task.isCancelled { throw CancellationError() }
         if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
         fm.createFile(atPath: destURL.path, contents: nil)
         let handle = try FileHandle(forWritingTo: destURL)
         defer { try? handle.close() }
-
-        var keyCache: [URL: Data] = [:]
-        var totalDownloaded: Int64 = 0
-        let totalCount = segments.count
-
-        if let initUrl = mapUri {
-            let initData = try await fetchHlsData(url: initUrl, refererUrl: refererUrl)
+        if mapUri != nil, let initData = try? Data(contentsOf: initFile) {
             try handle.write(contentsOf: initData)
-            totalDownloaded += Int64(initData.count)
         }
-
-        for (idx, seg) in segments.enumerated() {
+        for idx in 0..<segments.count {
             if Task.isCancelled { throw CancellationError() }
-            var segData = try await fetchHlsData(url: seg.url, refererUrl: refererUrl)
-            if let kUrl = seg.keyUri {
-                let keyData: Data
-                if let cached = keyCache[kUrl] {
-                    keyData = cached
-                } else {
-                    let fetched = try await fetchHlsData(url: kUrl, refererUrl: refererUrl)
-                    keyCache[kUrl] = fetched
-                    keyData = fetched
-                }
-                let iv = buildHlsIvData(ivHex: seg.ivHex, seq: seg.seq)
-                if let dec = decryptAes128Cbc(data: segData, key: keyData, iv: iv) {
-                    segData = dec
-                }
+            let segURL = segDir.appendingPathComponent(String(format: "seg_%06d.bin", idx))
+            if let data = try? Data(contentsOf: segURL) {
+                try handle.write(contentsOf: data)
             }
-            try handle.write(contentsOf: segData)
-            totalDownloaded += Int64(segData.count)
-            let estTotal = Int64((Double(totalDownloaded) / Double(idx + 1)) * Double(totalCount))
-            updateProgress(id: id, downloaded: totalDownloaded, total: max(estTotal, totalDownloaded), fileName: (destURL.lastPathComponent))
         }
 
         return (mapUri != nil, ())
@@ -627,6 +779,11 @@ final class BrowserDownloadManager: ObservableObject {
 
 
     func deleteItem(_ item: BrowserDownloadItem) {
+        pausedIds.remove(item.id)
+        activeTasks[item.id]?.cancel()
+        activeTasks.removeValue(forKey: item.id)
+        try? fm.removeItem(at: partFileURL(for: item.id))
+        try? fm.removeItem(at: hlsSegDirURL(for: item.id))
         activeTasks[item.id]?.cancel()
         activeTasks.removeValue(forKey: item.id)
         if let local = localFileURL(for: item) {

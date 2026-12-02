@@ -694,6 +694,13 @@ class TvBoxRepository(context: Context) {
         prefs.edit().putInt("tvbox_search_threads", threads.coerceIn(1, 64)).apply()
     }
 
+    fun getDownloadThreads(): Int =
+        prefs.getInt("tvbox_download_threads", 4).coerceIn(1, 16)
+
+    fun setDownloadThreads(threads: Int) {
+        prefs.edit().putInt("tvbox_download_threads", threads.coerceIn(1, 16)).apply()
+    }
+
     private fun normalizeSearchText(text: String): String {
         return text.lowercase(Locale.ROOT)
             .replace(Regex("[\\s\\p{P}\\p{S}]"), "")

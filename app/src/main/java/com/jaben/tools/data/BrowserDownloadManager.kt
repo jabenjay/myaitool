@@ -12,7 +12,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -34,6 +41,7 @@ import javax.crypto.spec.SecretKeySpec
 
 enum class DownloadStatus {
     DOWNLOADING,
+    PAUSED,
     COMPLETED,
     FAILED,
     CANCELLED
@@ -51,7 +59,13 @@ data class DownloadTaskItem(
     val savedUri: String? = null,
     val errorMessage: String? = null,
     val speedBytesPerSec: Long = 0L,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val customDirPath: String? = null,
+    val refererUrl: String? = null,
+    val userAgent: String? = null,
+    val threadCount: Int = 4,
+    val vodTitle: String = "",
+    val episodeTitle: String = ""
 )
 
 class BrowserDownloadManager(
@@ -61,6 +75,7 @@ class BrowserDownloadManager(
     private val prefs = context.getSharedPreferences("toolbox_downloads", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = mutableMapOf<String, Job>()
+    private val pausedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val speedSamples = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
 
     private fun computeSpeed(taskId: String, downloadedBytes: Long, prevSpeed: Long): Long {
@@ -92,7 +107,7 @@ class BrowserDownloadManager(
                 val parsedStatus = runCatching { DownloadStatus.valueOf(statusStr) }
                     .getOrDefault(DownloadStatus.FAILED)
                 val finalStatus = if (parsedStatus == DownloadStatus.DOWNLOADING) {
-                    DownloadStatus.CANCELLED
+                    DownloadStatus.PAUSED
                 } else {
                     parsedStatus
                 }
@@ -107,7 +122,13 @@ class BrowserDownloadManager(
                     status = finalStatus,
                     savedUri = obj.optString("savedUri", "").ifBlank { null },
                     errorMessage = obj.optString("errorMessage", "").ifBlank { null },
-                    createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis())
+                    createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
+                    customDirPath = obj.optString("customDirPath", "").ifBlank { null },
+                    refererUrl = obj.optString("refererUrl", "").ifBlank { null },
+                    userAgent = obj.optString("userAgent", "").ifBlank { null },
+                    threadCount = obj.optInt("threadCount", 4).coerceIn(1, 16),
+                    vodTitle = obj.optString("vodTitle", ""),
+                    episodeTitle = obj.optString("episodeTitle", "")
                 )
             }
         }.getOrDefault(emptyList())
@@ -130,6 +151,12 @@ class BrowserDownloadManager(
                     put("savedUri", item.savedUri ?: "")
                     put("errorMessage", item.errorMessage ?: "")
                     put("createdAtMs", item.createdAtMs)
+                    put("customDirPath", item.customDirPath ?: "")
+                    put("refererUrl", item.refererUrl ?: "")
+                    put("userAgent", item.userAgent ?: "")
+                    put("threadCount", item.threadCount)
+                    put("vodTitle", item.vodTitle)
+                    put("episodeTitle", item.episodeTitle)
                 }
             )
         }
@@ -172,7 +199,10 @@ class BrowserDownloadManager(
         customFileName: String? = null,
         customDirPath: String? = null,
         customTreeUri: android.net.Uri? = null,
-        refererUrl: String? = null
+        refererUrl: String? = null,
+        threadCount: Int = 4,
+        vodTitle: String = "",
+        episodeTitle: String = ""
     ): DownloadTaskItem {
         val cleanMime = mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
             ?: "application/octet-stream"
@@ -187,40 +217,90 @@ class BrowserDownloadManager(
             subFolder = subFolder,
             mimeType = cleanMime,
             totalBytes = contentLength,
-            status = DownloadStatus.DOWNLOADING
+            status = DownloadStatus.DOWNLOADING,
+            customDirPath = customDirPath,
+            refererUrl = refererUrl,
+            userAgent = userAgent,
+            threadCount = threadCount.coerceIn(1, 16),
+            vodTitle = vodTitle,
+            episodeTitle = episodeTitle
         )
         updateList { listOf(item) + it }
+        launchDownloadJob(item, customTreeUri)
+        return item
+    }
+
+    fun pauseDownload(id: String) {
+        pausedIds.add(id)
+        activeJobs[id]?.cancel()
+        activeJobs.remove(id)
+        updateItem(id) {
+            it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L)
+        }
+    }
+
+    fun resumeDownload(id: String) {
+        val existing = _items.value.firstOrNull { it.id == id } ?: return
+        if (existing.status == DownloadStatus.DOWNLOADING || existing.status == DownloadStatus.COMPLETED) return
+        pausedIds.remove(id)
+        val updated = existing.copy(status = DownloadStatus.DOWNLOADING, errorMessage = null, speedBytesPerSec = 0L)
+        updateItem(id) { updated }
+        launchDownloadJob(updated, null)
+    }
+
+    fun retryDownload(id: String) = resumeDownload(id)
+
+    private fun launchDownloadJob(item: DownloadTaskItem, customTreeUri: android.net.Uri?) {
+        activeJobs[item.id]?.cancel()
+        pausedIds.remove(item.id)
+        val url = item.url
+        val userAgent = item.userAgent
+        val refererUrl = item.refererUrl
+        val guessedName = item.fileName
+        val cleanMime = item.mimeType
+        val customDirPath = item.customDirPath
+        val threads = item.threadCount.coerceIn(1, 16)
 
         val job = scope.launch {
             val cacheDir = File(context.cacheDir, "browser_dl").apply { mkdirs() }
+            val partFile = File(cacheDir, "${item.id}.part")
             val tempFile = File(cacheDir, "${item.id}.tmp")
+            val segDir = File(cacheDir, "hls_${item.id}")
             var conn: HttpURLConnection? = null
+            var completedOk = false
 
             try {
                 val proxy = proxyManager.activeJavaProxy()
-                conn = openUrlWithRedirects(url, userAgent, refererUrl, proxy)
-                val activeConn = conn
-                val code = activeConn.responseCode
-                if (code !in 200..299) {
+                val existingLen = if (partFile.exists() && partFile.length() > 0L) partFile.length() else 0L
+                val baseConn = openUrlWithRedirects(url, userAgent, refererUrl, proxy, rangeStart = existingLen)
+                conn = baseConn
+                val code = baseConn.responseCode
+                if (code !in 200..299 && code != 206) {
                     throw IllegalStateException("HTTP $code")
                 }
 
-                val finalUrl = activeConn.url?.toString() ?: url
-                val total = activeConn.contentLengthLong.takeIf { it > 0L } ?: contentLength
-                val resolvedMime = activeConn.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() }
+                val isPartialResume = (code == 206 && existingLen > 0L)
+                val finalUrl = baseConn.url?.toString() ?: url
+                val contentLen = baseConn.contentLengthLong
+                val total = when {
+                    isPartialResume && contentLen > 0L -> existingLen + contentLen
+                    contentLen > 0L -> contentLen
+                    else -> item.totalBytes
+                }
+                val resolvedMime = baseConn.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() }
                     ?: cleanMime
                 val isUrlM3u8 = finalUrl.substringBefore('?').lowercase().endsWith(".m3u8") ||
                     url.substringBefore('?').lowercase().endsWith(".m3u8")
                 val isMimeM3u8 = resolvedMime.lowercase().contains("mpegurl")
 
-                val buf = ByteArray(16 * 1024)
-                val input = activeConn.inputStream
+                val buf = ByteArray(32 * 1024)
+                val input = baseConn.inputStream
                 val firstLen = input.read(buf)
                 val firstChunk = if (firstLen > 0) buf.copyOf(firstLen) else ByteArray(0)
                 val headStr = if (firstChunk.isNotEmpty()) {
                     String(firstChunk, 0, minOf(firstChunk.size, 64), Charsets.UTF_8).trimStart()
                 } else ""
-                val looksLikeM3u8 = isUrlM3u8 || isMimeM3u8 || headStr.startsWith("#EXTM3U")
+                val looksLikeM3u8 = !isPartialResume && (isUrlM3u8 || isMimeM3u8 || headStr.startsWith("#EXTM3U"))
 
                 var finalFileName = guessedName
                 var finalMime = resolvedMime
@@ -247,7 +327,9 @@ class BrowserDownloadManager(
                             userAgent = userAgent,
                             refererUrl = refererUrl ?: url,
                             proxy = proxy,
+                            segDir = segDir,
                             outFile = rawTsFile,
+                            threads = threads,
                             isActiveCheck = { isActive }
                         )
                         finalMime = "video/mp4"
@@ -281,10 +363,10 @@ class BrowserDownloadManager(
                         it.copy(totalBytes = total, mimeType = resolvedMime, subFolder = finalSub)
                     }
 
-                    var downloaded = 0L
+                    var downloaded = if (isPartialResume) existingLen else 0L
                     var lastUiUpdate = 0L
                     input.use { inp ->
-                        FileOutputStream(tempFile).use { fos ->
+                        FileOutputStream(partFile, isPartialResume).use { fos ->
                             if (firstLen > 0) {
                                 fos.write(firstChunk, 0, firstLen)
                                 downloaded += firstLen
@@ -303,6 +385,8 @@ class BrowserDownloadManager(
                             }
                         }
                     }
+                    if (!isActive) throw CancellationException("Cancelled")
+                    partFile.copyTo(tempFile, overwrite = true)
                 }
 
                 if (!isActive) throw CancellationException("Cancelled")
@@ -316,6 +400,10 @@ class BrowserDownloadManager(
                     customDirPath = customDirPath,
                     customTreeUri = customTreeUri
                 ) ?: throw IllegalStateException("写入存储目录失败")
+
+                completedOk = true
+                runCatching { partFile.delete() }
+                runCatching { segDir.deleteRecursively() }
 
                 updateItem(item.id) {
                     it.copy(
@@ -331,29 +419,43 @@ class BrowserDownloadManager(
                 }
                 AppLogManager.log("BROWSER", "下载完成: $finalFileName -> $finalSub (${tempFile.length()} bytes)")
             } catch (_: CancellationException) {
-                updateItem(item.id) { it.copy(status = DownloadStatus.CANCELLED) }
+                val isPaused = pausedIds.remove(item.id)
+                updateItem(item.id) {
+                    it.copy(
+                        status = if (isPaused) DownloadStatus.PAUSED else DownloadStatus.CANCELLED,
+                        speedBytesPerSec = 0L
+                    )
+                }
             } catch (t: Throwable) {
                 AppLogManager.log("BROWSER", "下载失败: $guessedName (${t.message})")
                 updateItem(item.id) {
-                    it.copy(status = DownloadStatus.FAILED, errorMessage = t.message ?: "下载失败")
+                    it.copy(status = DownloadStatus.FAILED, errorMessage = t.message ?: "下载失败", speedBytesPerSec = 0L)
                 }
             } finally {
                 runCatching { conn?.disconnect() }
                 runCatching { tempFile.delete() }
+                if (completedOk) {
+                    runCatching { partFile.delete() }
+                    runCatching { segDir.deleteRecursively() }
+                }
                 activeJobs.remove(item.id)
             }
         }
         activeJobs[item.id] = job
-        return item
     }
 
     fun cancelDownload(id: String) {
+        pausedIds.remove(id)
         activeJobs[id]?.cancel()
         activeJobs.remove(id)
     }
 
     fun removeRecord(id: String) {
         cancelDownload(id)
+        val cacheDir = File(context.cacheDir, "browser_dl")
+        runCatching { File(cacheDir, "$id.part").delete() }
+        runCatching { File(cacheDir, "$id.tmp").delete() }
+        runCatching { File(cacheDir, "hls_$id").deleteRecursively() }
         updateList { it.filterNot { item -> item.id == id } }
     }
 
@@ -387,7 +489,8 @@ class BrowserDownloadManager(
         targetUrl: String,
         userAgent: String?,
         refererUrl: String?,
-        proxy: Proxy?
+        proxy: Proxy?,
+        rangeStart: Long = 0L
     ): HttpURLConnection {
         var currentUrl = targetUrl
         var redirects = 0
@@ -398,6 +501,9 @@ class BrowserDownloadManager(
             c.readTimeout = 30_000
             c.instanceFollowRedirects = false
             if (!userAgent.isNullOrBlank()) c.setRequestProperty("User-Agent", userAgent)
+            if (rangeStart > 0L) {
+                c.setRequestProperty("Range", "bytes=$rangeStart-")
+            }
             if (!refererUrl.isNullOrBlank()) {
                 c.setRequestProperty("Referer", refererUrl)
                 runCatching {
@@ -443,16 +549,18 @@ class BrowserDownloadManager(
         return m.groupValues[1].ifEmpty { m.groupValues[2] }.trim()
     }
 
-    private fun downloadHlsStream(
+    private suspend fun downloadHlsStream(
         taskId: String,
         playlistUrl: String,
         playlistText: String,
         userAgent: String?,
         refererUrl: String?,
         proxy: Proxy?,
+        segDir: File,
         outFile: File,
+        threads: Int,
         isActiveCheck: () -> Boolean
-    ): HlsDownloadResult {
+    ): HlsDownloadResult = coroutineScope {
         var mediaUrl = playlistUrl
         var mediaText = playlistText
 
@@ -527,46 +635,77 @@ class BrowserDownloadManager(
             throw IllegalStateException("播放列表中没有视频分片")
         }
 
-        val keyCache = mutableMapOf<String, ByteArray>()
-        var downloadedBytes = 0L
+        segDir.mkdirs()
+        val keyCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+        val downloadedBytes = AtomicLong(0L)
+        val doneCount = AtomicInteger(0)
         val totalSegs = segments.size
         updateItem(taskId) {
             it.copy(mimeType = "video/mp4", subFolder = OutputStorageHelper.SUB_VIDEOS, totalBytes = -1L)
         }
 
-        BufferedOutputStream(FileOutputStream(outFile), 65536).use { out ->
-            if (mapUri != null) {
+        val initFile = File(segDir, "init.bin")
+        if (mapUri != null) {
+            if (!initFile.exists() || initFile.length() == 0L) {
                 val initBytes = fetchBytes(mapUri, userAgent, refererUrl, proxy)
-                out.write(initBytes)
-                downloadedBytes += initBytes.size
+                initFile.writeBytes(initBytes)
             }
-            for ((idx, seg) in segments.withIndex()) {
-                if (!isActiveCheck()) throw CancellationException("Cancelled")
-                var segBytes = fetchBytes(seg.url, userAgent, refererUrl, proxy)
-                if (seg.keyUri != null) {
-                    val keyBytes = keyCache.getOrPut(seg.keyUri) {
-                        fetchBytes(seg.keyUri, userAgent, refererUrl, proxy)
+            downloadedBytes.addAndGet(initFile.length())
+        }
+
+        val sem = Semaphore(threads.coerceIn(1, 16))
+        segments.mapIndexed { idx, seg ->
+            async(Dispatchers.IO) {
+                sem.withPermit {
+                    if (!isActiveCheck()) throw CancellationException("Cancelled")
+                    val segFile = File(segDir, "seg_${idx.toString().padStart(6, '0')}.bin")
+                    val existingSize = if (segFile.exists() && segFile.length() > 0L) segFile.length() else 0L
+                    val segSize = if (existingSize > 0L) {
+                        existingSize
+                    } else {
+                        var segBytes = fetchBytes(seg.url, userAgent, refererUrl, proxy)
+                        if (seg.keyUri != null) {
+                            val keyBytes = keyCache.getOrPut(seg.keyUri) {
+                                fetchBytes(seg.keyUri, userAgent, refererUrl, proxy)
+                            }
+                            if (keyBytes.size == 16) {
+                                val iv = buildHlsIv(seg.keyIvHex, seg.seq)
+                                val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
+                                segBytes = cipher.doFinal(segBytes)
+                            }
+                        }
+                        segFile.writeBytes(segBytes)
+                        segBytes.size.toLong()
                     }
-                    if (keyBytes.size == 16) {
-                        val iv = buildHlsIv(seg.keyIvHex, seg.seq)
-                        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
-                        segBytes = cipher.doFinal(segBytes)
+                    val curBytes = downloadedBytes.addAndGet(segSize)
+                    val curDone = doneCount.incrementAndGet()
+                    val estTotal = ((curBytes.toDouble() / curDone.toDouble()) * totalSegs).toLong()
+                    updateItem(taskId) {
+                        it.copy(
+                            downloadedBytes = curBytes,
+                            totalBytes = maxOf(estTotal, curBytes),
+                            speedBytesPerSec = computeSpeed(taskId, curBytes, it.speedBytesPerSec)
+                        )
                     }
                 }
-                out.write(segBytes)
-                downloadedBytes += segBytes.size
-                val estTotal = ((downloadedBytes.toDouble() / (idx + 1).toDouble()) * totalSegs).toLong()
-                updateItem(taskId) {
-                    it.copy(
-                        downloadedBytes = downloadedBytes,
-                        totalBytes = maxOf(estTotal, downloadedBytes),
-                        speedBytesPerSec = computeSpeed(taskId, downloadedBytes, it.speedBytesPerSec)
-                    )
+            }
+        }.awaitAll()
+
+        if (!isActiveCheck()) throw CancellationException("Cancelled")
+        BufferedOutputStream(FileOutputStream(outFile), 65536).use { out ->
+            if (mapUri != null && initFile.exists()) {
+                initFile.inputStream().use { it.copyTo(out) }
+            }
+            for (idx in segments.indices) {
+                if (!isActiveCheck()) throw CancellationException("Cancelled")
+                val segFile = File(segDir, "seg_${idx.toString().padStart(6, '0')}.bin")
+                if (segFile.exists()) {
+                    segFile.inputStream().use { it.copyTo(out) }
                 }
             }
         }
-        return HlsDownloadResult(isFmp4 = mapUri != null)
+        HlsDownloadResult(isFmp4 = mapUri != null)
     }
 
     private fun buildHlsIv(ivHex: String?, seq: Long): ByteArray {

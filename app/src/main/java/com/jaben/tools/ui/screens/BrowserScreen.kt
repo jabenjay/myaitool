@@ -2158,6 +2158,7 @@ fun BrowserScreen(
                                                 }
                                                 DownloadStatus.COMPLETED -> "${item.subFolder} · ${formatDlBytes(item.downloadedBytes)}"
                                                 DownloadStatus.FAILED -> "失败: ${item.errorMessage ?: "未知错误"}"
+                                                DownloadStatus.PAUSED -> "已暂停"
                                                 DownloadStatus.CANCELLED -> "已取消"
                                             }
                                             Text(
