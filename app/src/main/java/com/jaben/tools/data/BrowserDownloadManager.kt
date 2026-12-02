@@ -391,15 +391,30 @@ class BrowserDownloadManager(
 
                 if (!isActive) throw CancellationException("Cancelled")
 
-                val savedUri = OutputStorageHelper.saveFileToCustomTarget(
-                    context = context,
-                    subFolder = finalSub,
-                    fileName = finalFileName,
-                    mimeType = finalMime,
-                    sourceFile = tempFile,
-                    customDirPath = customDirPath,
-                    customTreeUri = customTreeUri
-                ) ?: throw IllegalStateException("写入存储目录失败")
+                val savedUri = if (customDirPath?.startsWith("app_private://") == true) {
+                    val rel = customDirPath.removePrefix("app_private://").trim('/')
+                    val baseRoot = context.getExternalFilesDir(null) ?: context.filesDir
+                    val topName = rel.substringBefore('/').ifBlank { "TvBoxVideos" }
+                    val topDir = File(baseRoot, topName).apply { mkdirs() }
+                    runCatching {
+                        val nomedia = File(topDir, ".nomedia")
+                        if (!nomedia.exists()) nomedia.createNewFile()
+                    }
+                    val targetDir = File(baseRoot, rel).apply { mkdirs() }
+                    val destFile = File(targetDir, finalFileName)
+                    tempFile.copyTo(destFile, overwrite = true)
+                    Uri.fromFile(destFile)
+                } else {
+                    OutputStorageHelper.saveFileToCustomTarget(
+                        context = context,
+                        subFolder = finalSub,
+                        fileName = finalFileName,
+                        mimeType = finalMime,
+                        sourceFile = tempFile,
+                        customDirPath = customDirPath,
+                        customTreeUri = customTreeUri
+                    ) ?: throw IllegalStateException("写入存储目录失败")
+                }
 
                 completedOk = true
                 runCatching { partFile.delete() }

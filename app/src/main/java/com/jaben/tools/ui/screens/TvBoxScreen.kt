@@ -37,6 +37,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -407,6 +411,7 @@ fun TvBoxScreen(
     val isImeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
     var prevImeVisible by remember { mutableStateOf(false) }
     var isTvSearchFocused by remember { mutableStateOf(false) }
+    var tvHistoryExpanded by remember { mutableStateOf(false) }
     LaunchedEffect(isImeVisible) {
         if (isImeVisible && !prevImeVisible) {
             if (isTvSearchFocused && tvSearchHistory.isNotEmpty()) {
@@ -422,7 +427,6 @@ fun TvBoxScreen(
         }
         prevImeVisible = isImeVisible
     }
-    var tvHistoryExpanded by remember { mutableStateOf(false) }
     var searchResultItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var showSearchLogDialog by remember { mutableStateOf(false) }
     var searchLogText by remember { mutableStateOf("") }
@@ -460,6 +464,7 @@ fun TvBoxScreen(
     var showSettingsDialog by remember { mutableStateOf(false) }
     var tvSearchThreads by remember { mutableIntStateOf(repo.getSearchThreads()) }
     var tvDownloadThreads by remember { mutableIntStateOf(repo.getDownloadThreads()) }
+    var tvShowInGallery by remember { mutableStateOf(repo.getShowDownloadedInGallery()) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showDanmakuSearchDialog by remember { mutableStateOf(false) }
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
@@ -675,7 +680,10 @@ fun TvBoxScreen(
     }
 
     fun isDirectMediaUrl(url: String): Boolean {
-        val lower = url.lowercase(Locale.ROOT)
+        val lower = url.trim().lowercase(Locale.ROOT)
+        if (lower.startsWith("content://") || lower.startsWith("file://") || lower.startsWith("/")) {
+            return true
+        }
         return lower.contains(".m3u8") || lower.contains(".mp4") ||
             lower.contains(".mkv") || lower.contains(".flv") ||
             lower.contains(".ts?") || lower.endsWith(".ts")
@@ -719,9 +727,9 @@ fun TvBoxScreen(
         failoverJob?.cancel()
 
         val rawUrl = ep.url.trim()
-        if (isDirectMediaUrl(rawUrl)) {
+        if (detail.item.siteKey == "__local__" || isDirectMediaUrl(rawUrl)) {
             sniffingWebUrl = null
-            resolvedStreamUrl = rawUrl
+            resolvedStreamUrl = if (rawUrl.startsWith("/")) android.net.Uri.fromFile(java.io.File(rawUrl)).toString() else rawUrl
         } else {
             val parsePrefix = parsedConfig?.parses?.firstOrNull { it.type == 0 || it.type == 1 }?.url
                 ?: activeSite?.playUrl?.takeIf { it.isNotBlank() }
@@ -773,14 +781,16 @@ fun TvBoxScreen(
             }
 
             // 2. 线路均不可用 -> 自动切换当前搜索/站内同片名其他站点
-            val title = detail.item.vodName
+            val title = detail.item.vodName.trim()
             var siteCandidates = searchResultItems.filter {
-                it.vodName.equals(title, ignoreCase = true) && it.siteKey !in triedSiteKeys
+                it.vodName.trim().equals(title, ignoreCase = true) && it.siteKey !in triedSiteKeys
             }
             if (siteCandidates.isEmpty()) {
                 val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
                 val found = repo.searchSitesConcurrently(sites = httpSites.take(24), keyword = title, threads = tvSearchThreads)
-                siteCandidates = found.filter { it.siteKey !in triedSiteKeys }
+                siteCandidates = found.filter {
+                    it.vodName.trim().equals(title, ignoreCase = true) && it.siteKey !in triedSiteKeys
+                }
             }
             for (cand in siteCandidates.take(4)) {
                 triedSiteKeys.add(cand.siteKey)
@@ -817,6 +827,7 @@ fun TvBoxScreen(
                     val subSites = subCfg.sites.filter { it.isHttpDirectSupported && it.searchable && it.key !in triedSiteKeys }
                     if (subSites.isEmpty()) continue
                     val found = repo.searchSitesConcurrently(sites = subSites.take(20), keyword = title, threads = tvSearchThreads)
+                        .filter { it.vodName.trim().equals(title, ignoreCase = true) }
                     for (cand in found.take(3)) {
                         triedSiteKeys.add(cand.siteKey)
                         val candSite = subSites.firstOrNull { it.key == cand.siteKey } ?: continue
@@ -2585,6 +2596,11 @@ fun TvBoxScreen(
                 tvDownloadThreads = t
                 repo.setDownloadThreads(t)
             },
+            showDownloadedInGallery = tvShowInGallery,
+            onShowDownloadedInGalleryChange = { show ->
+                tvShowInGallery = show
+                repo.setShowDownloadedInGallery(show)
+            },
             onDismiss = { showSettingsDialog = false },
             onSelectSub = { sub ->
                 repo.setActiveSubscriptionId(sub.id)
@@ -3779,6 +3795,8 @@ private fun TvBoxSettingsDialog(
     onSearchThreadsChange: (Int) -> Unit,
     downloadThreads: Int,
     onDownloadThreadsChange: (Int) -> Unit,
+    showDownloadedInGallery: Boolean = false,
+    onShowDownloadedInGalleryChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit,
     onSelectSub: (TvBoxSubscription) -> Unit,
     onAddSub: (String, String) -> Unit,
@@ -3942,6 +3960,35 @@ private fun TvBoxSettingsDialog(
                                         enabled = downloadThreads < 16
                                     ) { Text("+1") }
                                 }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text("相册显示已下载视频", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1)
+                                    Text(
+                                        text = "关闭时保存在应用私有目录，避免相册杂乱或误删（新下载生效）。",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = showDownloadedInGallery,
+                                    onCheckedChange = onShowDownloadedInGalleryChange
+                                )
                             }
                         }
                     }
@@ -4846,7 +4893,7 @@ private fun TvBoxEpisodeDownloadDialog(
                                             mimeType = "video/mp4",
                                             contentLength = -1L,
                                             customFileName = fileName,
-                                            customDirPath = "Download/Jools/Videos/$cleanVod",
+                                            customDirPath = if (tvShowInGallery) "Download/Jools/Videos/$cleanVod" else "app_private://TvBoxVideos/$cleanVod",
                                             threadCount = downloadThreads,
                                             vodTitle = cleanVod,
                                             episodeTitle = cleanEp

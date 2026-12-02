@@ -792,6 +792,13 @@ class TvBoxRepository(context: Context) {
         prefs.edit().putInt("tvbox_download_threads", threads.coerceIn(1, 16)).apply()
     }
 
+    fun getShowDownloadedInGallery(): Boolean =
+        prefs.getBoolean("tvbox_show_in_gallery", false)
+
+    fun setShowDownloadedInGallery(show: Boolean) {
+        prefs.edit().putBoolean("tvbox_show_in_gallery", show).apply()
+    }
+
     private fun normalizeSearchText(text: String): String {
         return text.lowercase(Locale.ROOT)
             .replace(Regex("[\\s\\p{P}\\p{S}]"), "")

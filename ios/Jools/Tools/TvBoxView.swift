@@ -101,7 +101,7 @@ struct TvBoxView: View {
             withSheets(
                 withLifecycle(
                     GeometryReader { geo in
-                        let isIPadWide = hSizeClass == .regular || geo.size.width >= 720
+                        let isIPadWide = hSizeClass == .regular && geo.size.width >= 840
                         mainZStack(isIPadWide: isIPadWide)
                     }
                     .navigationTitle(selectedDetail?.item.vodName ?? "影视")
@@ -1015,18 +1015,20 @@ struct TvBoxView: View {
     private func detailAndPlayerView(detail: VodDetail, isIPadWide: Bool) -> some View {
         if isIPadWide {
             HStack(alignment: .top, spacing: 16) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        playerBox(detail: detail, fullscreenMode: false)
-                            .aspectRatio(16/9, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                        if showFullscreenSourcePicker {
-                            inlineSourcePickerPanel(detail: detail)
+                VStack(alignment: .leading, spacing: 12) {
+                    playerBox(detail: detail, fullscreenMode: false)
+                        .aspectRatio(16/9, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if showFullscreenSourcePicker {
+                                inlineSourcePickerPanel(detail: detail)
+                            }
+                            vodMetaCard(detail: detail)
                         }
-                        vodMetaCard(detail: detail)
                     }
-                    .padding(16)
                 }
+                .padding(16)
                 .frame(maxWidth: .infinity)
 
                 ScrollView {
@@ -2263,10 +2265,11 @@ struct TvBoxView: View {
                 let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
                 for s in httpSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
                 let found = await repo.searchSitesConcurrently(sites: httpSites, keyword: item.vodName)
+                let cleanTarget = item.vodName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let match = found.first(where: {
-                          $0.vodName.caseInsensitiveCompare(item.vodName) == .orderedSame ||
-                          $0.vodName.localizedCaseInsensitiveContains(item.vodName) ||
-                          ($0.vodName.count >= 2 && item.vodName.localizedCaseInsensitiveContains($0.vodName))
+                          $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanTarget) == .orderedSame
+                      }) ?? found.first(where: {
+                          $0.vodName.localizedCaseInsensitiveContains(cleanTarget)
                       }),
                       let matchSite = (!match.siteApi.isEmpty ? httpSites.first(where: { $0.effectiveApi == match.siteApi }) ?? knownSitesByApi[match.siteApi] : nil)
                           ?? httpSites.first(where: { $0.key == match.siteKey })
@@ -2333,7 +2336,8 @@ struct TvBoxView: View {
     }
 
     private func isDirectMediaURL(_ urlStr: String) -> Bool {
-        let lower = urlStr.lowercased()
+        let lower = urlStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("file://") || lower.hasPrefix("/") { return true }
         return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv") || lower.hasSuffix(".ts") || lower.contains(".ts?")
     }
 
@@ -2465,14 +2469,16 @@ struct TvBoxView: View {
             }
 
             // 2. 线路均不可用 -> 自动切换当前搜索/站内同片名其他站点
-            let title = detail.item.vodName
+            let title = detail.item.vodName.trimmingCharacters(in: .whitespacesAndNewlines)
             var siteCandidates = searchResultItems.filter {
-                $0.vodName.caseInsensitiveCompare(title) == .orderedSame && !triedSiteKeys.contains($0.siteKey)
+                $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(title) == .orderedSame && !triedSiteKeys.contains($0.siteKey)
             }
             if siteCandidates.isEmpty {
                 let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
                 let found = await repo.searchSitesConcurrently(sites: Array(httpSites.prefix(24)), keyword: title)
-                siteCandidates = found.filter { !triedSiteKeys.contains($0.siteKey) }
+                siteCandidates = found.filter {
+                    $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(title) == .orderedSame && !triedSiteKeys.contains($0.siteKey)
+                }
             }
             for cand in siteCandidates.prefix(4) {
                 triedSiteKeys.insert(cand.siteKey)
@@ -2506,6 +2512,7 @@ struct TvBoxView: View {
                         let subSites = subCfg.sites.filter { $0.isHttpDirectSupported && $0.searchable && !triedSiteKeys.contains($0.key) }
                         if subSites.isEmpty { continue }
                         let found = await repo.searchSitesConcurrently(sites: Array(subSites.prefix(20)), keyword: title)
+                            .filter { $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(title) == .orderedSame }
                         for cand in found.prefix(3) {
                             triedSiteKeys.insert(cand.siteKey)
                             if let candSite = subSites.first(where: { $0.key == cand.siteKey }),

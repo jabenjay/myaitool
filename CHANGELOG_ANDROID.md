@@ -1,4 +1,4 @@
-# Android 更新日志 (v145)
+# Android 更新日志 (v149)
 
-### 优化
-- **智能区分已解析出影片时长的片源避免误换源**：15 秒内若尚未解析出影片时长且无缓冲进度则正常触发自动换源；若已解析出影片时长（`duration > 0`）或已有缓冲分片，则自动宽限至最多 35 秒等待起播。
+### 修复
+- **修复 Android CI 编译报错**：补充 `WindowInsets`、`ime`、`NestedScrollConnection`、`NestedScrollSource` 导入，并将 `tvHistoryExpanded` 声明移至 `LaunchedEffect(isImeVisible)` 之前。
