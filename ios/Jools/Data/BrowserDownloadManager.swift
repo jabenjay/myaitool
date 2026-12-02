@@ -532,7 +532,7 @@ final class BrowserDownloadManager: ObservableObject {
         return nil
     }
 
-    private func buildHlsIvData(ivHex: String?, seq: UInt64) -> Data {
+    nonisolated private func buildHlsIvData(ivHex: String?, seq: UInt64) -> Data {
         var iv = [UInt8](repeating: 0, count: 16)
         if let hex = ivHex, !hex.isEmpty {
             let clean = hex.replacingOccurrences(of: "0x", with: "", options: .caseInsensitive)
@@ -553,7 +553,7 @@ final class BrowserDownloadManager: ObservableObject {
         return Data(iv)
     }
 
-    private func decryptAes128Cbc(data: Data, key: Data, iv: Data) -> Data? {
+    nonisolated private func decryptAes128Cbc(data: Data, key: Data, iv: Data) -> Data? {
         guard key.count == kCCKeySizeAES128, iv.count == kCCBlockSizeAES128 else { return nil }
         let outLen = data.count + kCCBlockSizeAES128
         var outBytes = [UInt8](repeating: 0, count: outLen)
