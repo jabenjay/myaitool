@@ -289,8 +289,6 @@ final class TvBoxRepository: ObservableObject {
                 cfg = c
             } else if sub.id == Self.builtinCmsDirectId || sub.url == "builtin://cms_direct" {
                 cfg = TvBoxParsedConfig(repos: [], sites: Self.builtinDirectCmsSites, parses: [])
-            } else if sub.id.hasPrefix("builtin_") && result.count < 16 {
-                cfg = try? await loadConfig(sub: sub)
             } else {
                 cfg = nil
             }
@@ -301,9 +299,66 @@ final class TvBoxRepository: ObservableObject {
                     }
                 }
             }
-            if result.count >= 80 { break }
+            if result.count >= 200 { break }
         }
-        return Array(result.prefix(80))
+        var multiRepoTargets: [(TvBoxSubscription, TvBoxRepoEntry)] = []
+        for sub in subscriptions {
+            if let cached = cachedConfig(for: sub.id), !cached.repos.isEmpty {
+                for r in cached.repos.prefix(6) { multiRepoTargets.append((sub, r)) }
+            }
+        }
+        let uncachedSubs = subscriptions.filter { sub in
+            sub.id != Self.builtinCmsDirectId && sub.url != "builtin://cms_direct" && cachedConfig(for: sub.id) == nil
+        }
+        if !uncachedSubs.isEmpty && result.count < 240 {
+            let loadedPairs = await withTaskGroup(of: (TvBoxSubscription, TvBoxParsedConfig?)?.self) { group in
+                for sub in uncachedSubs {
+                    group.addTask {
+                        let c = try? await self.loadConfig(sub: sub)
+                        return (sub, c)
+                    }
+                }
+                var out: [(TvBoxSubscription, TvBoxParsedConfig)] = []
+                let deadline = Date().addingTimeInterval(3.5)
+                for await pair in group {
+                    if let (sub, c) = pair, let c { out.append((sub, c)) }
+                    if Date() >= deadline { group.cancelAll(); break }
+                }
+                return out
+            }
+            for (sub, cfg) in loadedPairs {
+                for s in cfg.sites where s.isHttpDirectSupported && s.searchable {
+                    if seen.insert(s.effectiveApi).inserted { result.append(s) }
+                }
+                for r in cfg.repos.prefix(6) { multiRepoTargets.append((sub, r)) }
+                if result.count >= 240 { break }
+            }
+        }
+        if !multiRepoTargets.isEmpty && result.count < 240 {
+            var seenRepoUrl = Set<String>()
+            let uniqueRepos = multiRepoTargets.filter { seenRepoUrl.insert($0.1.url).inserted }.prefix(12)
+            let innerConfigs = await withTaskGroup(of: TvBoxParsedConfig?.self) { group in
+                for (sub, repoEntry) in uniqueRepos {
+                    group.addTask {
+                        try? await self.loadConfig(sub: sub, overrideUrl: repoEntry.url)
+                    }
+                }
+                var out: [TvBoxParsedConfig] = []
+                let deadline = Date().addingTimeInterval(3.0)
+                for await c in group {
+                    if let c { out.append(c) }
+                    if Date() >= deadline { group.cancelAll(); break }
+                }
+                return out
+            }
+            for cfg in innerConfigs {
+                for s in cfg.sites where s.isHttpDirectSupported && s.searchable {
+                    if seen.insert(s.effectiveApi).inserted { result.append(s) }
+                }
+                if result.count >= 240 { break }
+            }
+        }
+        return Array(result.prefix(240))
     }
 
     func setSearchThreads(_ value: Int) {
@@ -318,9 +373,9 @@ final class TvBoxRepository: ObservableObject {
         threads: Int? = nil,
         onPartial: (@MainActor @Sendable ([VodItem]) -> Void)? = nil
     ) async -> [VodItem] {
-        let targets = Array(sites.filter { $0.isHttpDirectSupported && $0.searchable }.prefix(80))
+        let targets = Array(sites.filter { $0.isHttpDirectSupported && $0.searchable }.prefix(240))
         guard !targets.isEmpty else { return [] }
-        let limit = max(1, min(64, threads ?? searchThreads))
+        let limit = max(32, min(64, threads ?? searchThreads))
         let normKw = normalizeSearchText(keyword)
         let deadline = Date().addingTimeInterval(14.0)
 

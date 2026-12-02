@@ -386,6 +386,14 @@ fun TvBoxScreen(
 
     var currentLineIndex by remember { mutableIntStateOf(0) }
     var currentEpisodeIndex by remember { mutableIntStateOf(0) }
+    var failoverJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var activePlaybackToken by remember { mutableLongStateOf(0L) }
+    val triedLineIndices = remember { mutableSetOf<Int>() }
+    val triedSiteKeys = remember { mutableSetOf<String>() }
+    val triedSubIds = remember { mutableSetOf<String>() }
+    var showFullscreenSourcePicker by remember { mutableStateOf(false) }
+    var fullscreenSourceCandidates by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+    var isLoadingFullscreenSources by remember { mutableStateOf(false) }
     var resolvedStreamUrl by remember { mutableStateOf("") }
     var sniffingWebUrl by remember { mutableStateOf<String?>(null) }
     var initialSeekMs by remember { mutableLongStateOf(0L) }
@@ -538,6 +546,16 @@ fun TvBoxScreen(
             configError = null
             if (subRepo != null) {
                 repo.saveActiveRepoUrl(subRepo.url)
+            } else {
+                activeRepoEntry = null
+                val cachedSubCfg = repo.getCachedConfig(sub.id)
+                if (cachedSubCfg != null && cachedSubCfg.sites.isNotEmpty()) {
+                    applyLoadedConfig(cachedSubCfg, preferFirstSite = preferFirstSite)
+                } else {
+                    parsedConfig = null
+                    vodItems = emptyList()
+                    categories = emptyList()
+                }
             }
             val res = runCatching { repo.loadConfig(sub, overrideUrl = subRepo?.url) }
             if (res.isSuccess) {
@@ -583,7 +601,7 @@ fun TvBoxScreen(
                     }
                 } else {
                     activeRepoEntry = subRepo
-                    val preservedRepos = if (cfg.repos.isEmpty()) parsedConfig?.repos.orEmpty() else cfg.repos
+                    val preservedRepos = if (subRepo != null && cfg.repos.isEmpty()) parsedConfig?.repos.orEmpty() else cfg.repos
                     applyLoadedConfig(cfg.copy(repos = preservedRepos), preferFirstSite = preferFirstSite)
                 }
             } else {
@@ -613,18 +631,38 @@ fun TvBoxScreen(
             lower.contains(".ts?") || lower.endsWith(".ts")
     }
 
-    fun playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekMs: Long = 0L) {
+    fun playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekMs: Long = 0L, isAutoFailover: Boolean = false) {
         val lines = detail.playLines
         if (lines.isEmpty()) return
-        val safeLine = lineIdx.coerceIn(0, lines.lastIndex)
+        var safeLine = lineIdx.coerceIn(0, lines.lastIndex)
+        if (!isAutoFailover && lineIdx == 0 && lines.size > 1) {
+            val firstEps = lines[0].episodes
+            val firstUrl = firstEps.getOrNull(epIdx.coerceIn(0, (firstEps.size - 1).coerceAtLeast(0)))?.url.orEmpty()
+            if (!isDirectMediaUrl(firstUrl)) {
+                val directIdx = lines.indices.firstOrNull { li ->
+                    val epsLi = lines[li].episodes
+                    epsLi.isNotEmpty() && isDirectMediaUrl(epsLi[epIdx.coerceIn(0, epsLi.lastIndex)].url)
+                }
+                if (directIdx != null) safeLine = directIdx
+            }
+        }
         val eps = lines[safeLine].episodes
         if (eps.isEmpty()) return
         val safeEp = epIdx.coerceIn(0, eps.lastIndex)
         val ep = eps[safeEp]
 
+        if (!isAutoFailover) {
+            triedLineIndices.clear()
+        }
+        triedLineIndices.add(safeLine)
+        triedSiteKeys.add(detail.item.siteKey)
+
         currentLineIndex = safeLine
         currentEpisodeIndex = safeEp
         initialSeekMs = seekMs
+
+        val token = ++activePlaybackToken
+        failoverJob?.cancel()
 
         val rawUrl = ep.url.trim()
         if (isDirectMediaUrl(rawUrl)) {
@@ -638,8 +676,95 @@ fun TvBoxScreen(
             } else {
                 rawUrl
             }
+            sharedExoPlayer.stop()
+            sharedExoPlayer.clearMediaItems()
             resolvedStreamUrl = ""
             sniffingWebUrl = snifferTarget
+        }
+
+        failoverJob = scope.launch {
+            for (step in 0 until 14) {
+                kotlinx.coroutines.delay(400L)
+                if (activePlaybackToken != token || selectedDetail == null) return@launch
+                if (sharedExoPlayer.isPlaying || (sharedExoPlayer.playbackState == Player.STATE_READY && sharedExoPlayer.currentPosition > 300L)) {
+                    return@launch
+                }
+            }
+            if (activePlaybackToken != token || selectedDetail == null) return@launch
+
+            // 1. 先自动切换当前站点下一线路（优先直连线路）
+            val untriedLines = lines.indices.filter { it !in triedLineIndices }
+            val nextLine = untriedLines.firstOrNull { li ->
+                val epsLi = lines[li].episodes
+                epsLi.isNotEmpty() && isDirectMediaUrl(epsLi[safeEp.coerceIn(0, epsLi.lastIndex)].url)
+            } ?: untriedLines.firstOrNull()
+            if (nextLine != null) {
+                Toast.makeText(context, "当前线路加载超时，自动切换线路 ${nextLine + 1}", Toast.LENGTH_SHORT).show()
+                playEpisode(detail, nextLine, safeEp, seekMs, isAutoFailover = true)
+                return@launch
+            }
+
+            // 2. 线路均不可用 -> 自动切换当前搜索/站内同片名其他站点
+            val title = detail.item.vodName
+            var siteCandidates = searchResultItems.filter {
+                it.vodName.equals(title, ignoreCase = true) && it.siteKey !in triedSiteKeys
+            }
+            if (siteCandidates.isEmpty()) {
+                val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+                val found = repo.searchSitesConcurrently(sites = httpSites.take(24), keyword = title, threads = tvSearchThreads)
+                siteCandidates = found.filter { it.siteKey !in triedSiteKeys }
+            }
+            for (cand in siteCandidates.take(4)) {
+                triedSiteKeys.add(cand.siteKey)
+                val candSite = parsedConfig?.sites?.firstOrNull { it.key == cand.siteKey }
+                    ?: knownSitesByKey[cand.siteKey]
+                    ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == cand.siteKey }
+                    ?: continue
+                val nextDetail = runCatching { repo.fetchVodDetail(candSite, cand.vodId) }.getOrNull()
+                if (nextDetail != null && nextDetail.playLines.isNotEmpty()) {
+                    if (activePlaybackToken != token || selectedDetail == null) return@launch
+                    triedLineIndices.clear()
+                    selectedDetail = nextDetail
+                    Toast.makeText(context, "当前站点较慢，已切换「${cand.siteName.ifBlank { cand.siteKey }}」", Toast.LENGTH_SHORT).show()
+                    playEpisode(nextDetail, 0, safeEp, seekMs, isAutoFailover = true)
+                    return@launch
+                }
+            }
+
+            // 3. 站内站点均不可用 -> 自动切换其他订阅源（含多仓子仓）
+            for (sub in subscriptions) {
+                if (sub.id in triedSubIds) continue
+                triedSubIds.add(sub.id)
+                val cfg = runCatching { repo.loadConfig(sub) }.getOrNull() ?: continue
+                val candidateConfigs = buildList {
+                    if (cfg.sites.isNotEmpty()) add(sub.name to cfg)
+                    for (r in cfg.repos.take(4)) {
+                        val inner = runCatching { repo.loadConfig(sub, overrideUrl = r.url) }.getOrNull()
+                        if (inner != null && inner.sites.isNotEmpty()) {
+                            add("${sub.name}·${r.name}" to inner)
+                        }
+                    }
+                }
+                for ((label, subCfg) in candidateConfigs) {
+                    val subSites = subCfg.sites.filter { it.isHttpDirectSupported && it.searchable && it.key !in triedSiteKeys }
+                    if (subSites.isEmpty()) continue
+                    val found = repo.searchSitesConcurrently(sites = subSites.take(20), keyword = title, threads = tvSearchThreads)
+                    for (cand in found.take(3)) {
+                        triedSiteKeys.add(cand.siteKey)
+                        val candSite = subSites.firstOrNull { it.key == cand.siteKey } ?: continue
+                        knownSitesByKey[candSite.key] = candSite
+                        val nextDetail = runCatching { repo.fetchVodDetail(candSite, cand.vodId) }.getOrNull()
+                        if (nextDetail != null && nextDetail.playLines.isNotEmpty()) {
+                            if (activePlaybackToken != token || selectedDetail == null) return@launch
+                            triedLineIndices.clear()
+                            selectedDetail = nextDetail
+                            Toast.makeText(context, "已自动切换片源「$label」", Toast.LENGTH_SHORT).show()
+                            playEpisode(nextDetail, 0, safeEp, seekMs, isAutoFailover = true)
+                            return@launch
+                        }
+                    }
+                }
+            }
         }
 
         // 记录历史
@@ -676,6 +801,17 @@ fun TvBoxScreen(
     }
 
     fun openVodItem(item: VodItem, resumeLine: Int = 0, resumeEp: Int = 0, resumePosMs: Long = 0L) {
+        failoverJob?.cancel()
+        activePlaybackToken++
+        sharedExoPlayer.stop()
+        sharedExoPlayer.clearMediaItems()
+        resolvedStreamUrl = ""
+        sniffingWebUrl = null
+        triedLineIndices.clear()
+        triedSiteKeys.clear()
+        triedSiteKeys.add(item.siteKey)
+        triedSubIds.clear()
+        triedSubIds.add(activeSubId)
         scope.launch {
             isLoadingDetail = true
             if (item.siteKey == "__douban_hot__") {
@@ -835,10 +971,77 @@ fun TvBoxScreen(
         }
     }
 
+    fun openFullscreenSourcePicker(detail: VodDetail) {
+        val title = detail.item.vodName
+        val existing = searchResultItems.filter {
+            it.vodName.equals(title, ignoreCase = true) && it.siteKey != "__douban_hot__"
+        }
+        val initialList = existing.toMutableList()
+        if (initialList.none { it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId }) {
+            initialList.add(0, detail.item)
+        }
+        fullscreenSourceCandidates = initialList
+        showFullscreenSourcePicker = true
+        scope.launch {
+            isLoadingFullscreenSources = true
+            val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+            httpSites.forEach { knownSitesByKey[it.key] = it }
+            val searched = repo.searchSitesConcurrently(sites = httpSites, keyword = title, threads = tvSearchThreads)
+            val exact = searched.filter {
+                it.vodName.equals(title, ignoreCase = true) || it.vodName.contains(title, ignoreCase = true)
+            }
+            val probed = repo.probeSearchResultsMetrics(
+                items = exact,
+                sites = httpSites,
+                keyword = title,
+                onUpdated = { updated ->
+                    withContext(Dispatchers.Main) {
+                        val list = updated.toMutableList()
+                        if (list.none { it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId }) {
+                            list.add(0, detail.item)
+                        }
+                        fullscreenSourceCandidates = list
+                    }
+                }
+            )
+            val finalList = probed.toMutableList()
+            if (finalList.none { it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId }) {
+                finalList.add(0, detail.item)
+            }
+            fullscreenSourceCandidates = finalList
+            isLoadingFullscreenSources = false
+        }
+    }
+
+    fun switchToSourceCandidate(cand: VodItem) {
+        val keepPosMs = sharedExoPlayer.currentPosition.coerceAtLeast(0L)
+        val keepEp = currentEpisodeIndex
+        scope.launch {
+            isLoadingDetail = true
+            val site = parsedConfig?.sites?.firstOrNull { it.key == cand.siteKey }
+                ?: knownSitesByKey[cand.siteKey]
+                ?: TvBoxRepository.BUILTIN_DIRECT_CMS_SITES.firstOrNull { it.key == cand.siteKey }
+            val nextDetail = if (site != null) runCatching { repo.fetchVodDetail(site, cand.vodId) }.getOrNull() else null
+            isLoadingDetail = false
+            if (nextDetail != null && nextDetail.playLines.isNotEmpty()) {
+                triedLineIndices.clear()
+                triedSiteKeys.add(cand.siteKey)
+                selectedDetail = nextDetail
+                playEpisode(nextDetail, 0, keepEp, keepPosMs)
+            } else {
+                Toast.makeText(context, "切换片源失败，请尝试其他源", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     BackHandler(enabled = isFullscreen || selectedDetail != null || isShowingSearchResults) {
         when {
             isFullscreen -> isFullscreen = false
             selectedDetail != null -> {
+                failoverJob?.cancel()
+                activePlaybackToken++
+                sharedExoPlayer.stop()
+                sharedExoPlayer.clearMediaItems()
                 selectedDetail = null
                 resolvedStreamUrl = ""
                 sniffingWebUrl = null
@@ -910,6 +1113,7 @@ fun TvBoxScreen(
                 },
                 onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
                 onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
+                onOpenSourcePicker = { openFullscreenSourcePicker(detail) },
                 onOpenDownloadDialog = { showEpisodeDownloadDialog = true },
                 onOpenDownloader = onOpenDownloader,
                 onNextEpisode = {
@@ -939,6 +1143,175 @@ fun TvBoxScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+            if (showFullscreenSourcePicker) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { showFullscreenSourcePicker = false }
+                ) {
+                    Surface(
+                        color = Color(0xC2383A40),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 16.dp, top = 16.dp, bottom = 16.dp)
+                            .width(340.dp)
+                            .fillMaxHeight()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {}
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "切换片源 (${fullscreenSourceCandidates.size})",
+                                    color = Color.White,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isLoadingFullscreenSources) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                IconButton(
+                                    onClick = { showFullscreenSourcePicker = false },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            if (fullscreenSourceCandidates.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = if (isLoadingFullscreenSources) "正在搜索并测速可用片源..." else "暂无其他可用片源",
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            } else {
+                                LazyColumn(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    itemsIndexed(fullscreenSourceCandidates) { _, cand ->
+                                        val isCurrent = cand.siteKey == detail.item.siteKey && cand.vodId == detail.item.vodId
+                                        Surface(
+                                            onClick = {
+                                                showFullscreenSourcePicker = false
+                                                switchToSourceCandidate(cand)
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (isCurrent) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = cand.siteName.ifBlank { cand.siteKey },
+                                                        color = if (isCurrent) Color(0xFF73D1FF) else Color.White,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    if (isCurrent) {
+                                                        Surface(
+                                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                                            shape = RoundedCornerShape(4.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "当前",
+                                                                color = Color.White,
+                                                                fontSize = 9.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    if (cand.resolutionLabel.isNotBlank()) {
+                                                        Surface(
+                                                            color = Color(0xCC1E6FE6),
+                                                            shape = RoundedCornerShape(4.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = cand.resolutionLabel,
+                                                                color = Color.White,
+                                                                fontSize = 9.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1,
+                                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (cand.latencyMs > 0) {
+                                                        val latStr = if (cand.latencyMs >= 1000) {
+                                                            String.format(java.util.Locale.US, "%.1fs", cand.latencyMs / 1000f)
+                                                        } else {
+                                                            "${cand.latencyMs}ms"
+                                                        }
+                                                        val latColor = when {
+                                                            cand.latencyMs < 600 -> Color(0xFF4CD964)
+                                                            cand.latencyMs < 1500 -> Color(0xFFFFA726)
+                                                            else -> Color.White.copy(alpha = 0.78f)
+                                                        }
+                                                        Text(latStr, color = latColor, fontSize = 10.sp, maxLines = 1)
+                                                    }
+                                                    if (cand.speedKbps > 0.0) {
+                                                        val spdStr = if (cand.speedKbps >= 1024.0) {
+                                                            String.format(java.util.Locale.US, "%.1fMB/s", cand.speedKbps / 1024.0)
+                                                        } else {
+                                                            "${cand.speedKbps.toInt()}KB/s"
+                                                        }
+                                                        val spdColor = when {
+                                                            cand.speedKbps >= 1024.0 -> Color(0xFF4CD964)
+                                                            cand.speedKbps >= 300.0 -> Color(0xFFFFA726)
+                                                            else -> Color.White.copy(alpha = 0.8f)
+                                                        }
+                                                        Text(spdStr, color = spdColor, fontSize = 10.sp, maxLines = 1)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     } else {
         Scaffold(
@@ -1950,6 +2323,7 @@ private fun TvBoxPlayerSection(
     onToggleDanmaku: () -> Unit,
     onOpenDanmakuSearch: () -> Unit,
     onOpenDanmakuStyle: () -> Unit,
+    onOpenSourcePicker: () -> Unit = {},
     onOpenDownloadDialog: () -> Unit = {},
     onOpenDownloader: () -> Unit = {},
     onNextEpisode: () -> Unit,
@@ -2472,6 +2846,18 @@ private fun TvBoxPlayerSection(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (isFullscreen) {
+                                TextButton(
+                                    onClick = {
+                                        controlTick++
+                                        onOpenSourcePicker()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("换源", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                            }
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier

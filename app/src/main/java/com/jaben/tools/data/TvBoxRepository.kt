@@ -231,27 +231,51 @@ class TvBoxRepository(context: Context) {
             }
             if (result.size >= 150) break
         }
-        // 对尚未缓存的已添加订阅源也并发预拉取一次，确保全订阅聚合搜索覆盖所有已添加源
-        if (uncachedSubs.isNotEmpty() && result.size < 150) {
-            val loadedConfigs = withTimeoutOrNull(6_000L) {
+        val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
+        for (sub in subs) {
+            val cached = getCachedConfig(sub.id)
+            if (cached != null && cached.repos.isNotEmpty()) {
+                cached.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
+            }
+        }
+
+        // 并发快速拉取未缓存订阅及多仓子仓（最多等 3.5 秒），确保所有单仓与多仓源站点全部参与搜索
+        if (uncachedSubs.isNotEmpty() && result.size < 240) {
+            val loadedPairs = withTimeoutOrNull(3_500L) {
                 coroutineScope {
-                    uncachedSubs.take(12).map { sub ->
+                    uncachedSubs.map { sub ->
                         async(Dispatchers.IO) {
-                            runCatching { loadConfig(sub) }.getOrNull()
+                            sub to runCatching { loadConfig(sub) }.getOrNull()
                         }
                     }.awaitAll()
                 }
             }.orEmpty()
-            for (cfg in loadedConfigs) {
+            for ((sub, cfg) in loadedPairs) {
                 cfg?.sites?.filter { it.isHttpDirectSupported && it.searchable }?.forEach { s ->
-                    if (seenKeys.add(s.effectiveApi)) {
-                        result.add(s)
-                    }
+                    if (seenKeys.add(s.effectiveApi)) result.add(s)
                 }
-                if (result.size >= 150) break
+                cfg?.repos?.take(6)?.forEach { r -> multiRepoTargets.add(sub to r) }
+                if (result.size >= 240) break
             }
         }
-        return result.take(150)
+        if (multiRepoTargets.isNotEmpty() && result.size < 240) {
+            val innerConfigs = withTimeoutOrNull(3_000L) {
+                coroutineScope {
+                    multiRepoTargets.distinctBy { it.second.url }.take(12).map { (sub, repoEntry) ->
+                        async(Dispatchers.IO) {
+                            runCatching { loadConfig(sub, overrideUrl = repoEntry.url) }.getOrNull()
+                        }
+                    }.awaitAll()
+                }
+            }.orEmpty()
+            for (cfg in innerConfigs) {
+                cfg?.sites?.filter { it.isHttpDirectSupported && it.searchable }?.forEach { s ->
+                    if (seenKeys.add(s.effectiveApi)) result.add(s)
+                }
+                if (result.size >= 240) break
+            }
+        }
+        return result.take(240)
     }
 
     fun getCachedConfig(subId: String): TvBoxParsedConfig? {
@@ -308,12 +332,14 @@ class TvBoxRepository(context: Context) {
     private suspend fun httpGetBytes(
         rawUrl: String,
         connectTimeoutMs: Int = 8_000,
-        readTimeoutMs: Int = 12_000
+        readTimeoutMs: Int = 12_000,
+        allowSchemeFallback: Boolean = true
     ): ByteArray = withContext(Dispatchers.IO) {
         val primary = normalizeIdnUrl(rawUrl)
         try {
             httpGetBytesOnce(primary, connectTimeoutMs, readTimeoutMs)
         } catch (e: Exception) {
+            if (!allowSchemeFallback) throw e
             val alt = when {
                 primary.startsWith("http://", ignoreCase = true) -> "https://" + primary.substring(7)
                 primary.startsWith("https://", ignoreCase = true) -> "http://" + primary.substring(8)
@@ -367,9 +393,10 @@ class TvBoxRepository(context: Context) {
     private suspend fun httpGetText(
         rawUrl: String,
         connectTimeoutMs: Int = 8_000,
-        readTimeoutMs: Int = 12_000
+        readTimeoutMs: Int = 12_000,
+        allowSchemeFallback: Boolean = true
     ): String {
-        val bytes = httpGetBytes(rawUrl, connectTimeoutMs, readTimeoutMs)
+        val bytes = httpGetBytes(rawUrl, connectTimeoutMs, readTimeoutMs, allowSchemeFallback)
         return bytes.toString(Charsets.UTF_8).trimStart('\uFEFF')
     }
 
@@ -683,21 +710,24 @@ class TvBoxRepository(context: Context) {
         keyword: String,
         threads: Int = getSearchThreads(),
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
-    ): List<VodItem> = withContext(Dispatchers.IO.limitedParallelism(threads.coerceIn(1, 64))) {
-        val targets = sites.filter { it.isHttpDirectSupported && it.searchable }.take(150)
+    ): List<VodItem> = withContext(Dispatchers.IO) {
+        val targets = sites.filter { it.isHttpDirectSupported && it.searchable }.take(240)
         if (targets.isEmpty()) return@withContext emptyList()
+        val effectiveThreads = threads.coerceIn(32, 64)
         val normKw = normalizeSearchText(keyword)
-        val sem = Semaphore(threads.coerceIn(1, 64))
+        val sem = Semaphore(effectiveThreads)
         val mutex = Mutex()
         val collected = mutableListOf<VodItem>()
         var lastEmitAt = 0L
 
-        withTimeoutOrNull(18_000L) {
+        withTimeoutOrNull(10_000L) {
             coroutineScope {
                 targets.map { site ->
                     async {
                         sem.withPermit {
-                            val part = runCatching { searchSite(site, keyword) }.getOrDefault(emptyList())
+                            val part = withTimeoutOrNull(4_200L) {
+                                runCatching { searchSite(site, keyword) }.getOrDefault(emptyList())
+                            }.orEmpty()
                             if (part.isNotEmpty()) {
                                 var snapshot: List<VodItem>? = null
                                 mutex.withLock {
@@ -729,13 +759,15 @@ class TvBoxRepository(context: Context) {
         val startMs = System.currentTimeMillis()
         if (site.isAppYsV2) {
             val base = if (site.effectiveApi.endsWith("/")) site.effectiveApi else "${site.effectiveApi}/"
-            val raw = runCatching { httpGetText("${base}search?text=$wd&pg=$page", 2_500, 3_500) }.getOrNull().orEmpty()
+            val raw = runCatching {
+                httpGetText("${base}search?text=$wd&pg=$page", 2_000, 2_800, allowSchemeFallback = false)
+            }.getOrNull().orEmpty()
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
             return parseVodList(raw, site).map { it.copy(latencyMs = ms) }
         }
         // 先请求轻量的 ac=list（体积小、速度快且兼容性最高），存活但无结果时再回退 ac=videolist
         val firstRes = runCatching {
-            httpGetText(appendQuery(site.effectiveApi, "ac=list&wd=$wd&pg=$page"), 2_500, 3_500)
+            httpGetText(appendQuery(site.effectiveApi, "ac=list&wd=$wd&pg=$page"), 2_000, 2_800, allowSchemeFallback = false)
         }
         val raw = firstRes.getOrNull() ?: return emptyList()
         val items = parseVodList(raw, site)
@@ -744,7 +776,7 @@ class TvBoxRepository(context: Context) {
             return items.map { it.copy(latencyMs = ms) }
         }
         val vlRaw = runCatching {
-            httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 2_500, 3_500)
+            httpGetText(appendQuery(site.effectiveApi, "ac=videolist&wd=$wd&pg=$page"), 2_000, 2_800, allowSchemeFallback = false)
         }.getOrNull().orEmpty()
         val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
         return parseVodList(vlRaw, site).map { it.copy(latencyMs = ms) }
@@ -1076,11 +1108,18 @@ class TvBoxRepository(context: Context) {
     }
 
     private fun parseVodList(raw: String, site: TvBoxSite): List<VodItem> {
-        val t = raw.trim()
+        var t = raw.trim().trimStart('\uFEFF')
         if (t.isEmpty()) return emptyList()
+        val braceIdx = t.indexOf('{')
+        if (braceIdx in 1..64 && (t.indexOf('<') !in 0 until braceIdx)) {
+            t = t.substring(braceIdx)
+        }
         if (t.startsWith("{")) {
             return runCatching {
-                val arr = JSONObject(t).optJSONArray("list") ?: return emptyList()
+                val root = JSONObject(t)
+                val arr = root.optJSONArray("list")
+                    ?: root.optJSONObject("data")?.optJSONArray("list")
+                    ?: return emptyList()
                 buildList {
                     for (i in 0 until arr.length()) {
                         val o = arr.optJSONObject(i) ?: continue

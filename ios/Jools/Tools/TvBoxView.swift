@@ -31,6 +31,14 @@ struct TvBoxView: View {
     @State private var selectedDetail: VodDetail? = nil
     @State private var currentLineIndex: Int = 0
     @State private var currentEpisodeIndex: Int = 0
+    @State private var failoverTask: Task<Void, Never>? = nil
+    @State private var activePlaybackToken: UUID = UUID()
+    @State private var triedLineIndices: Set<Int> = []
+    @State private var triedSiteKeys: Set<String> = []
+    @State private var triedSubIds: Set<String> = []
+    @State private var showFullscreenSourcePicker = false
+    @State private var fullscreenSourceCandidates: [VodItem] = []
+    @State private var isLoadingFullscreenSources = false
     @State private var resolvedStreamURL: String = ""
     @State private var sniffingURL: String? = nil
     @State private var initialSeekSec: Double = 0
@@ -214,10 +222,7 @@ struct TvBoxView: View {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button {
                     selectedDetail = nil
-                    player.pause()
-                    resolvedStreamURL = ""
-                    sniffingURL = nil
-                    danmakuComments = []
+                    resetPlayerState()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
@@ -246,10 +251,7 @@ struct TvBoxView: View {
             if selectedDetail != nil {
                 Button {
                     selectedDetail = nil
-                    player.pause()
-                    resolvedStreamURL = ""
-                    sniffingURL = nil
-                    danmakuComments = []
+                    resetPlayerState()
                 } label: {
                     Image(systemName: "chevron.backward.circle")
                 }
@@ -1041,6 +1043,118 @@ struct TvBoxView: View {
                 .allowsHitTesting(false)
             }
 
+            if fullscreenMode && showFullscreenSourcePicker {
+                Color.black.opacity(0.22)
+                    .ignoresSafeArea()
+                    .onTapGesture { showFullscreenSourcePicker = false }
+                HStack {
+                    Spacer()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("切换片源 (\(fullscreenSourceCandidates.count))")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Spacer()
+                            if isLoadingFullscreenSources {
+                                ProgressView()
+                                    .tint(.white)
+                                    .scaleEffect(0.75)
+                            }
+                            Button {
+                                showFullscreenSourcePicker = false
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 16))
+                                    .foregroundColor(.white.opacity(0.8))
+                            }
+                        }
+                        if fullscreenSourceCandidates.isEmpty {
+                            Spacer()
+                            Text(isLoadingFullscreenSources ? "正在搜索并测速可用片源..." : "暂无其他可用片源")
+                                .font(.system(size: 12))
+                                .foregroundColor(.white.opacity(0.78))
+                                .frame(maxWidth: .infinity, alignment: .center)
+                            Spacer()
+                        } else {
+                            ScrollView {
+                                LazyVStack(spacing: 6) {
+                                    ForEach(Array(fullscreenSourceCandidates.enumerated()), id: \.offset) { _, cand in
+                                        let isCurrent = cand.siteKey == detail.item.siteKey && cand.vodId == detail.item.vodId
+                                        Button {
+                                            showFullscreenSourcePicker = false
+                                            switchToSourceCandidate(cand, currentEp: currentEpisodeIndex, keepSec: currentTimeSec)
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                HStack(spacing: 4) {
+                                                    Text(cand.siteName.isEmpty ? cand.siteKey : cand.siteName)
+                                                        .font(.system(size: 12, weight: isCurrent ? .bold : .medium))
+                                                        .foregroundColor(isCurrent ? Color(red: 0.45, green: 0.82, blue: 1.0) : .white)
+                                                        .lineLimit(1)
+                                                    if isCurrent {
+                                                        Text("当前")
+                                                            .font(.system(size: 9.5, weight: .semibold))
+                                                            .foregroundColor(.white)
+                                                            .padding(.horizontal, 4)
+                                                            .padding(.vertical, 1)
+                                                            .background(Color.accentColor.opacity(0.85))
+                                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                                    }
+                                                }
+                                                Spacer(minLength: 4)
+                                                HStack(spacing: 5) {
+                                                    if !cand.resolutionLabel.isEmpty {
+                                                        Text(cand.resolutionLabel)
+                                                            .font(.system(size: 9.5, weight: .bold))
+                                                            .foregroundColor(.white)
+                                                            .padding(.horizontal, 4)
+                                                            .padding(.vertical, 1)
+                                                            .background(Color.blue.opacity(0.75))
+                                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                                            .lineLimit(1)
+                                                    }
+                                                    if cand.latencyMs > 0 {
+                                                        let latStr = cand.latencyMs >= 1000
+                                                            ? String(format: "%.1fs", Double(cand.latencyMs) / 1000.0)
+                                                            : "\(cand.latencyMs)ms"
+                                                        Text(latStr)
+                                                            .font(.system(size: 10, weight: .medium))
+                                                            .foregroundColor(cand.latencyMs < 600 ? .green : (cand.latencyMs < 1500 ? .orange : .white.opacity(0.75)))
+                                                            .lineLimit(1)
+                                                    }
+                                                    if cand.speedKbps > 0 {
+                                                        let spdStr = cand.speedKbps >= 1024
+                                                            ? String(format: "%.1fMB/s", cand.speedKbps / 1024.0)
+                                                            : "\(Int(cand.speedKbps))KB/s"
+                                                        Text(spdStr)
+                                                            .font(.system(size: 10, weight: .medium))
+                                                            .foregroundColor(cand.speedKbps >= 1024 ? .green : (cand.speedKbps >= 300 ? .orange : .white.opacity(0.8)))
+                                                            .lineLimit(1)
+                                                    }
+                                                }
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 8)
+                                            .background(isCurrent ? Color.white.opacity(0.18) : Color.white.opacity(0.08))
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .frame(width: 330)
+                    .frame(maxHeight: .infinity)
+                    .background(Color(red: 0.22, green: 0.23, blue: 0.26).opacity(0.76))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.vertical, 12)
+                    .padding(.trailing, 14)
+                }
+                .zIndex(5)
+            }
+
             if showPlayerControls {
                 ZStack {
                     if sniffingURL == nil && !resolvedStreamURL.isEmpty && !isHorizontalDragging && centerToastText == nil {
@@ -1161,6 +1275,19 @@ struct TvBoxView: View {
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(.white)
                             Spacer()
+
+                            if fullscreenMode {
+                                Button {
+                                    openFullscreenSourcePicker(detail: detail)
+                                } label: {
+                                    Text("换源")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                }
+                            }
 
                             // 倍速左侧添加下载按钮：点击选集下载，长按跳转下载管理
                             Image(systemName: "arrow.down.to.line")
@@ -1478,6 +1605,15 @@ struct TvBoxView: View {
             configError = nil
             if let subRepo {
                 repo.saveActiveRepoUrl(subRepo.url)
+            } else {
+                activeRepoEntry = nil
+                if let cachedSub = repo.cachedConfig(for: sub.id), !cachedSub.sites.isEmpty {
+                    applyConfig(cachedSub, preferFirstSite: preferFirstSite)
+                } else {
+                    parsedConfig = nil
+                    vodItems = []
+                    categories = []
+                }
             }
             do {
                 let cfg = try await repo.loadConfig(sub: sub, overrideURL: subRepo?.url)
@@ -1521,7 +1657,7 @@ struct TvBoxView: View {
                     }
                 } else {
                     activeRepoEntry = subRepo
-                    let preservedRepos = cfg.repos.isEmpty ? (parsedConfig?.repos ?? []) : cfg.repos
+                    let preservedRepos = (subRepo != nil && cfg.repos.isEmpty) ? (parsedConfig?.repos ?? []) : cfg.repos
                     applyConfig(TvBoxParsedConfig(repos: preservedRepos, sites: cfg.sites, parses: cfg.parses), preferFirstSite: preferFirstSite)
                 }
             } catch {
@@ -1879,7 +2015,27 @@ struct TvBoxView: View {
         }
     }
 
+    private func resetPlayerState() {
+        failoverTask?.cancel()
+        failoverTask = nil
+        activePlaybackToken = UUID()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        resolvedStreamURL = ""
+        sniffingURL = nil
+        isPlaying = false
+        isBuffering = false
+        currentTime = 0
+        duration = 0
+        danmakuComments = []
+        danmakuLabel = ""
+    }
+
     private func openVodItem(_ item: VodItem, resumeLine: Int = 0, resumeEp: Int = 0, resumeSec: Double = 0) {
+        resetPlayerState()
+        triedLineIndices = []
+        triedSiteKeys = [item.siteKey]
+        triedSubIds = [repo.activeSubscriptionId]
         Task {
             isLoadingDetail = true
             if item.siteKey == "__douban_hot__" {
@@ -1944,29 +2100,64 @@ struct TvBoxView: View {
         }
     }
 
-    private func playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekSec: Double) {
+    private func isDirectMediaURL(_ urlStr: String) -> Bool {
+        let lower = urlStr.lowercased()
+        return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv") || lower.hasSuffix(".ts") || lower.contains(".ts?")
+    }
+
+    private func playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekSec: Double, isAutoFailover: Bool = false) {
         guard !detail.playLines.isEmpty else { return }
-        let safeLine = min(max(0, lineIdx), detail.playLines.count - 1)
+        var safeLine = min(max(0, lineIdx), detail.playLines.count - 1)
+        if !isAutoFailover && lineIdx == 0 && detail.playLines.count > 1 {
+            let curEps = detail.playLines[0].episodes
+            let curUrl = curEps[min(max(0, epIdx), max(0, curEps.count - 1))].url
+            if !isDirectMediaURL(curUrl) {
+                if let directLine = detail.playLines.indices.first(where: { li in
+                    let e = detail.playLines[li].episodes
+                    guard !e.isEmpty else { return false }
+                    return isDirectMediaURL(e[min(max(0, epIdx), e.count - 1)].url)
+                }) {
+                    safeLine = directLine
+                }
+            }
+        }
         let eps = detail.playLines[safeLine].episodes
         guard !eps.isEmpty else { return }
         let safeEp = min(max(0, epIdx), eps.count - 1)
         let ep = eps[safeEp]
 
+        if !isAutoFailover {
+            triedLineIndices = [safeLine]
+            triedSiteKeys.insert(detail.item.siteKey)
+        } else {
+            triedLineIndices.insert(safeLine)
+            triedSiteKeys.insert(detail.item.siteKey)
+        }
+
         currentLineIndex = safeLine
         currentEpisodeIndex = safeEp
         initialSeekSec = seekSec
 
+        let token = UUID()
+        activePlaybackToken = token
+        failoverTask?.cancel()
+
         let raw = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = raw.lowercased()
-        if lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv") || lower.hasSuffix(".ts") {
+        if isDirectMediaURL(raw) {
             sniffingURL = nil
             loadStreamInPlayer(urlStr: raw, seekSec: seekSec)
         } else {
             let prefix = parsedConfig?.parses.first(where: { $0.type == 0 || $0.type == 1 })?.url ?? activeSite?.playUrl ?? ""
             let target = (!prefix.isEmpty && !raw.hasPrefix(prefix)) ? "\(prefix)\(raw)" : raw
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            isPlaying = false
+            isBuffering = true
             resolvedStreamURL = ""
             sniffingURL = target
         }
+
+        scheduleFailoverWatchdog(token: token, detail: detail, epIdx: safeEp, seekSec: seekSec)
 
         repo.saveHistory(TvBoxWatchHistory(
             siteKey: detail.item.siteKey, siteName: detail.item.siteName,
@@ -1990,10 +2181,150 @@ struct TvBoxView: View {
         }
     }
 
+    private func scheduleFailoverWatchdog(token: UUID, detail: VodDetail, epIdx: Int, seekSec: Double) {
+        failoverTask = Task { @MainActor in
+            for _ in 0..<14 {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                if Task.isCancelled || activePlaybackToken != token || selectedDetail == nil { return }
+                if player.timeControlStatus == .playing || player.currentTime().seconds > 0.4 {
+                    return
+                }
+            }
+            guard !Task.isCancelled, activePlaybackToken == token, selectedDetail != nil else { return }
+
+            // 1. 优先切换本站点下一可用线路（优先直连线路）
+            let untriedLines = detail.playLines.indices.filter { !triedLineIndices.contains($0) }
+            if let nextLine = untriedLines.first(where: { li in
+                let eps = detail.playLines[li].episodes
+                guard !eps.isEmpty else { return false }
+                return isDirectMediaURL(eps[min(max(0, epIdx), eps.count - 1)].url)
+            }) ?? untriedLines.first {
+                alertMessage = "当前线路加载超时，自动切换线路 \(nextLine + 1)"
+                playEpisode(detail: detail, lineIdx: nextLine, epIdx: epIdx, seekSec: seekSec, isAutoFailover: true)
+                return
+            }
+
+            // 2. 线路均不可用 -> 自动切换当前搜索/站内同片名其他站点
+            let title = detail.item.vodName
+            var siteCandidates = searchResultItems.filter {
+                $0.vodName.caseInsensitiveCompare(title) == .orderedSame && !triedSiteKeys.contains($0.siteKey)
+            }
+            if siteCandidates.isEmpty {
+                let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
+                let found = await repo.searchSitesConcurrently(sites: Array(httpSites.prefix(24)), keyword: title)
+                siteCandidates = found.filter { !triedSiteKeys.contains($0.siteKey) }
+            }
+            for cand in siteCandidates.prefix(4) {
+                triedSiteKeys.insert(cand.siteKey)
+                let candSite = parsedConfig?.sites.first(where: { $0.key == cand.siteKey })
+                    ?? knownSitesByKey[cand.siteKey]
+                    ?? TvBoxRepository.builtinDirectCmsSites.first(where: { $0.key == cand.siteKey })
+                if let candSite,
+                   let nextDetail = try? await repo.fetchVodDetail(site: candSite, vodId: cand.vodId),
+                   !nextDetail.playLines.isEmpty {
+                    guard !Task.isCancelled, activePlaybackToken == token, selectedDetail != nil else { return }
+                    triedLineIndices = []
+                    selectedDetail = nextDetail
+                    alertMessage = "当前站点加载较慢，已切换「\(cand.siteName.isEmpty ? cand.siteKey : cand.siteName)」"
+                    playEpisode(detail: nextDetail, lineIdx: 0, epIdx: epIdx, seekSec: seekSec, isAutoFailover: true)
+                    return
+                }
+            }
+
+            // 3. 站内站点均不可用 -> 自动切换其他订阅源（含多仓子仓）
+            for sub in repo.subscriptions where !triedSubIds.contains(sub.id) {
+                triedSubIds.insert(sub.id)
+                if let cfg = try? await repo.loadConfig(sub: sub) {
+                    var candidateConfigs: [(String, TvBoxParsedConfig)] = []
+                    if !cfg.sites.isEmpty { candidateConfigs.append((sub.name, cfg)) }
+                    for r in cfg.repos.prefix(4) {
+                        if let inner = try? await repo.loadConfig(sub: sub, overrideUrl: r.url), !inner.sites.isEmpty {
+                            candidateConfigs.append(("\(sub.name)·\(r.name)", inner))
+                        }
+                    }
+                    for (label, subCfg) in candidateConfigs {
+                        let subSites = subCfg.sites.filter { $0.isHttpDirectSupported && $0.searchable && !triedSiteKeys.contains($0.key) }
+                        if subSites.isEmpty { continue }
+                        let found = await repo.searchSitesConcurrently(sites: Array(subSites.prefix(20)), keyword: title)
+                        for cand in found.prefix(3) {
+                            triedSiteKeys.insert(cand.siteKey)
+                            if let candSite = subSites.first(where: { $0.key == cand.siteKey }),
+                               let nextDetail = try? await repo.fetchVodDetail(site: candSite, vodId: cand.vodId),
+                               !nextDetail.playLines.isEmpty {
+                                guard !Task.isCancelled, activePlaybackToken == token, selectedDetail != nil else { return }
+                                knownSitesByKey[candSite.key] = candSite
+                                triedLineIndices = []
+                                selectedDetail = nextDetail
+                                alertMessage = "已自动切换片源「\(label)」"
+                                playEpisode(detail: nextDetail, lineIdx: 0, epIdx: epIdx, seekSec: seekSec, isAutoFailover: true)
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func openFullscreenSourcePicker(detail: VodDetail) {
+        let title = detail.item.vodName
+        let existing = searchResultItems.filter {
+            $0.vodName.caseInsensitiveCompare(title) == .orderedSame && $0.siteKey != "__douban_hot__"
+        }
+        var initialList = existing
+        if !initialList.contains(where: { $0.siteKey == detail.item.siteKey && $0.vodId == detail.item.vodId }) {
+            initialList.insert(detail.item, at: 0)
+        }
+        fullscreenSourceCandidates = initialList
+        showFullscreenSourcePicker = true
+
+        Task {
+            isLoadingFullscreenSources = true
+            let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
+            for s in httpSites { knownSitesByKey[s.key] = s }
+            let searched = await repo.searchSitesConcurrently(sites: httpSites, keyword: title)
+            let exact = searched.filter {
+                $0.vodName.caseInsensitiveCompare(title) == .orderedSame || $0.vodName.localizedCaseInsensitiveContains(title)
+            }
+            let probed = await repo.probeSearchResultsMetrics(items: exact, sites: httpSites, keyword: title)
+            var merged = probed
+            if !merged.contains(where: { $0.siteKey == detail.item.siteKey && $0.vodId == detail.item.vodId }) {
+                merged.insert(detail.item, at: 0)
+            }
+            fullscreenSourceCandidates = merged
+            isLoadingFullscreenSources = false
+        }
+    }
+
+    private func switchToSourceCandidate(_ cand: VodItem, currentEp: Int, keepSec: Double) {
+        Task {
+            isLoadingDetail = true
+            let site = parsedConfig?.sites.first(where: { $0.key == cand.siteKey })
+                ?? knownSitesByKey[cand.siteKey]
+                ?? TvBoxRepository.builtinDirectCmsSites.first(where: { $0.key == cand.siteKey })
+            guard let site,
+                  let nextDetail = try? await repo.fetchVodDetail(site: site, vodId: cand.vodId),
+                  !nextDetail.playLines.isEmpty else {
+                isLoadingDetail = false
+                alertMessage = "切换片源失败，请尝试其他源"
+                return
+            }
+            isLoadingDetail = false
+            triedLineIndices = []
+            triedSiteKeys.insert(cand.siteKey)
+            selectedDetail = nextDetail
+            playEpisode(detail: nextDetail, lineIdx: 0, epIdx: currentEp, seekSec: keepSec)
+        }
+    }
+
     private func loadStreamInPlayer(urlStr: String, seekSec: Double) {
         resolvedStreamURL = urlStr
         guard let url = URL(string: urlStr) else { return }
-        let item = AVPlayerItem(url: url)
+        let headers = ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"]
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 2.0
+        player.automaticallyWaitsToMinimizeStalling = false
         player.replaceCurrentItem(with: item)
         if seekSec > 0 {
             player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
