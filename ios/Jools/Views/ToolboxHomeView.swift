@@ -102,6 +102,8 @@ struct ToolboxHomeView: View {
     @State private var cachedOpenedFolder: HomeGridItem? = nil
     @State private var homeGridGlobalOrigin: CGPoint = .zero
     @State private var folderOverlayGlobalOrigin: CGPoint = .zero
+    @State private var homeLongPressDuration: Double = 0.38
+    @State private var folderLongPressDuration: Double = 0.36
     @State private var isRenamingFolderTitle: Bool = false
     @State private var folderTitleDraft: String = ""
     @FocusState private var isFolderTitleFocused: Bool
@@ -233,7 +235,7 @@ struct ToolboxHomeView: View {
                         tileFrames = frames.filter { validIds.contains($0.key) }
                     }
                     .simultaneousGesture(
-                        LongPressGesture(minimumDuration: isEditMode ? 0.12 : 0.42, maximumDistance: 12)
+                        LongPressGesture(minimumDuration: homeLongPressDuration, maximumDistance: 12)
                             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("HomeGridSpace")))
                             .onChanged { value in
                                 switch value {
@@ -267,6 +269,7 @@ struct ToolboxHomeView: View {
                                     dragStartCenter = nil
                                     dragTranslation = .zero
                                 }
+                                homeLongPressDuration = isEditMode ? 0.10 : 0.38
                             }
                     )
 
@@ -997,7 +1000,7 @@ struct ToolboxHomeView: View {
             folderItemFrames = frames.filter { validIds.contains($0.key) }
         }
         .simultaneousGesture(
-            LongPressGesture(minimumDuration: isEditMode ? 0.08 : 0.38, maximumDistance: 12)
+            LongPressGesture(minimumDuration: folderLongPressDuration, maximumDistance: 14)
                 .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("FolderOverlaySpace")))
                 .onChanged { value in
                     switch value {
@@ -1034,8 +1037,21 @@ struct ToolboxHomeView: View {
                     } else {
                         resetFolderDragState()
                     }
+                    folderLongPressDuration = isEditMode ? 0.08 : 0.36
                 }
         )
+        .onAppear {
+            folderLongPressDuration = isEditMode ? 0.08 : 0.36
+            homeLongPressDuration = isEditMode ? 0.10 : 0.38
+        }
+        .onChange(of: isEditMode) { editing in
+            if folderDraggedToolId == nil {
+                folderLongPressDuration = editing ? 0.08 : 0.36
+            }
+            if draggedItemId == nil {
+                homeLongPressDuration = editing ? 0.10 : 0.38
+            }
+        }
         .onChange(of: isFolderTitleFocused) { focused in
             if !focused && isRenamingFolderTitle {
                 commitFolderRename(folder: folder)

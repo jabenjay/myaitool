@@ -1152,116 +1152,183 @@ fun ToolboxHomeScreen(
                                                 rotationZ = jiggleAngle * sign
                                             }
                                         }
-                                        .then(
-                                            if (isEditMode) {
-                                                Modifier
-                                                    .pointerInput(tid, activeFolder.id) {
-                                                        detectDragGestures(
-                                                            onDragStart = {
-                                                                folderDraggedTool = tid
-                                                                folderDragOffset = Offset.Zero
-                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            },
-                                                            onDragEnd = {
-                                                                val homeKey = "tool:$tid"
-                                                                if (folderExitedToHome) {
-                                                                    val targetM = mergeReadyTargetId
-                                                                    val visibleItems = gridState.layoutInfo.visibleItemsInfo
-                                                                    val dInfo = visibleItems.firstOrNull { it.key == homeKey }
-                                                                    val tInfo = targetM?.let { mKey -> visibleItems.firstOrNull { it.key == mKey } }
-                                                                    if (dInfo != null && tInfo != null && dInfo.index != tInfo.index) {
-                                                                        latestOnMerge(dInfo.index, tInfo.index)
-                                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                    }
-                                                                    draggedId = null
-                                                                    mergeTargetId = null
-                                                                    mergeReadyTargetId = null
-                                                                    edgeHoverTargetId = null
-                                                                    gapHoverTargetId = null
-                                                                    onDragActiveChange(false)
-                                                                    openedFolderId = null
-                                                                    cachedActiveFolder = null
-                                                                    folderExitedToHome = false
-                                                                } else {
-                                                                    val cardRect = folderCardBounds
-                                                                    val itemRect = folderToolBounds[tid]
-                                                                    val draggedCenter = itemRect?.let {
-                                                                        Offset(it.center.x + folderDragOffset.x, it.center.y + folderDragOffset.y)
-                                                                    }
-                                                                    val dist = kotlin.math.hypot(folderDragOffset.x.toDouble(), folderDragOffset.y.toDouble())
-                                                                    val isOutside = if (cardRect != null && draggedCenter != null) {
-                                                                        !cardRect.contains(draggedCenter)
-                                                                    } else {
-                                                                        dist >= 160.0
-                                                                    }
-                                                                    if (isOutside) {
-                                                                        onRemoveFromFolder(activeFolder.id, tid)
-                                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                        openedFolderId = null
-                                                                        cachedActiveFolder = null
-                                                                    }
-                                                                }
-                                                                folderDraggedTool = null
-                                                                folderDragOffset = Offset.Zero
-                                                            },
-                                                            onDragCancel = {
-                                                                if (folderExitedToHome) {
-                                                                    draggedId = null
-                                                                    mergeTargetId = null
-                                                                    mergeReadyTargetId = null
-                                                                    onDragActiveChange(false)
-                                                                    openedFolderId = null
-                                                                    cachedActiveFolder = null
-                                                                    folderExitedToHome = false
-                                                                }
-                                                                folderDraggedTool = null
-                                                                folderDragOffset = Offset.Zero
-                                                            },
-                                                            onDrag = { change, amt ->
+                                        .pointerInput(tid) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                val touchSlop = viewConfiguration.touchSlop
+                                                var pointerId = down.id
+                                                var totalDelta = Offset.Zero
+                                                var startedDrag = false
+                                                var upChange: PointerInputChange? = null
+
+                                                if (!isEditMode) {
+                                                    val timedOut = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                                        while (true) {
+                                                            val event = awaitPointerEvent()
+                                                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                                                ?: event.changes.firstOrNull { it.pressed }
+                                                            if (change == null || !change.pressed) {
+                                                                upChange = change
+                                                                return@withTimeoutOrNull false
+                                                            }
+                                                            pointerId = change.id
+                                                            totalDelta += change.positionChange()
+                                                            if (totalDelta.getDistance() > touchSlop) {
+                                                                return@withTimeoutOrNull false
+                                                            }
+                                                        }
+                                                        @Suppress("UNREACHABLE_CODE")
+                                                        false
+                                                    }
+                                                    if (timedOut == null) {
+                                                        isEditMode = true
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        var dragTriggerDelta = Offset.Zero
+                                                        while (true) {
+                                                            val event = awaitPointerEvent()
+                                                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                                                ?: event.changes.firstOrNull { it.pressed }
+                                                            if (change == null || !change.pressed) break
+                                                            pointerId = change.id
+                                                            dragTriggerDelta += change.positionChange()
+                                                            if (dragTriggerDelta.getDistance() > touchSlop * 0.6f) {
                                                                 change.consume()
-                                                                folderDragOffset += amt
+                                                                startedDrag = true
+                                                                break
+                                                            }
+                                                        }
+                                                    } else {
+                                                        val up = upChange
+                                                        if (up != null && !up.isConsumed && totalDelta.getDistance() <= touchSlop) {
+                                                            up.consume()
+                                                            if (isRenamingFolder) {
+                                                                commitFolderRename()
+                                                            } else {
+                                                                openedFolderId = null
+                                                                cachedActiveFolder = null
+                                                                onOpenTool(tid)
+                                                            }
+                                                        }
+                                                        return@awaitEachGesture
+                                                    }
+                                                } else {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent()
+                                                        val change = event.changes.firstOrNull { it.id == pointerId }
+                                                            ?: event.changes.firstOrNull { it.pressed }
+                                                        if (change == null || !change.pressed) {
+                                                            upChange = change
+                                                            break
+                                                        }
+                                                        pointerId = change.id
+                                                        totalDelta += change.positionChange()
+                                                        if (totalDelta.getDistance() > touchSlop * 0.6f) {
+                                                            change.consume()
+                                                            startedDrag = true
+                                                            break
+                                                        }
+                                                    }
+                                                    if (!startedDrag) {
+                                                        val up = upChange
+                                                        if (up != null && !up.isConsumed && totalDelta.getDistance() <= touchSlop) {
+                                                            up.consume()
+                                                            commitFolderRename()
+                                                            openCustomizeFor(tKey, tTitle)
+                                                        }
+                                                        return@awaitEachGesture
+                                                    }
+                                                }
+
+                                                if (!startedDrag) return@awaitEachGesture
+
+                                                folderDraggedTool = tid
+                                                folderDragOffset = Offset.Zero
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+
+                                                try {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent()
+                                                        val change = event.changes.firstOrNull { it.id == pointerId }
+                                                            ?: event.changes.firstOrNull { it.pressed }
+                                                        if (change == null || !change.pressed) {
+                                                            val homeKey = "tool:$tid"
+                                                            if (folderExitedToHome) {
+                                                                val targetM = mergeReadyTargetId
+                                                                val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                                                                val dInfo = visibleItems.firstOrNull { it.key == homeKey }
+                                                                val tInfo = targetM?.let { mKey -> visibleItems.firstOrNull { it.key == mKey } }
+                                                                if (dInfo != null && tInfo != null && dInfo.index != tInfo.index) {
+                                                                    latestOnMerge(dInfo.index, tInfo.index)
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                }
+                                                                draggedId = null
+                                                                mergeTargetId = null
+                                                                mergeReadyTargetId = null
+                                                                edgeHoverTargetId = null
+                                                                gapHoverTargetId = null
+                                                                onDragActiveChange(false)
+                                                                openedFolderId = null
+                                                                cachedActiveFolder = null
+                                                                folderExitedToHome = false
+                                                            } else {
                                                                 val cardRect = folderCardBounds
                                                                 val itemRect = folderToolBounds[tid]
                                                                 val draggedCenter = itemRect?.let {
                                                                     Offset(it.center.x + folderDragOffset.x, it.center.y + folderDragOffset.y)
                                                                 }
-                                                                val homeKey = "tool:$tid"
-                                                                if (!folderExitedToHome && cardRect != null && draggedCenter != null && !cardRect.contains(draggedCenter)) {
-                                                                    folderExitedToHome = true
-                                                                    draggedId = homeKey
-                                                                    onDragActiveChange(true)
+                                                                val dist = kotlin.math.hypot(folderDragOffset.x.toDouble(), folderDragOffset.y.toDouble())
+                                                                val isOutside = if (cardRect != null && draggedCenter != null) {
+                                                                    !cardRect.contains(draggedCenter)
+                                                                } else {
+                                                                    dist >= 160.0
+                                                                }
+                                                                if (isOutside) {
                                                                     onRemoveFromFolder(activeFolder.id, tid)
                                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                }
-                                                                if (folderExitedToHome && draggedCenter != null) {
-                                                                    updateExitedHomeDrag(homeKey, draggedCenter)
+                                                                    openedFolderId = null
+                                                                    cachedActiveFolder = null
                                                                 }
                                                             }
-                                                        )
-                                                    }
-                                                    .clickable {
-                                                        commitFolderRename()
-                                                        openCustomizeFor(tKey, tTitle)
-                                                    }
-                                            } else {
-                                                Modifier.pointerInput(tid, activeFolder.id) {
-                                                    detectTapGestures(
-                                                        onTap = {
-                                                            if (isRenamingFolder) {
-                                                                commitFolderRename()
-                                                            } else {
-                                                                openedFolderId = null
-                                                                onOpenTool(tid)
-                                                            }
-                                                        },
-                                                        onLongPress = {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            isEditMode = true
+                                                            break
                                                         }
-                                                    )
+                                                        pointerId = change.id
+                                                        val amt = change.positionChange()
+                                                        if (amt != Offset.Zero) {
+                                                            change.consume()
+                                                            folderDragOffset += amt
+                                                            val cardRect = folderCardBounds
+                                                            val itemRect = folderToolBounds[tid]
+                                                            val draggedCenter = itemRect?.let {
+                                                                Offset(it.center.x + folderDragOffset.x, it.center.y + folderDragOffset.y)
+                                                            }
+                                                            val homeKey = "tool:$tid"
+                                                            if (!folderExitedToHome && cardRect != null && draggedCenter != null && !cardRect.contains(draggedCenter)) {
+                                                                folderExitedToHome = true
+                                                                draggedId = homeKey
+                                                                onDragActiveChange(true)
+                                                                onRemoveFromFolder(activeFolder.id, tid)
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            }
+                                                            if (folderExitedToHome && draggedCenter != null) {
+                                                                updateExitedHomeDrag(homeKey, draggedCenter)
+                                                            }
+                                                        }
+                                                    }
+                                                } finally {
+                                                    if (folderExitedToHome) {
+                                                        draggedId = null
+                                                        mergeTargetId = null
+                                                        mergeReadyTargetId = null
+                                                        onDragActiveChange(false)
+                                                        openedFolderId = null
+                                                        cachedActiveFolder = null
+                                                        folderExitedToHome = false
+                                                    }
+                                                    folderDraggedTool = null
+                                                    folderDragOffset = Offset.Zero
                                                 }
                                             }
-                                        )
+                                        }
                                 ) {
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(4.dp),
