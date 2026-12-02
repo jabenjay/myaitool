@@ -9,7 +9,7 @@ struct BookmarkItem: Identifiable, Codable, Equatable {
 @MainActor
 final class BookmarkManager: ObservableObject {
     static let shared = BookmarkManager()
-    static let defaultHomeUrl = "https://biglist03.xyz/"
+    static let defaultHomeUrl = "https://bing.com"
 
     private let defaults = UserDefaults.standard
     private let keyBookmarks = "bookmarks_json"

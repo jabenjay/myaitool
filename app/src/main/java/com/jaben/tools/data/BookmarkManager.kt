@@ -143,6 +143,6 @@ class BookmarkManager(context: Context) {
         const val KEY_BOOKMARKS = "bookmarks_json"
         const val KEY_HOME_URL = "browser_home_url"
         const val KEY_BOOKMARKS_V4_MIGRATED = "bookmarks_v4_migrated"
-        const val DEFAULT_HOME_URL = "https://biglist03.xyz/"
+        const val DEFAULT_HOME_URL = "https://bing.com"
     }
 }

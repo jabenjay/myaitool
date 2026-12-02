@@ -38,6 +38,22 @@ struct DanmakuSettings: Codable, Equatable {
     var areaFraction: Double = 0.5
     var speedFactor: Double = 1.0
     var offsetSec: Double = 0.0
+    var preventOverlap: Bool = true
+    var maxCount: Int = 0
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 0.85
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 16
+        areaFraction = try c.decodeIfPresent(Double.self, forKey: .areaFraction) ?? 0.5
+        speedFactor = try c.decodeIfPresent(Double.self, forKey: .speedFactor) ?? 1.0
+        offsetSec = try c.decodeIfPresent(Double.self, forKey: .offsetSec) ?? 0.0
+        preventOverlap = try c.decodeIfPresent(Bool.self, forKey: .preventOverlap) ?? true
+        maxCount = try c.decodeIfPresent(Int.self, forKey: .maxCount) ?? 0
+    }
 }
 
 @MainActor

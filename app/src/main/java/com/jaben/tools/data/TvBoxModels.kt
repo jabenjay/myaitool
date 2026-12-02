@@ -143,5 +143,7 @@ data class DanmakuSettings(
     val fontSizeSp: Float = 16f,
     val areaFraction: Float = 0.5f,
     val speedFactor: Float = 1.0f,
-    val offsetSec: Float = 0f
+    val offsetSec: Float = 0f,
+    val preventOverlap: Boolean = true,
+    val maxCount: Int = 0
 )

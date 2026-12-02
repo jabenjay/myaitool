@@ -152,7 +152,9 @@ class TvBoxDanmakuManager(context: Context) {
                 fontSizeSp = obj.optDouble("fontSizeSp", 16.0).toFloat().coerceIn(12f, 26f),
                 areaFraction = obj.optDouble("areaFraction", 0.5).toFloat().coerceIn(0.25f, 1.0f),
                 speedFactor = obj.optDouble("speedFactor", 1.0).toFloat().coerceIn(0.6f, 1.8f),
-                offsetSec = obj.optDouble("offsetSec", 0.0).toFloat().coerceIn(-30f, 30f)
+                offsetSec = obj.optDouble("offsetSec", 0.0).toFloat().coerceIn(-30f, 30f),
+                preventOverlap = obj.optBoolean("preventOverlap", true),
+                maxCount = obj.optInt("maxCount", 0).coerceIn(0, 120)
             )
         }.getOrDefault(DanmakuSettings())
     }
@@ -165,6 +167,8 @@ class TvBoxDanmakuManager(context: Context) {
             put("areaFraction", s.areaFraction.toDouble())
             put("speedFactor", s.speedFactor.toDouble())
             put("offsetSec", s.offsetSec.toDouble())
+            put("preventOverlap", s.preventOverlap)
+            put("maxCount", s.maxCount)
         }
         prefs.edit().putString(KEY_SETTINGS, obj.toString()).apply()
     }

@@ -849,7 +849,7 @@ struct TvBoxView: View {
                     currentTimeSec: currentTimeSec,
                     settings: danmakuMgr.settings,
                     isPlaying: isPlaying,
-                    playbackRate: longPressSeekMode > 0 ? 3.0 : playbackRate
+                    playbackRate: longPressSeekMode > 0 ? 3.0 : (longPressSeekMode < 0 ? -3.0 : playbackRate)
                 )
                 .allowsHitTesting(false)
             }
@@ -1156,18 +1156,26 @@ struct TvBoxView: View {
         wasPlayingBeforeLongPress = player.timeControlStatus == .playing
         longPressSeekMode = side
         if side > 0 {
+            player.automaticallyWaitsToMinimizeStalling = false
             player.playImmediately(atRate: 3.0)
             isPlaying = true
         } else {
-            player.pause()
-            rewindTimer?.invalidate()
-            rewindTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-                Task { @MainActor in
-                    let cur = self.player.currentTime().seconds.isFinite ? self.player.currentTime().seconds : self.currentTimeSec
-                    let target = max(0.0, cur - 0.3)
-                    self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-                    self.currentTimeSec = target
-                    if self.durationSec > 0 { self.barSliderRatio = target / self.durationSec }
+            if player.currentItem?.canPlayFastReverse == true {
+                player.automaticallyWaitsToMinimizeStalling = false
+                player.playImmediately(atRate: -3.0)
+                isPlaying = true
+            } else {
+                player.pause()
+                rewindTimer?.invalidate()
+                rewindTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { _ in
+                    Task { @MainActor in
+                        let cur = self.player.currentTime().seconds.isFinite ? self.player.currentTime().seconds : self.currentTimeSec
+                        let target = max(0.0, cur - 0.45)
+                        let tol = CMTime(seconds: 0.25, preferredTimescale: 600)
+                        self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
+                        self.currentTimeSec = target
+                        if self.durationSec > 0 { self.barSliderRatio = target / self.durationSec }
+                    }
                 }
             }
         }
@@ -1178,6 +1186,7 @@ struct TvBoxView: View {
         rewindTimer?.invalidate()
         rewindTimer = nil
         longPressSeekMode = 0
+        player.automaticallyWaitsToMinimizeStalling = true
         if wasPlayingBeforeLongPress {
             player.playImmediately(atRate: playbackRate)
             isPlaying = true
@@ -1322,6 +1331,25 @@ struct TvBoxView: View {
                         get: { danmakuMgr.settings.enabled },
                         set: { var s = danmakuMgr.settings; s.enabled = $0; danmakuMgr.saveSettings(s) }
                     ))
+                    Toggle("弹幕防遮挡", isOn: Binding(
+                        get: { danmakuMgr.settings.preventOverlap },
+                        set: { var s = danmakuMgr.settings; s.preventOverlap = $0; danmakuMgr.saveSettings(s) }
+                    ))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("同屏弹幕数量：\(danmakuMgr.settings.maxCount <= 0 ? "自动优化" : "\(danmakuMgr.settings.maxCount) 条")")
+                            .font(.system(size: 13.5, weight: .medium))
+                        Picker("同屏弹幕数量", selection: Binding(
+                            get: { danmakuMgr.settings.maxCount },
+                            set: { var s = danmakuMgr.settings; s.maxCount = $0; danmakuMgr.saveSettings(s) }
+                        )) {
+                            Text("自动").tag(0)
+                            Text("15条").tag(15)
+                            Text("30条").tag(30)
+                            Text("50条").tag(50)
+                            Text("80条").tag(80)
+                        }
+                        .pickerStyle(.segmented)
+                    }
                     Divider()
                     VStack(alignment: .leading, spacing: 4) {
                         Text("透明度：\(Int(danmakuMgr.settings.opacity * 100))%").font(.system(size: 13.5, weight: .medium))
@@ -1882,109 +1910,262 @@ private struct TvBoxAVPlayerSurface: UIViewRepresentable {
     }
 }
 
-struct TvBoxDanmakuCanvasView: View {
+struct TvBoxDanmakuCanvasView: UIViewRepresentable {
     let comments: [DanmakuComment]
     let currentTimeSec: Double
     let settings: DanmakuSettings
     var isPlaying: Bool = true
     var playbackRate: Float = 1.0
 
-    @State private var anchorSec: Double = 0
-    @State private var anchorDate: Date = Date()
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isPlaying)) { timeline in
-            Canvas { context, size in
-                guard size.width > 0, size.height > 0, !comments.isEmpty else { return }
-                let elapsed = isPlaying ? timeline.date.timeIntervalSince(anchorDate) * Double(playbackRate) : 0
-                let curSec = anchorSec + elapsed + settings.offsetSec
-                let scrollDuration = 7.0 / settings.speedFactor
-                let fixedDuration = 4.0
-                let lineHeight = settings.fontSize + 8
-                let usableHeight = size.height * settings.areaFraction
-                let maxTracks = max(2, Int(usableHeight / lineHeight))
-                let visible = activeWindow(curSec: curSec, scrollDuration: scrollDuration, fixedDuration: fixedDuration)
-
-                for (idx, c) in visible {
-                    let age = curSec - c.timeSec
-                    let color = Color(
-                        red: Double((c.colorInt >> 16) & 0xFF) / 255.0,
-                        green: Double((c.colorInt >> 8) & 0xFF) / 255.0,
-                        blue: Double(c.colorInt & 0xFF) / 255.0
-                    ).opacity(settings.opacity)
-
-                    let txt = Text(c.text)
-                        .font(.system(size: settings.fontSize, weight: .semibold))
-                        .foregroundColor(color)
-                    let shadowTxt = Text(c.text)
-                        .font(.system(size: settings.fontSize, weight: .semibold))
-                        .foregroundColor(.black.opacity(0.75 * settings.opacity))
-
-                    if c.mode == 5 {
-                        let track = idx % max(1, maxTracks / 2)
-                        let pt = CGPoint(x: size.width / 2, y: CGFloat(track) * lineHeight + 8)
-                        context.draw(shadowTxt, at: CGPoint(x: pt.x + 1, y: pt.y + 1), anchor: .top)
-                        context.draw(txt, at: pt, anchor: .top)
-                    } else if c.mode == 4 {
-                        let track = idx % max(1, maxTracks / 2)
-                        let pt = CGPoint(x: size.width / 2, y: size.height - CGFloat(track) * lineHeight - 12)
-                        context.draw(shadowTxt, at: CGPoint(x: pt.x + 1, y: pt.y + 1), anchor: .bottom)
-                        context.draw(txt, at: pt, anchor: .bottom)
-                    } else {
-                        let track = idx % maxTracks
-                        let progress = min(max(age / scrollDuration, 0), 1)
-                        let estWidth = CGFloat(c.text.count) * settings.fontSize + 40
-                        let x = size.width - CGFloat(progress) * (size.width + estWidth)
-                        let y = CGFloat(track) * lineHeight + 8
-                        context.draw(shadowTxt, at: CGPoint(x: x + 1, y: y + 1), anchor: .topLeading)
-                        context.draw(txt, at: CGPoint(x: x, y: y), anchor: .topLeading)
-                    }
-                }
-            }
-        }
-        .clipped()
-        .onAppear {
-            anchorSec = currentTimeSec
-            anchorDate = Date()
-        }
-        .onChange(of: currentTimeSec) { newVal in
-            let projected = anchorSec + (isPlaying ? Date().timeIntervalSince(anchorDate) * Double(playbackRate) : 0)
-            if abs(newVal - projected) > 0.38 || !isPlaying {
-                anchorSec = newVal
-                anchorDate = Date()
-            }
-        }
-        .onChange(of: isPlaying) { _ in
-            anchorSec = currentTimeSec
-            anchorDate = Date()
-        }
-        .onChange(of: playbackRate) { _ in
-            anchorSec = currentTimeSec
-            anchorDate = Date()
-        }
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.backgroundColor = .clear
+        v.isUserInteractionEnabled = false
+        v.clipsToBounds = true
+        context.coordinator.attach(to: v)
+        return v
     }
 
-    private func activeWindow(curSec: Double, scrollDuration: Double, fixedDuration: Double) -> [(Int, DanmakuComment)] {
-        let minT = curSec - scrollDuration
-        var l = 0
-        var r = comments.count
-        while l < r {
-            let m = (l + r) / 2
-            if comments[m].timeSec < minT { l = m + 1 } else { r = m }
-        }
-        var out: [(Int, DanmakuComment)] = []
-        var i = l
-        while i < comments.count && out.count < 55 {
-            let c = comments[i]
-            if c.timeSec > curSec + 0.1 { break }
-            let maxAge = (c.mode == 4 || c.mode == 5) ? fixedDuration : scrollDuration
-            let age = curSec - c.timeSec
-            if age >= 0 && age <= maxAge {
-                out.append((i, c))
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.update(
+            comments: comments,
+            currentTimeSec: currentTimeSec,
+            settings: settings,
+            isPlaying: isPlaying,
+            playbackRate: playbackRate
+        )
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.stop()
+    }
+
+    final class Coordinator: NSObject {
+        private weak var hostView: UIView?
+        private var displayLink: CADisplayLink?
+        private var pool: [CATextLayer] = []
+        private var widthCache: [Int: CGFloat] = [:]
+        private var comments: [DanmakuComment] = []
+        private var settings = DanmakuSettings()
+        private var isPlaying = true
+        private var playbackRate: Float = 1.0
+        private var smoothSec: Double = 0
+        private var lastTickTime: CFTimeInterval = 0
+        private var cachedFontSize: CGFloat = 0
+
+        func attach(to view: UIView) {
+            self.hostView = view
+            let dl = CADisplayLink(target: self, selector: #selector(onFrame(_:)))
+            if #available(iOS 15.0, *) {
+                dl.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
             }
-            i += 1
+            dl.add(to: .main, forMode: .common)
+            self.displayLink = dl
         }
-        return out
+
+        func stop() {
+            displayLink?.invalidate()
+            displayLink = nil
+            pool.forEach { $0.removeFromSuperlayer() }
+            pool.removeAll()
+        }
+
+        func update(
+            comments: [DanmakuComment],
+            currentTimeSec: Double,
+            settings: DanmakuSettings,
+            isPlaying: Bool,
+            playbackRate: Float
+        ) {
+            if self.comments.count != comments.count || abs(self.cachedFontSize - CGFloat(settings.fontSize)) > 0.1 {
+                widthCache.removeAll(keepingCapacity: true)
+                cachedFontSize = CGFloat(settings.fontSize)
+            }
+            self.comments = comments
+            self.settings = settings
+            self.isPlaying = isPlaying
+            self.playbackRate = playbackRate
+            if abs(currentTimeSec - smoothSec) > max(0.8, 0.45 * abs(Double(playbackRate))) || (!isPlaying && playbackRate >= 0) {
+                smoothSec = currentTimeSec
+            }
+            renderFrame()
+        }
+
+        @objc private func onFrame(_ dl: CADisplayLink) {
+            let now = dl.timestamp
+            if lastTickTime == 0 {
+                lastTickTime = now
+                return
+            }
+            let dt = min(max(now - lastTickTime, 0), 0.1)
+            lastTickTime = now
+            if isPlaying || playbackRate < 0 {
+                smoothSec = max(0, smoothSec + dt * Double(playbackRate))
+                renderFrame()
+            }
+        }
+
+        private func ensureLayer(at index: Int, in host: UIView) -> CATextLayer {
+            while pool.count <= index {
+                let layer = CATextLayer()
+                layer.contentsScale = UIScreen.main.scale
+                layer.alignmentMode = .left
+                layer.anchorPoint = .zero
+                layer.shadowColor = UIColor.black.cgColor
+                layer.shadowOffset = CGSize(width: 1, height: 1)
+                layer.shadowRadius = 1.5
+                layer.shadowOpacity = 0.85
+                layer.isHidden = true
+                host.layer.addSublayer(layer)
+                pool.append(layer)
+            }
+            return pool[index]
+        }
+
+        private func measureWidth(for idx: Int, text: String, font: UIFont) -> CGFloat {
+            if let cached = widthCache[idx] { return cached }
+            let w = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+            widthCache[idx] = w
+            return w
+        }
+
+        private func renderFrame() {
+            guard let host = hostView else { return }
+            let size = host.bounds.size
+            guard size.width > 0, size.height > 0, !comments.isEmpty else {
+                pool.forEach { $0.isHidden = true }
+                return
+            }
+
+            let curSec = smoothSec + settings.offsetSec
+            let scrollDuration = 7.0 / max(settings.speedFactor, 0.2)
+            let fixedDuration = 4.0
+            let fontPt = CGFloat(settings.fontSize)
+            let lineHeight = fontPt + 8
+            let usableHeight = size.height * CGFloat(settings.areaFraction)
+            let maxTracks = max(2, Int(usableHeight / lineHeight))
+            let halfTracks = max(1, maxTracks / 2)
+            let effectiveMaxCount = settings.maxCount > 0 ? settings.maxCount : min(48, max(12, maxTracks * 3))
+            let uiFont = UIFont.systemFont(ofSize: fontPt, weight: .semibold)
+            let textHeight = ceil(uiFont.lineHeight)
+
+            let minT = curSec - scrollDuration
+            var l = 0
+            var r = comments.count
+            while l < r {
+                let m = (l + r) / 2
+                if comments[m].timeSec < minT { l = m + 1 } else { r = m }
+            }
+
+            var hiL = l
+            var hiR = comments.count
+            while hiL < hiR {
+                let m = (hiL + hiR) / 2
+                if comments[m].timeSec <= curSec + 0.1 { hiL = m + 1 } else { hiR = m }
+            }
+            let endIdx = hiL - 1
+            if endIdx < l {
+                pool.forEach { $0.isHidden = true }
+                return
+            }
+
+            var trackMinLeftX = [CGFloat](repeating: .greatestFiniteMagnitude, count: maxTracks)
+            var topUsed = [Bool](repeating: false, count: halfTracks)
+            var bottomUsed = [Bool](repeating: false, count: halfTracks)
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+
+            var drawn = 0
+            var i = endIdx
+            while i >= l && drawn < effectiveMaxCount {
+                let c = comments[i]
+                let maxAge = (c.mode == 4 || c.mode == 5) ? fixedDuration : scrollDuration
+                let age = curSec - c.timeSec
+                if age >= 0 && age <= maxAge {
+                    let tw = measureWidth(for: i, text: c.text, font: uiFont)
+                    var targetX: CGFloat = 0
+                    var targetY: CGFloat = 0
+                    var accepted = false
+
+                    if c.mode == 5 {
+                        var chosen = -1
+                        if settings.preventOverlap {
+                            for t in 0..<halfTracks where !topUsed[t] { chosen = t; break }
+                        } else {
+                            chosen = i % halfTracks
+                        }
+                        if chosen >= 0 {
+                            topUsed[chosen] = true
+                            targetX = (size.width - tw) * 0.5
+                            targetY = CGFloat(chosen) * lineHeight + 8
+                            accepted = true
+                        }
+                    } else if c.mode == 4 {
+                        var chosen = -1
+                        if settings.preventOverlap {
+                            for t in 0..<halfTracks where !bottomUsed[t] { chosen = t; break }
+                        } else {
+                            chosen = i % halfTracks
+                        }
+                        if chosen >= 0 {
+                            bottomUsed[chosen] = true
+                            targetX = (size.width - tw) * 0.5
+                            targetY = size.height - CGFloat(chosen) * lineHeight - textHeight - 12
+                            accepted = true
+                        }
+                    } else {
+                        let progress = min(max(age / scrollDuration, 0), 1)
+                        let x = size.width - CGFloat(progress) * (size.width + tw + 32)
+                        var chosen = -1
+                        if settings.preventOverlap {
+                            for t in 0..<maxTracks where x + tw + 18 <= trackMinLeftX[t] {
+                                chosen = t
+                                break
+                            }
+                        } else {
+                            chosen = i % maxTracks
+                        }
+                        if chosen >= 0 {
+                            trackMinLeftX[chosen] = min(trackMinLeftX[chosen], x)
+                            targetX = x
+                            targetY = CGFloat(chosen) * lineHeight + 8
+                            accepted = true
+                        }
+                    }
+
+                    if accepted {
+                        let layer = ensureLayer(at: drawn, in: host)
+                        if (layer.string as? String) != c.text {
+                            layer.string = c.text
+                        }
+                        layer.font = uiFont
+                        layer.fontSize = fontPt
+                        layer.foregroundColor = UIColor(
+                            red: CGFloat((c.colorInt >> 16) & 0xFF) / 255.0,
+                            green: CGFloat((c.colorInt >> 8) & 0xFF) / 255.0,
+                            blue: CGFloat(c.colorInt & 0xFF) / 255.0,
+                            alpha: CGFloat(settings.opacity)
+                        ).cgColor
+                        layer.shadowOpacity = Float(0.85 * settings.opacity)
+                        layer.bounds = CGRect(x: 0, y: 0, width: tw + 4, height: textHeight + 2)
+                        layer.position = CGPoint(x: targetX, y: targetY)
+                        layer.isHidden = false
+                        drawn += 1
+                    }
+                }
+                i -= 1
+            }
+
+            if drawn < pool.count {
+                for idx in drawn..<pool.count {
+                    pool[idx].isHidden = true
+                }
+            }
+            CATransaction.commit()
+        }
     }
 }
 

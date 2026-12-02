@@ -230,7 +230,7 @@ private data class BrowserTabState(
     val url: String
 )
 
-private const val DEFAULT_HOME_URL = "https://cn.pornhub.com/"
+private const val DEFAULT_HOME_URL = "https://bing.com"
 private const val BLANK_TAB_URL = "about:blank"
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
