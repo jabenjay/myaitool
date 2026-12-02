@@ -213,12 +213,17 @@ struct ToolboxHomeView: View {
                         tileFrames = frames.filter { validIds.contains($0.key) }
                     }
                     .simultaneousGesture(
-                        isEditMode
-                        ? LongPressGesture(minimumDuration: 0.18, maximumDistance: 10)
+                        LongPressGesture(minimumDuration: isEditMode ? 0.12 : 0.42, maximumDistance: 12)
                             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("HomeGridSpace")))
                             .onChanged { value in
                                 switch value {
                                 case .second(true, let drag):
+                                    if !isEditMode {
+                                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                                            isEditMode = true
+                                        }
+                                    }
                                     if let drag = drag {
                                         if draggedItemId == nil {
                                             if let hit = tileFrames.first(where: { $0.value.contains(drag.startLocation) }) {
@@ -243,11 +248,10 @@ struct ToolboxHomeView: View {
                                     dragTranslation = .zero
                                 }
                             }
-                        : nil
                     )
 
                     if !isEditMode {
-                        Text("提示：长按任意工具图标进入编辑（晃动后松手可拖动或合并）")
+                        Text("提示：长按任意工具图标即可直接拖动排序或合并")
                             .font(.system(size: 11.5))
                             .foregroundColor(.secondary.opacity(0.75))
                             .frame(maxWidth: .infinity, alignment: .center)
@@ -384,17 +388,7 @@ struct ToolboxHomeView: View {
                     }
                 }
             }
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.45, maximumDistance: 8)
-                    .onEnded { _ in
-                        if !isEditMode {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
-                                isEditMode = true
-                            }
-                        }
-                    }
-            )
+
 
             if isEditMode && !isDragging {
                 Button {
@@ -442,8 +436,8 @@ struct ToolboxHomeView: View {
         let now = Date()
         if let (tId, tFrame) = tileFrames.first(where: { $0.key != itemId && $0.value.contains(center) }) {
             gapHoverTargetId = nil
-            let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.38 &&
-                                abs(center.y - tFrame.midY) <= tFrame.height * 0.38
+            let inMergeCenter = abs(center.x - tFrame.midX) <= tFrame.width * 0.24 &&
+                                abs(center.y - tFrame.midY) <= tFrame.height * 0.24
             if inMergeCenter {
                 if mergeTargetId != tId {
                     mergeTargetId = tId
@@ -455,8 +449,8 @@ struct ToolboxHomeView: View {
                 if edgeHoverTargetId != tId {
                     edgeHoverTargetId = tId
                     edgeHoverStartTime = now
-                } else if now.timeIntervalSince(edgeHoverStartTime) >= 0.22,
-                          now.timeIntervalSince(lastSwapTime) > 0.20,
+                } else if now.timeIntervalSince(edgeHoverStartTime) >= 0.10,
+                          now.timeIntervalSince(lastSwapTime) > 0.14,
                           let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == itemId }),
                           let toIdx = prefs.homeItems.firstIndex(where: { $0.id == tId }) {
                     lastSwapTime = now
@@ -470,7 +464,7 @@ struct ToolboxHomeView: View {
         } else {
             mergeTargetId = nil
             edgeHoverTargetId = nil
-            if now.timeIntervalSince(lastSwapTime) > 0.20,
+            if now.timeIntervalSince(lastSwapTime) > 0.14,
                let nearest = tileFrames.filter({ $0.key != itemId }).min(by: {
                    hypot(center.x - $0.value.midX, center.y - $0.value.midY) <
                    hypot(center.x - $1.value.midX, center.y - $1.value.midY)
@@ -481,7 +475,7 @@ struct ToolboxHomeView: View {
                     if gapHoverTargetId != nearest.key {
                         gapHoverTargetId = nearest.key
                         gapHoverStartTime = now
-                    } else if now.timeIntervalSince(gapHoverStartTime) >= 0.18,
+                    } else if now.timeIntervalSince(gapHoverStartTime) >= 0.08,
                               let fromIdx = prefs.homeItems.firstIndex(where: { $0.id == itemId }),
                               let toIdx = prefs.homeItems.firstIndex(where: { $0.id == nearest.key }) {
                         lastSwapTime = now
@@ -1035,34 +1029,16 @@ struct ToolboxHomeView: View {
 private struct HomeJiggleModifier: ViewModifier {
     let active: Bool
     let sign: Double
-    @State private var phase: Bool = false
 
     func body(content: Content) -> some View {
-        content
-            .rotationEffect(.degrees(active ? (phase ? 1.7 * sign : -1.7 * sign) : 0.0))
-            .animation(
-                active
-                    ? .easeInOut(duration: 0.14).repeatForever(autoreverses: true)
-                    : .easeOut(duration: 0.12),
-                value: active ? phase : false
-            )
-            .onAppear {
-                if active {
-                    phase = false
-                    DispatchQueue.main.async {
-                        phase = true
-                    }
-                }
+        if active {
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let angle = sin(t * 22.0 + (sign > 0 ? 0.0 : .pi)) * 1.7
+                content.rotationEffect(.degrees(angle))
             }
-            .onChange(of: active) { nowActive in
-                if nowActive {
-                    phase = false
-                    DispatchQueue.main.async {
-                        phase = true
-                    }
-                } else {
-                    phase = false
-                }
-            }
+        } else {
+            content.rotationEffect(.degrees(0.0))
+        }
     }
 }

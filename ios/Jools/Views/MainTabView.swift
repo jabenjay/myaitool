@@ -174,7 +174,7 @@ struct MainTabView: View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 0) {
-                standardTabButton(index: 0, title: "工具箱", icon: "square.grid.2x2.fill")
+                standardTabButton(index: 0, title: "主页", icon: "square.grid.2x2.fill")
                 standardTabButton(index: 1, title: "设置", icon: "gearshape.fill")
             }
             .padding(.top, 7)
@@ -208,7 +208,7 @@ struct MainTabView: View {
     private var floatingLiquidGlassDock: some View {
         let dockOpacity = min(0.95, prefs.glassOpacity + 0.14)
         HStack(spacing: 8) {
-            dockTabButton(index: 0, title: "工具箱", icon: "square.grid.2x2.fill")
+            dockTabButton(index: 0, title: "主页", icon: "square.grid.2x2.fill")
             dockTabButton(index: 1, title: "设置", icon: "gearshape.fill")
         }
         .padding(6)

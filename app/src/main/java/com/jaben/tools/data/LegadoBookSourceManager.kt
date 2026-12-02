@@ -125,11 +125,13 @@ object LegadoBookSourceManager {
     private const val SOURCES_FILE = "legado_book_sources.json"
     private const val SAVED_IMPORTS_FILE = "legado_saved_imports.json"
 
-    const val DEFAULT_SUBSCRIPTION_URL = "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json"
+    const val DEFAULT_SUBSCRIPTION_URL = "https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json"
     private val FALLBACK_SUBSCRIPTION_URLS = listOf(
+        "https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
+        "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
         "https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/refs/heads/main/good.json",
         "https://cdn.jsdmirror.com/gh/shidahuilang/shuyuan-bak@main/good.json",
-        "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/main/good.json",
         "https://cdn.jsdmirror.com/gh/liufuyou/read@main/sources/yck-novel.json",
         "https://cdn.jsdmirror.com/gh/XIU2/Yuedu/shuyuan"
     )
@@ -137,6 +139,15 @@ object LegadoBookSourceManager {
     val PRESET_SUBSCRIPTIONS = listOf(
         LegadoPresetSubscription(
             name = "默认书源",
+            urls = listOf(
+                "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
+                "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
+                "https://gh-proxy.com/https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
+                "https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json"
+            )
+        ),
+        LegadoPresetSubscription(
+            name = "精选书源 (good.json)",
             urls = listOf(
                 "https://cdn.jsdmirror.com/gh/shidahuilang/shuyuan-bak@main/good.json",
                 "https://ghfast.top/https://raw.githubusercontent.com/shidahuilang/shuyuan-bak/main/good.json",
@@ -150,15 +161,6 @@ object LegadoBookSourceManager {
                 "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/rssSource_20260925.json",
                 "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/rssSource_20260925.json",
                 "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/rssSource_20260925.json"
-            )
-        ),
-        LegadoPresetSubscription(
-            name = "精选书源 (20260925)",
-            urls = listOf(
-                "https://cdn.jsdmirror.com/gh/jabenjay/readingbook@main/bookSource_20260925.json",
-                "https://ghfast.top/https://raw.githubusercontent.com/jabenjay/readingbook/main/bookSource_20260925.json",
-                "https://gh-proxy.com/https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json",
-                "https://raw.githubusercontent.com/jabenjay/readingbook/refs/heads/main/bookSource_20260925.json"
             )
         ),
         LegadoPresetSubscription(
