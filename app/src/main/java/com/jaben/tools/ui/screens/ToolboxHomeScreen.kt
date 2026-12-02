@@ -754,7 +754,7 @@ fun ToolboxHomeScreen(
                                     if (isEditMode && !isDragging) {
                                         rotationZ = jiggleAngle * phaseSign
                                     }
-                                    alpha = blinkAlpha
+                                    alpha = if (isDragging && folderExitedToHome) 0f else blinkAlpha
                                     scaleX = floatScale
                                     scaleY = floatScale
                                 }
@@ -1025,10 +1025,12 @@ fun ToolboxHomeScreen(
             }
         }
 
+        var overlayRootOrigin by remember { mutableStateOf(Offset.Zero) }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(200f)
+                .onGloballyPositioned { overlayRootOrigin = it.positionInRoot() }
         ) {
             val bgInteraction = remember { MutableInteractionSource() }
             Box(
@@ -1395,8 +1397,8 @@ fun ToolboxHomeScreen(
                             .align(Alignment.TopStart)
                             .offset {
                                 IntOffset(
-                                    (activeDragBounds.left + folderDragOffset.x).roundToInt(),
-                                    (activeDragBounds.top + folderDragOffset.y).roundToInt()
+                                    (activeDragBounds.left - overlayRootOrigin.x + folderDragOffset.x).roundToInt(),
+                                    (activeDragBounds.top - overlayRootOrigin.y + folderDragOffset.y).roundToInt()
                                 )
                             }
                             .width(82.dp)

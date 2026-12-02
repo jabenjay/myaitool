@@ -449,8 +449,8 @@ struct ToolboxHomeView: View {
 
     private func handleHomeDragChanged(itemId: String, translation: CGSize) {
         dragTranslation = translation
-        guard let startCenter = dragStartCenter ?? tileFrames[itemId].map({ CGPoint(x: $0.midX, y: $0.midY) }),
-              let myFrame = tileFrames[itemId] else { return }
+        guard let startCenter = dragStartCenter ?? tileFrames[itemId].map({ CGPoint(x: $0.midX, y: $0.midY) }) else { return }
+        let myMid = tileFrames[itemId].map({ CGPoint(x: $0.midX, y: $0.midY) }) ?? startCenter
         let center = CGPoint(
             x: startCenter.x + translation.width,
             y: startCenter.y + translation.height
@@ -492,7 +492,7 @@ struct ToolboxHomeView: View {
                    hypot(center.x - $1.value.midX, center.y - $1.value.midY)
                }) {
                 let distNearest = hypot(center.x - nearest.value.midX, center.y - nearest.value.midY)
-                let distSelf = hypot(center.x - myFrame.midX, center.y - myFrame.midY)
+                let distSelf = hypot(center.x - myMid.x, center.y - myMid.y)
                 if distNearest < distSelf {
                     if gapHoverTargetId != nearest.key {
                         gapHoverTargetId = nearest.key
@@ -738,7 +738,7 @@ struct ToolboxHomeView: View {
             )
             draggedItemId = homeToolId
             dragStartCenter = homeStart
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.80)) {
+            withAnimation(.easeOut(duration: 0.16)) {
                 prefs.removeFromFolder(folderId: folder.id, toolId: toolId)
             }
             handleHomeDragChanged(itemId: homeToolId, translation: translation)
