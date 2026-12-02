@@ -211,21 +211,44 @@ class TvBoxRepository(context: Context) {
         BUILTIN_DIRECT_CMS_SITES.forEach { s ->
             if (seenKeys.add(s.effectiveApi)) result.add(s)
         }
-        for (sub in getSubscriptions()) {
+        val subs = getSubscriptions()
+        val uncachedSubs = mutableListOf<TvBoxSubscription>()
+        for (sub in subs) {
             val cached = getCachedConfig(sub.id)
             val cfg = cached ?: if (sub.id == BUILTIN_CMS_DIRECT_ID || sub.url == "builtin://cms_direct") {
                 TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
-            } else if (sub.id.startsWith("builtin_") && result.size < 16) {
-                runCatching { loadConfig(sub) }.getOrNull()
-            } else null
+            } else {
+                uncachedSubs.add(sub)
+                null
+            }
             cfg?.sites?.filter { it.isHttpDirectSupported && it.searchable }?.forEach { s ->
                 if (seenKeys.add(s.effectiveApi)) {
                     result.add(s)
                 }
             }
-            if (result.size >= 80) break
+            if (result.size >= 150) break
         }
-        return result.take(80)
+        // 对尚未缓存的已添加订阅源也并发预拉取一次，确保全订阅聚合搜索覆盖所有已添加源
+        if (uncachedSubs.isNotEmpty() && result.size < 150) {
+            val loadedConfigs = withTimeoutOrNull(6_000L) {
+                coroutineScope {
+                    uncachedSubs.take(12).map { sub ->
+                        async(Dispatchers.IO) {
+                            runCatching { loadConfig(sub) }.getOrNull()
+                        }
+                    }.awaitAll()
+                }
+            }.orEmpty()
+            for (cfg in loadedConfigs) {
+                cfg?.sites?.filter { it.isHttpDirectSupported && it.searchable }?.forEach { s ->
+                    if (seenKeys.add(s.effectiveApi)) {
+                        result.add(s)
+                    }
+                }
+                if (result.size >= 150) break
+            }
+        }
+        return result.take(150)
     }
 
     fun getCachedConfig(subId: String): TvBoxParsedConfig? {
@@ -598,7 +621,27 @@ class TvBoxRepository(context: Context) {
         return 0
     }
 
-    private fun rankSearchResults(items: List<VodItem>, normKw: String): List<VodItem> {
+    private fun rankSearchResults(rawItems: List<VodItem>, normKw: String): List<VodItem> {
+        val seenIds = HashSet<String>(rawItems.size)
+        val deduped = ArrayList<VodItem>(rawItems.size)
+        for (item in rawItems) {
+            val uid = "${item.siteKey}_${item.vodId}_${item.vodName}"
+            if (seenIds.add(uid)) deduped.add(item)
+        }
+        val bestPicByTitle = HashMap<String, String>()
+        for (item in deduped) {
+            val k = normalizeSearchText(item.vodName)
+            val p = item.vodPic.trim()
+            if (k.isNotEmpty() && p.isNotEmpty() && !bestPicByTitle.containsKey(k)) {
+                bestPicByTitle[k] = p
+            }
+        }
+        val items = deduped.map { item ->
+            if (item.vodPic.trim().isEmpty()) {
+                val shared = bestPicByTitle[normalizeSearchText(item.vodName)]
+                if (!shared.isNullOrEmpty()) item.copy(vodPic = shared) else item
+            } else item
+        }
         if (normKw.isEmpty()) return items
         return items.mapNotNull { item ->
             val score = scoreSearchRelevance(item, normKw)
@@ -613,7 +656,7 @@ class TvBoxRepository(context: Context) {
         threads: Int = getSearchThreads(),
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO.limitedParallelism(threads.coerceIn(1, 64))) {
-        val targets = sites.filter { it.isHttpDirectSupported && it.searchable }.take(80)
+        val targets = sites.filter { it.isHttpDirectSupported && it.searchable }.take(150)
         if (targets.isEmpty()) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
         val sem = Semaphore(threads.coerceIn(1, 64))
@@ -621,7 +664,7 @@ class TvBoxRepository(context: Context) {
         val collected = mutableListOf<VodItem>()
         var lastEmitAt = 0L
 
-        withTimeoutOrNull(14_000L) {
+        withTimeoutOrNull(18_000L) {
             coroutineScope {
                 targets.map { site ->
                     async {

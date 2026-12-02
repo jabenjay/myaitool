@@ -361,15 +361,24 @@ final class TvBoxRepository: ObservableObject {
     }
 
     private func rankSearchResults(_ rawItems: [VodItem], normKw: String) -> [VodItem] {
-        var bestPicByTitle: [String: String] = [:]
+        var seenIds = Set<String>()
+        var dedupedRaw: [VodItem] = []
+        dedupedRaw.reserveCapacity(rawItems.count)
         for item in rawItems {
+            let uid = "\(item.siteKey)_\(item.vodId)_\(item.vodName)"
+            if seenIds.insert(uid).inserted {
+                dedupedRaw.append(item)
+            }
+        }
+        var bestPicByTitle: [String: String] = [:]
+        for item in dedupedRaw {
             let k = normalizeSearchText(item.vodName)
             let p = item.vodPic.trimmingCharacters(in: .whitespacesAndNewlines)
             if !k.isEmpty && !p.isEmpty && bestPicByTitle[k] == nil {
                 bestPicByTitle[k] = p
             }
         }
-        let items = rawItems.map { item -> VodItem in
+        let items = dedupedRaw.map { item -> VodItem in
             if item.vodPic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let sharedPic = bestPicByTitle[normalizeSearchText(item.vodName)] {
                 return VodItem(

@@ -760,8 +760,8 @@ struct TvBoxView: View {
                     let cols = isIPadWide
                         ? [GridItem(.adaptive(minimum: 132, maximum: 176), spacing: 12)]
                         : Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
-                    LazyVGrid(columns: cols, spacing: 14) {
-                        ForEach(vodItems) { item in
+                    LazyVGrid(columns: cols, alignment: .center, spacing: 14) {
+                        ForEach(Array(vodItems.enumerated()), id: \.offset) { _, item in
                             Button {
                                 openVodItem(item)
                             } label: {
@@ -1783,16 +1783,18 @@ struct TvBoxView: View {
                     let cols = isIPadWide
                         ? [GridItem(.adaptive(minimum: 132, maximum: 176), spacing: 12)]
                         : Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
-                    LazyVGrid(columns: cols, spacing: 14) {
-                        ForEach(filteredItems) { item in
+                    LazyVGrid(columns: cols, alignment: .center, spacing: 14) {
+                        ForEach(Array(filteredItems.enumerated()), id: \.offset) { _, item in
                             Button {
                                 openVodItem(item)
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     ZStack(alignment: .bottomLeading) {
-                                        TvBoxPosterImageView(urlString: item.vodPic, title: item.vodName)
-                                            .frame(height: 156)
-                                            .frame(maxWidth: .infinity)
+                                        Color(.secondarySystemBackground)
+                                            .aspectRatio(0.72, contentMode: .fit)
+                                            .overlay(
+                                                TvBoxPosterImageView(urlString: item.vodPic, title: item.vodName)
+                                            )
                                             .clipped()
                                             .clipShape(RoundedRectangle(cornerRadius: 10))
                                         if !item.vodRemarks.isEmpty {
@@ -1811,11 +1813,12 @@ struct TvBoxView: View {
                                         .font(.system(size: 12.5, weight: .semibold))
                                         .foregroundColor(.primary)
                                         .lineLimit(1)
-                                    Text(item.siteName)
+                                    Text(item.siteName.isEmpty ? item.siteKey : item.siteName)
                                         .font(.system(size: 10.5))
                                         .foregroundColor(.accentColor)
                                         .lineLimit(1)
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             .buttonStyle(.plain)
                         }
@@ -2723,6 +2726,8 @@ private struct TvBoxPosterImageView: View {
                     .overlay(Image(systemName: "film").foregroundColor(.secondary))
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .clipped()
         .task(id: "\(urlString)|\(title)") {
             image = nil
             let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
