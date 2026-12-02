@@ -4,6 +4,9 @@ import android.content.Context
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -254,13 +257,14 @@ class TvBoxDanmakuManager(context: Context) {
     }
 
     /**
-     * 自动匹配并加载弹幕：优先 /api/v2/match，未命中再回退 search/anime -> bangumi
+     * 自动匹配并加载弹幕：聚合 /api/v2/match 与 search/anime -> bangumi 的候选集，
+     * 并发拉取弹幕并按弹幕数量从多到少排序；默认选最多的一条，若失败或为空则顺延选第二多、第三多…
      */
     suspend fun autoFetchDanmaku(
         vodTitle: String,
         episodeName: String,
         episodeIndex: Int
-    ): Pair<String, List<DanmakuComment>> {
+    ): Pair<String, List<DanmakuComment>> = coroutineScope {
         val (baseUrl, isHidden) = resolveActiveBaseUrl()
         val cleanTitle = vodTitle
             .replace(Regex("[（(\\[【].*?[）)\\]】]"), "")
@@ -273,43 +277,72 @@ class TvBoxDanmakuManager(context: Context) {
             cleanTitle
         }
 
-        // 1. 尝试 /api/v2/match
-        val matchResp = runCatching {
-            val payload = JSONObject().apply { put("fileName", fileName) }.toString()
-            httpPostJson(buildEndpoint(baseUrl, "/api/v2/match"), payload, isHidden)
-        }.getOrNull()
+        val candidates = LinkedHashMap<String, String>() // episodeId -> label
 
+        // 1. 并发执行 /api/v2/match 和 /api/v2/search/anime 收集所有候选剧集
+        val matchDeferred = async {
+            runCatching {
+                val payload = JSONObject().apply { put("fileName", fileName) }.toString()
+                httpPostJson(buildEndpoint(baseUrl, "/api/v2/match"), payload, isHidden)
+            }.getOrNull()
+        }
+        val searchDeferred = async {
+            runCatching { searchAnime(cleanTitle) }.getOrDefault(emptyList())
+        }
+
+        val matchResp = matchDeferred.await()
         if (!matchResp.isNullOrBlank()) {
             val matchObj = runCatching { JSONObject(matchResp) }.getOrNull()
             val matches = matchObj?.optJSONArray("matches")
-            if (matches != null && matches.length() > 0) {
-                val first = matches.optJSONObject(0)
-                val epId = first?.opt("episodeId")?.toString().orEmpty()
-                val matchedLabel = buildString {
-                    append(first?.optString("animeTitle").orEmpty())
-                    val et = first?.optString("episodeTitle").orEmpty()
-                    if (et.isNotBlank()) append(" · $et")
-                }.ifBlank { fileName }
-                if (epId.isNotBlank() && epId != "0" && epId != "null") {
-                    val comments = fetchCommentsByEpisodeId(epId)
-                    if (comments.isNotEmpty()) {
-                        return matchedLabel to comments
+            if (matches != null) {
+                val count = minOf(matches.length(), 6)
+                for (i in 0 until count) {
+                    val m = matches.optJSONObject(i) ?: continue
+                    val epId = m.opt("episodeId")?.toString().orEmpty()
+                    if (epId.isNotBlank() && epId != "0" && epId != "null") {
+                        val label = buildString {
+                            append(m.optString("animeTitle").orEmpty())
+                            val et = m.optString("episodeTitle").orEmpty()
+                            if (et.isNotBlank()) append(" · $et")
+                        }.ifBlank { fileName }
+                        candidates.putIfAbsent(epId, label)
                     }
                 }
             }
         }
 
-        // 2. 回退：搜索动漫 -> 获取剧集 -> 拉取弹幕
-        val animes = searchAnime(cleanTitle)
-        val targetAnime = animes.firstOrNull() ?: return "" to emptyList()
-        val episodes = getEpisodes(targetAnime.animeId)
-        val targetEp = episodes.firstOrNull { it.episodeNumber == epNum }
-            ?: episodes.getOrNull(episodeIndex)
-            ?: episodes.firstOrNull()
-            ?: return "" to emptyList()
-        val comments = fetchCommentsByEpisodeId(targetEp.episodeId)
-        val label = "${targetAnime.title} · ${targetEp.episodeTitle}"
-        return label to comments
+        val animes = searchDeferred.await().take(6)
+        if (animes.isNotEmpty()) {
+            val animeEps = animes.map { anime ->
+                async {
+                    val eps = runCatching { getEpisodes(anime.animeId) }.getOrDefault(emptyList())
+                    val targetEp = eps.firstOrNull { it.episodeNumber == epNum }
+                        ?: eps.getOrNull(episodeIndex)
+                        ?: eps.firstOrNull()
+                    if (targetEp != null && targetEp.episodeId.isNotBlank() && targetEp.episodeId != "0") {
+                        targetEp.episodeId to "${anime.title} · ${targetEp.episodeTitle}"
+                    } else null
+                }
+            }.awaitAll()
+            for (pair in animeEps) {
+                if (pair != null) {
+                    candidates.putIfAbsent(pair.first, pair.second)
+                }
+            }
+        }
+
+        if (candidates.isEmpty()) return@coroutineScope "" to emptyList()
+
+        // 2. 并发拉取候选弹幕（最多取前 8 个去重候选），按弹幕数量降序排列，失败或空结果自动顺延下一名
+        val fetched = candidates.entries.take(8).map { (epId, label) ->
+            async {
+                val comments = runCatching { fetchCommentsByEpisodeId(epId) }.getOrNull()
+                if (!comments.isNullOrEmpty()) label to comments else null
+            }
+        }.awaitAll().filterNotNull()
+
+        val sorted = fetched.sortedByDescending { it.second.size }
+        sorted.firstOrNull() ?: ("" to emptyList())
     }
 
     suspend fun searchAnime(keyword: String): List<DanmakuAnimeResult> {

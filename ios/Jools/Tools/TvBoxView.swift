@@ -47,6 +47,7 @@ struct TvBoxView: View {
     @State private var player = AVPlayer()
     @State private var isPlaying = false
     @State private var isBuffering = false
+    @State private var userPaused = false
     @State private var currentTimeSec: Double = 0
     @State private var durationSec: Double = 0
     @State private var playbackRate: Float = 1.0
@@ -350,8 +351,20 @@ struct TvBoxView: View {
                 barSliderRatio = min(max(currentTimeSec / dur, 0), 1)
             }
         }
+        if !userPaused && sniffingURL == nil && !resolvedStreamURL.isEmpty && longPressSeekMode == 0,
+           let item = player.currentItem, item.status == .readyToPlay {
+            let notEnded = durationSec <= 0 || currentTimeSec < durationSec - 1.5
+            if player.timeControlStatus == .paused && notEnded {
+                if item.isPlaybackLikelyToKeepUp {
+                    player.playImmediately(atRate: playbackRate)
+                } else {
+                    player.play()
+                }
+            }
+        }
         isPlaying = player.timeControlStatus == .playing
         isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate ||
+            (!userPaused && player.timeControlStatus != .playing && !resolvedStreamURL.isEmpty && sniffingURL == nil) ||
             (player.currentItem?.isPlaybackBufferEmpty == true && player.timeControlStatus != .playing)
     }
 
@@ -850,6 +863,118 @@ struct TvBoxView: View {
     // MARK: - Detail & Player View (iPad Split-Screen)
 
     @ViewBuilder
+    @ViewBuilder
+    private func inlineSourcePickerPanel(detail: VodDetail) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("切换片源 (\(fullscreenSourceCandidates.count))")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Spacer()
+                if isLoadingFullscreenSources {
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(0.75)
+                } else {
+                    Button {
+                        Task { await refreshFullscreenSourcePicker(detail: detail) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                }
+                Button {
+                    showFullscreenSourcePicker = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(.white.opacity(0.8))
+                }
+            }
+            if fullscreenSourceCandidates.isEmpty {
+                Text(isLoadingFullscreenSources ? "正在搜索并测速可用片源..." : "暂无其他可用片源")
+                    .font(.system(size: 12))
+                    .foregroundColor(.white.opacity(0.78))
+                    .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(Array(fullscreenSourceCandidates.enumerated()), id: \.offset) { _, cand in
+                            let isCurrent = cand.siteKey == detail.item.siteKey && cand.vodId == detail.item.vodId
+                            Button {
+                                showFullscreenSourcePicker = false
+                                switchToSourceCandidate(cand, currentEp: currentEpisodeIndex, keepSec: currentTimeSec)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    HStack(spacing: 4) {
+                                        Text(cand.siteName.isEmpty ? cand.siteKey : cand.siteName)
+                                            .font(.system(size: 12, weight: isCurrent ? .bold : .medium))
+                                            .foregroundColor(isCurrent ? Color(red: 0.45, green: 0.82, blue: 1.0) : .white)
+                                            .lineLimit(1)
+                                        if isCurrent {
+                                            Text("当前")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 1)
+                                                .background(Color.accentColor.opacity(0.85))
+                                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                    HStack(spacing: 5) {
+                                        if !cand.resolutionLabel.isEmpty {
+                                            Text(cand.resolutionLabel)
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 1)
+                                                .background(Color.blue.opacity(0.75))
+                                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                                .lineLimit(1)
+                                        }
+                                        if cand.latencyMs > 0 {
+                                            let latStr = cand.latencyMs >= 1000
+                                                ? String(format: "%.1fs", Double(cand.latencyMs) / 1000.0)
+                                                : "\(cand.latencyMs)ms"
+                                            Text(latStr)
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundColor(cand.latencyMs < 600 ? .green : (cand.latencyMs < 1500 ? .orange : .white.opacity(0.75)))
+                                                .lineLimit(1)
+                                        }
+                                        if cand.speedKbps > 0 {
+                                            let spdStr = cand.speedKbps >= 1024
+                                                ? String(format: "%.1fMB/s", cand.speedKbps / 1024.0)
+                                                : "\(Int(cand.speedKbps))KB/s"
+                                            Text(spdStr)
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundColor(cand.speedKbps >= 1024 ? .green : (cand.speedKbps >= 300 ? .orange : .white.opacity(0.8)))
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(isCurrent ? Color.white.opacity(0.18) : Color.white.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 240)
+                .refreshable {
+                    await refreshFullscreenSourcePicker(detail: detail)
+                }
+            }
+        }
+        .padding(12)
+        .background(Color(red: 0.22, green: 0.23, blue: 0.26).opacity(0.84))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
     private func detailAndPlayerView(detail: VodDetail, isIPadWide: Bool) -> some View {
         if isIPadWide {
             HStack(alignment: .top, spacing: 16) {
@@ -858,6 +983,9 @@ struct TvBoxView: View {
                         playerBox(detail: detail, fullscreenMode: false)
                             .aspectRatio(16/9, contentMode: .fit)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
+                        if showFullscreenSourcePicker {
+                            inlineSourcePickerPanel(detail: detail)
+                        }
                         vodMetaCard(detail: detail)
                     }
                     .padding(16)
@@ -876,6 +1004,10 @@ struct TvBoxView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     playerBox(detail: detail, fullscreenMode: false)
                         .aspectRatio(16/9, contentMode: .fit)
+                    if showFullscreenSourcePicker {
+                        inlineSourcePickerPanel(detail: detail)
+                            .padding(.horizontal, 14)
+                    }
                     VStack(alignment: .leading, spacing: 12) {
                         vodMetaCard(detail: detail)
                         episodePane(detail: detail)
@@ -926,10 +1058,12 @@ struct TvBoxView: View {
                 onDoubleTapZone: { zone in
                     if zone == 0 {
                         if player.timeControlStatus == .playing {
+                            userPaused = true
                             player.pause()
                             isPlaying = false
                             showCenterToast("已暂停")
                         } else {
+                            userPaused = false
                             player.playImmediately(atRate: playbackRate)
                             isPlaying = true
                             showCenterToast("继续播放")
@@ -1063,6 +1197,14 @@ struct TvBoxView: View {
                                 ProgressView()
                                     .tint(.white)
                                     .scaleEffect(0.75)
+                            } else {
+                                Button {
+                                    Task { await refreshFullscreenSourcePicker(detail: detail) }
+                                } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundColor(.white.opacity(0.85))
+                                }
                             }
                             Button {
                                 showFullscreenSourcePicker = false
@@ -1116,15 +1258,6 @@ struct TvBoxView: View {
                                                             .clipShape(RoundedRectangle(cornerRadius: 4))
                                                             .lineLimit(1)
                                                     }
-                                                    if cand.latencyMs > 0 {
-                                                        let latStr = cand.latencyMs >= 1000
-                                                            ? String(format: "%.1fs", Double(cand.latencyMs) / 1000.0)
-                                                            : "\(cand.latencyMs)ms"
-                                                        Text(latStr)
-                                                            .font(.system(size: 10, weight: .medium))
-                                                            .foregroundColor(cand.latencyMs < 600 ? .green : (cand.latencyMs < 1500 ? .orange : .white.opacity(0.75)))
-                                                            .lineLimit(1)
-                                                    }
                                                     if cand.speedKbps > 0 {
                                                         let spdStr = cand.speedKbps >= 1024
                                                             ? String(format: "%.1fMB/s", cand.speedKbps / 1024.0)
@@ -1132,6 +1265,15 @@ struct TvBoxView: View {
                                                         Text(spdStr)
                                                             .font(.system(size: 10, weight: .medium))
                                                             .foregroundColor(cand.speedKbps >= 1024 ? .green : (cand.speedKbps >= 300 ? .orange : .white.opacity(0.8)))
+                                                            .lineLimit(1)
+                                                    }
+                                                    if cand.latencyMs > 0 {
+                                                        let latStr = cand.latencyMs >= 1000
+                                                            ? String(format: "%.1fs", Double(cand.latencyMs) / 1000.0)
+                                                            : "\(cand.latencyMs)ms"
+                                                        Text(latStr)
+                                                            .font(.system(size: 10, weight: .medium))
+                                                            .foregroundColor(cand.latencyMs < 600 ? .green : (cand.latencyMs < 1500 ? .orange : .white.opacity(0.75)))
                                                             .lineLimit(1)
                                                     }
                                                 }
@@ -1144,6 +1286,9 @@ struct TvBoxView: View {
                                         .buttonStyle(.plain)
                                     }
                                 }
+                            }
+                            .refreshable {
+                                await refreshFullscreenSourcePicker(detail: detail)
                             }
                         }
                     }
@@ -1279,17 +1424,19 @@ struct TvBoxView: View {
                                 .foregroundColor(.white)
                             Spacer()
 
-                            if fullscreenMode {
-                                Button {
+                            Button {
+                                if showFullscreenSourcePicker {
+                                    showFullscreenSourcePicker = false
+                                } else {
                                     openFullscreenSourcePicker(detail: detail)
-                                } label: {
-                                    Text("换源")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 3)
                                 }
+                            } label: {
+                                Text("换源")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
                             }
 
                             // 倍速左侧添加下载按钮：点击选集下载，长按跳转下载管理
@@ -1983,16 +2130,6 @@ struct TvBoxView: View {
                                         .lineLimit(1)
                                     if item.latencyMs > 0 || item.speedKbps > 0 {
                                         HStack(spacing: 4) {
-                                            if item.latencyMs > 0 {
-                                                let latText = item.latencyMs >= 1000
-                                                    ? String(format: "%.1fs", Double(item.latencyMs) / 1000.0)
-                                                    : "\(item.latencyMs)ms"
-                                                let latColor: Color = item.latencyMs < 600 ? .green : (item.latencyMs < 1500 ? .orange : .secondary)
-                                                Text(latText)
-                                                    .font(.system(size: 9, weight: .medium))
-                                                    .foregroundColor(latColor)
-                                                    .lineLimit(1)
-                                            }
                                             if item.speedKbps > 0 {
                                                 let rateText = item.speedKbps >= 1024
                                                     ? String(format: "%.1fMB/s", item.speedKbps / 1024.0)
@@ -2001,6 +2138,16 @@ struct TvBoxView: View {
                                                 Text(rateText)
                                                     .font(.system(size: 9, weight: .medium))
                                                     .foregroundColor(rateColor)
+                                                    .lineLimit(1)
+                                            }
+                                            if item.latencyMs > 0 {
+                                                let latText = item.latencyMs >= 1000
+                                                    ? String(format: "%.1fs", Double(item.latencyMs) / 1000.0)
+                                                    : "\(item.latencyMs)ms"
+                                                let latColor: Color = item.latencyMs < 600 ? .green : (item.latencyMs < 1500 ? .orange : .secondary)
+                                                Text(latText)
+                                                    .font(.system(size: 9, weight: .medium))
+                                                    .foregroundColor(latColor)
                                                     .lineLimit(1)
                                             }
                                         }
@@ -2028,6 +2175,7 @@ struct TvBoxView: View {
         sniffingURL = nil
         isPlaying = false
         isBuffering = false
+        userPaused = false
         currentTimeSec = 0
         durationSec = 0
         danmakuComments = []
@@ -2280,34 +2428,51 @@ struct TvBoxView: View {
         }
     }
 
+    private func sortSourceCandidatesBySpeed(_ items: [VodItem]) -> [VodItem] {
+        items.sorted { a, b in
+            let sa = a.speedKbps > 0 ? a.speedKbps : -1.0
+            let sb = b.speedKbps > 0 ? b.speedKbps : -1.0
+            if abs(sa - sb) > 0.01 { return sa > sb }
+            let la = a.latencyMs > 0 ? a.latencyMs : Int.max
+            let lb = b.latencyMs > 0 ? b.latencyMs : Int.max
+            return la < lb
+        }
+    }
+
     private func openFullscreenSourcePicker(detail: VodDetail) {
         let title = detail.item.vodName
         let existing = searchResultItems.filter {
             $0.vodName.caseInsensitiveCompare(title) == .orderedSame && $0.siteKey != "__douban_hot__"
         }
-        var initialList = existing
+        var initialList = sortSourceCandidatesBySpeed(existing)
         if !initialList.contains(where: { $0.siteKey == detail.item.siteKey && $0.vodId == detail.item.vodId }) {
             initialList.insert(detail.item, at: 0)
         }
         fullscreenSourceCandidates = initialList
         showFullscreenSourcePicker = true
-
         Task {
-            isLoadingFullscreenSources = true
-            let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
-            for s in httpSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
-            let searched = await repo.searchSitesConcurrently(sites: httpSites, keyword: title)
-            let exact = searched.filter {
-                $0.vodName.caseInsensitiveCompare(title) == .orderedSame || $0.vodName.localizedCaseInsensitiveContains(title)
-            }
-            let probed = await repo.probeSearchResultsMetrics(items: exact, sites: httpSites, keyword: title)
-            var merged = probed
-            if !merged.contains(where: { $0.siteKey == detail.item.siteKey && $0.vodId == detail.item.vodId }) {
-                merged.insert(detail.item, at: 0)
-            }
-            fullscreenSourceCandidates = merged
-            isLoadingFullscreenSources = false
+            await refreshFullscreenSourcePicker(detail: detail)
         }
+    }
+
+    @MainActor
+    private func refreshFullscreenSourcePicker(detail: VodDetail) async {
+        guard !isLoadingFullscreenSources else { return }
+        isLoadingFullscreenSources = true
+        let title = detail.item.vodName
+        let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
+        for s in httpSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
+        let searched = await repo.searchSitesConcurrently(sites: httpSites, keyword: title)
+        let exact = searched.filter {
+            $0.vodName.caseInsensitiveCompare(title) == .orderedSame || $0.vodName.localizedCaseInsensitiveContains(title)
+        }
+        let probed = await repo.probeSearchResultsMetrics(items: exact, sites: httpSites, keyword: title)
+        var merged = probed
+        if !merged.contains(where: { $0.siteKey == detail.item.siteKey && $0.vodId == detail.item.vodId }) {
+            merged.insert(detail.item, at: 0)
+        }
+        fullscreenSourceCandidates = sortSourceCandidatesBySpeed(merged)
+        isLoadingFullscreenSources = false
     }
 
     private func switchToSourceCandidate(_ cand: VodItem, currentEp: Int, keepSec: Double) {
@@ -2341,9 +2506,11 @@ struct TvBoxView: View {
         guard let url = URL(string: urlStr) else { return }
         let headers = ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"]
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        userPaused = false
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 2.0
-        player.automaticallyWaitsToMinimizeStalling = false
+        item.preferredForwardBufferDuration = 30.0
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        player.automaticallyWaitsToMinimizeStalling = true
         player.replaceCurrentItem(with: item)
         if seekSec > 0 {
             player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
@@ -2461,6 +2628,7 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
                 widthCache.removeAll(keepingCapacity: true)
                 cachedFontSize = CGFloat(settings.fontSize)
                 layoutSignature = ""
+                recycleAllActive()
             }
             self.comments = comments
             self.settings = settings
@@ -2598,7 +2766,7 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
 
             ensureAssignedTracks(size: size, scrollDuration: scrollDuration, fixedDuration: fixedDuration, maxTracks: maxTracks, halfTracks: halfTracks, uiFont: uiFont)
 
-            let minT = curSec - scrollDuration
+            let minT = curSec - max(scrollDuration, fixedDuration)
             var l = 0
             var r = comments.count
             while l < r {
@@ -2613,26 +2781,44 @@ struct TvBoxDanmakuCanvasView: UIViewRepresentable {
                 if comments[m].timeSec <= curSec + 0.1 { hiL = m + 1 } else { hiR = m }
             }
             let endIdx = hiL - 1
-            if endIdx < l {
-                recycleAllActive()
-                return
-            }
 
             var nextIndices: [Int] = []
-            var i = endIdx
-            while i >= l && nextIndices.count < effectiveMaxCount {
-                if assignedTracks[i] >= 0 {
-                    let c = comments[i]
+            var nextSet = Set<Int>()
+
+            // 1. 保留所有已在屏幕上的弹幕，直到完全飘出屏幕左侧（age > maxAge）才回收
+            for idx in activeLayers.keys.sorted() where idx >= 0 && idx < comments.count && idx < assignedTracks.count {
+                if assignedTracks[idx] >= 0 {
+                    let c = comments[idx]
                     let maxAge = (c.mode == 4 || c.mode == 5) ? fixedDuration : scrollDuration
                     let age = curSec - c.timeSec
                     if age >= 0 && age <= maxAge {
-                        nextIndices.append(i)
+                        nextIndices.append(idx)
+                        nextSet.insert(idx)
                     }
                 }
-                i -= 1
             }
 
-            let nextSet = Set(nextIndices)
+            // 2. 仅对新入场弹幕应用同屏上限，绝不中途淘汰已在屏幕上的弹幕
+            if endIdx >= l {
+                var i = endIdx
+                while i >= l && nextIndices.count < effectiveMaxCount {
+                    if !nextSet.contains(i) && i < assignedTracks.count && assignedTracks[i] >= 0 {
+                        let c = comments[i]
+                        let maxAge = (c.mode == 4 || c.mode == 5) ? fixedDuration : scrollDuration
+                        let age = curSec - c.timeSec
+                        if age >= 0 && age <= maxAge {
+                            nextIndices.append(i)
+                            nextSet.insert(i)
+                        }
+                    }
+                    i -= 1
+                }
+            }
+
+            if nextIndices.isEmpty {
+                recycleAllActive()
+                return
+            }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
 

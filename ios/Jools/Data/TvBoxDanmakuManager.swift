@@ -257,31 +257,74 @@ final class TvBoxDanmakuManager: ObservableObject {
         let epNum = extractEpisodeNumber(episodeName) ?? (episodeIndex + 1)
         let fileName = epNum > 0 ? String(format: "%@ S01E%02d", queryTitle, epNum) : queryTitle
 
-        if let data = try? await httpPostJSON(urlStr: buildEndpoint(base: base, path: "/api/v2/match"), body: ["fileName": fileName], isHidden: isHidden),
+        async let matchTask: Data? = try? await httpPostJSON(
+            urlStr: buildEndpoint(base: base, path: "/api/v2/match"),
+            body: ["fileName": fileName],
+            isHidden: isHidden
+        )
+        async let searchTask: [DanmakuAnimeResult] = (try? await searchAnime(keyword: queryTitle)) ?? []
+
+        var candidates: [(episodeId: String, label: String)] = []
+        var seenIds = Set<String>()
+
+        if let data = await matchTask,
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let matches = obj["matches"] as? [[String: Any]],
-           let first = matches.first {
-            let epId = "\(first["episodeId"] ?? "")"
-            if !epId.isEmpty && epId != "0" && epId != "<null>" {
-                if let comments = try? await fetchComments(episodeId: epId), !comments.isEmpty {
-                    let aTitle = (first["animeTitle"] as? String) ?? queryTitle
-                    let eTitle = (first["episodeTitle"] as? String) ?? ""
-                    let label = eTitle.isEmpty ? aTitle : "\(aTitle) · \(eTitle)"
-                    return (label, comments)
+           let matches = obj["matches"] as? [[String: Any]] {
+            for m in matches.prefix(6) {
+                let epId = "\(m["episodeId"] ?? "")"
+                guard !epId.isEmpty, epId != "0", epId != "<null>", !seenIds.contains(epId) else { continue }
+                let aTitle = (m["animeTitle"] as? String) ?? queryTitle
+                let eTitle = (m["episodeTitle"] as? String) ?? ""
+                let label = eTitle.isEmpty ? aTitle : "\(aTitle) · \(eTitle)"
+                seenIds.insert(epId)
+                candidates.append((epId, label))
+            }
+        }
+
+        let topAnimes = Array((await searchTask).prefix(6))
+        if !topAnimes.isEmpty {
+            let animeEps = await withTaskGroup(of: (String, String)?.self) { group in
+                for anime in topAnimes {
+                    group.addTask {
+                        guard let eps = try? await self.getEpisodes(animeId: anime.animeId) else { return nil }
+                        let targetEp = eps.first(where: { $0.episodeNumber == epNum })
+                            ?? (episodeIndex < eps.count ? eps[episodeIndex] : eps.first)
+                        guard let ep = targetEp, !ep.episodeId.isEmpty, ep.episodeId != "0" else { return nil }
+                        return (ep.episodeId, "\(anime.title) · \(ep.episodeTitle)")
+                    }
+                }
+                var out: [(String, String)] = []
+                for await res in group {
+                    if let r = res { out.append(r) }
+                }
+                return out
+            }
+            for (epId, label) in animeEps where !seenIds.contains(epId) {
+                seenIds.insert(epId)
+                candidates.append((epId, label))
+            }
+        }
+
+        guard !candidates.isEmpty else { return ("", []) }
+
+        let fetched = await withTaskGroup(of: (String, [DanmakuComment])?.self) { group in
+            for cand in candidates.prefix(8) {
+                group.addTask {
+                    guard let comments = try? await self.fetchComments(episodeId: cand.episodeId), !comments.isEmpty else {
+                        return nil
+                    }
+                    return (cand.label, comments)
                 }
             }
-        }
-
-        if let animes = try? await searchAnime(keyword: queryTitle), let firstAnime = animes.first,
-           let eps = try? await getEpisodes(animeId: firstAnime.animeId) {
-            let targetEp = eps.first(where: { $0.episodeNumber == epNum })
-                ?? (episodeIndex < eps.count ? eps[episodeIndex] : eps.first)
-            if let ep = targetEp, let comments = try? await fetchComments(episodeId: ep.episodeId) {
-                return ("\(firstAnime.title) · \(ep.episodeTitle)", comments)
+            var out: [(String, [DanmakuComment])] = []
+            for await res in group {
+                if let r = res { out.append(r) }
             }
+            return out
         }
 
-        return ("", [])
+        let sorted = fetched.sorted { $0.1.count > $1.1.count }
+        return sorted.first ?? ("", [])
     }
 
     func searchAnime(keyword: String) async throws -> [DanmakuAnimeResult] {

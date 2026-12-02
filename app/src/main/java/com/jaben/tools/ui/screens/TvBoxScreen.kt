@@ -328,9 +328,16 @@ fun TvBoxScreen(
     val repo = remember { TvBoxRepository(context) }
     val danmakuMgr = remember { TvBoxDanmakuManager(context) }
     val sharedExoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
+        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(60_000, 120_000, 1_500, 3_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                playWhenReady = true
+            }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, sharedExoPlayer) {
@@ -984,17 +991,16 @@ fun TvBoxScreen(
         }
     }
 
-    fun openFullscreenSourcePicker(detail: VodDetail) {
+    fun sortSourceCandidatesBySpeed(items: List<VodItem>): List<VodItem> {
+        return items.sortedWith(
+            compareByDescending<VodItem> { if (it.speedKbps > 0.0) it.speedKbps else -1.0 }
+                .thenBy { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }
+        )
+    }
+
+    fun refreshFullscreenSourcePicker(detail: VodDetail) {
+        if (isLoadingFullscreenSources) return
         val title = detail.item.vodName
-        val existing = searchResultItems.filter {
-            it.vodName.equals(title, ignoreCase = true) && it.siteKey != "__douban_hot__"
-        }
-        val initialList = existing.toMutableList()
-        if (initialList.none { it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId }) {
-            initialList.add(0, detail.item)
-        }
-        fullscreenSourceCandidates = initialList
-        showFullscreenSourcePicker = true
         scope.launch {
             isLoadingFullscreenSources = true
             val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
@@ -1013,7 +1019,7 @@ fun TvBoxScreen(
                         if (list.none { it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId }) {
                             list.add(0, detail.item)
                         }
-                        fullscreenSourceCandidates = list
+                        fullscreenSourceCandidates = sortSourceCandidatesBySpeed(list)
                     }
                 }
             )
@@ -1021,9 +1027,23 @@ fun TvBoxScreen(
             if (finalList.none { it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId }) {
                 finalList.add(0, detail.item)
             }
-            fullscreenSourceCandidates = finalList
+            fullscreenSourceCandidates = sortSourceCandidatesBySpeed(finalList)
             isLoadingFullscreenSources = false
         }
+    }
+
+    fun openFullscreenSourcePicker(detail: VodDetail) {
+        val title = detail.item.vodName
+        val existing = searchResultItems.filter {
+            it.vodName.equals(title, ignoreCase = true) && it.siteKey != "__douban_hot__"
+        }
+        val initialList = sortSourceCandidatesBySpeed(existing).toMutableList()
+        if (initialList.none { it.siteKey == detail.item.siteKey && it.vodId == detail.item.vodId }) {
+            initialList.add(0, detail.item)
+        }
+        fullscreenSourceCandidates = initialList
+        showFullscreenSourcePicker = true
+        refreshFullscreenSourcePicker(detail)
     }
 
     fun switchToSourceCandidate(cand: VodItem) {
@@ -1206,7 +1226,14 @@ fun TvBoxScreen(
                                         strokeWidth = 2.dp,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(Modifier.width(8.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                } else {
+                                    IconButton(
+                                        onClick = { refreshFullscreenSourcePicker(detail) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新测速", tint = Color.White, modifier = Modifier.size(17.dp))
+                                    }
                                 }
                                 IconButton(
                                     onClick = { showFullscreenSourcePicker = false },
@@ -1224,9 +1251,31 @@ fun TvBoxScreen(
                                     )
                                 }
                             } else {
+                                val sourceListState = rememberLazyListState()
+                                val pullRefreshConn = remember(detail, isLoadingFullscreenSources) {
+                                    object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                                        override fun onPostScroll(
+                                            consumed: Offset,
+                                            available: Offset,
+                                            source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+                                        ): Offset {
+                                            if (available.y > 24f &&
+                                                sourceListState.firstVisibleItemIndex == 0 &&
+                                                sourceListState.firstVisibleItemScrollOffset == 0 &&
+                                                !isLoadingFullscreenSources
+                                            ) {
+                                                refreshFullscreenSourcePicker(detail)
+                                            }
+                                            return Offset.Zero
+                                        }
+                                    }
+                                }
                                 LazyColumn(
+                                    state = sourceListState,
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxSize()
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .nestedScroll(pullRefreshConn)
                                 ) {
                                     itemsIndexed(fullscreenSourceCandidates) { _, cand ->
                                         val isCurrent = cand.siteKey == detail.item.siteKey && cand.vodId == detail.item.vodId
@@ -1294,19 +1343,6 @@ fun TvBoxScreen(
                                                             )
                                                         }
                                                     }
-                                                    if (cand.latencyMs > 0) {
-                                                        val latStr = if (cand.latencyMs >= 1000) {
-                                                            String.format(java.util.Locale.US, "%.1fs", cand.latencyMs / 1000f)
-                                                        } else {
-                                                            "${cand.latencyMs}ms"
-                                                        }
-                                                        val latColor = when {
-                                                            cand.latencyMs < 600 -> Color(0xFF4CD964)
-                                                            cand.latencyMs < 1500 -> Color(0xFFFFA726)
-                                                            else -> Color.White.copy(alpha = 0.78f)
-                                                        }
-                                                        Text(latStr, color = latColor, fontSize = 10.sp, maxLines = 1)
-                                                    }
                                                     if (cand.speedKbps > 0.0) {
                                                         val spdStr = if (cand.speedKbps >= 1024.0) {
                                                             String.format(java.util.Locale.US, "%.1fMB/s", cand.speedKbps / 1024.0)
@@ -1319,6 +1355,19 @@ fun TvBoxScreen(
                                                             else -> Color.White.copy(alpha = 0.8f)
                                                         }
                                                         Text(spdStr, color = spdColor, fontSize = 10.sp, maxLines = 1)
+                                                    }
+                                                    if (cand.latencyMs > 0) {
+                                                        val latStr = if (cand.latencyMs >= 1000) {
+                                                            String.format(java.util.Locale.US, "%.1fs", cand.latencyMs / 1000f)
+                                                        } else {
+                                                            "${cand.latencyMs}ms"
+                                                        }
+                                                        val latColor = when {
+                                                            cand.latencyMs < 600 -> Color(0xFF4CD964)
+                                                            cand.latencyMs < 1500 -> Color(0xFFFFA726)
+                                                            else -> Color.White.copy(alpha = 0.78f)
+                                                        }
+                                                        Text(latStr, color = latColor, fontSize = 10.sp, maxLines = 1)
                                                     }
                                                 }
                                             }
@@ -1556,6 +1605,10 @@ fun TvBoxScreen(
                                 },
                                 onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
                                 onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
+                                onOpenSourcePicker = {
+                                    if (showFullscreenSourcePicker) showFullscreenSourcePicker = false
+                                    else openFullscreenSourcePicker(detail)
+                                },
                                 onOpenDownloadDialog = { showEpisodeDownloadDialog = true },
                                 onOpenDownloader = onOpenDownloader,
                                 onNextEpisode = {
@@ -1569,6 +1622,185 @@ fun TvBoxScreen(
                                     .fillMaxWidth()
                                     .aspectRatio(16f / 9f)
                             )
+                            if (showFullscreenSourcePicker) {
+                                Surface(
+                                    color = Color(0xD6383A40),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "切换片源 (${fullscreenSourceCandidates.size})",
+                                                color = Color.White,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (isLoadingFullscreenSources) {
+                                                CircularProgressIndicator(
+                                                    color = Color.White,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                            } else {
+                                                IconButton(
+                                                    onClick = { refreshFullscreenSourcePicker(detail) },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新测速", tint = Color.White, modifier = Modifier.size(17.dp))
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { showFullscreenSourcePicker = false },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        if (fullscreenSourceCandidates.isEmpty()) {
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth().height(80.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = if (isLoadingFullscreenSources) "正在搜索并测速可用片源..." else "暂无其他可用片源",
+                                                    color = Color.White.copy(alpha = 0.78f),
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                        } else {
+                                            val inlineListState = rememberLazyListState()
+                                            val inlinePullConn = remember(detail, isLoadingFullscreenSources) {
+                                                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                                                    override fun onPostScroll(
+                                                        consumed: Offset,
+                                                        available: Offset,
+                                                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+                                                    ): Offset {
+                                                        if (available.y > 24f &&
+                                                            inlineListState.firstVisibleItemIndex == 0 &&
+                                                            inlineListState.firstVisibleItemScrollOffset == 0 &&
+                                                            !isLoadingFullscreenSources
+                                                        ) {
+                                                            refreshFullscreenSourcePicker(detail)
+                                                        }
+                                                        return Offset.Zero
+                                                    }
+                                                }
+                                            }
+                                            LazyColumn(
+                                                state = inlineListState,
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 240.dp)
+                                                    .nestedScroll(inlinePullConn)
+                                            ) {
+                                                itemsIndexed(fullscreenSourceCandidates) { _, cand ->
+                                                    val isCurrent = cand.siteKey == detail.item.siteKey && cand.vodId == detail.item.vodId
+                                                    Surface(
+                                                        onClick = {
+                                                            showFullscreenSourcePicker = false
+                                                            switchToSourceCandidate(cand)
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = if (isCurrent) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.weight(1f),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = cand.siteName.ifBlank { cand.siteKey },
+                                                                    color = if (isCurrent) Color(0xFF73D1FF) else Color.White,
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.weight(1f, fill = false)
+                                                                )
+                                                                if (isCurrent) {
+                                                                    Surface(
+                                                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                                                        shape = RoundedCornerShape(4.dp)
+                                                                    ) {
+                                                                        Text(
+                                                                            text = "当前",
+                                                                            color = Color.White,
+                                                                            fontSize = 9.5.sp,
+                                                                            fontWeight = FontWeight.SemiBold,
+                                                                            maxLines = 1,
+                                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                            ) {
+                                                                if (cand.resolutionLabel.isNotBlank()) {
+                                                                    Surface(color = Color(0xCC1E6FE6), shape = RoundedCornerShape(4.dp)) {
+                                                                        Text(
+                                                                            text = cand.resolutionLabel,
+                                                                            color = Color.White,
+                                                                            fontSize = 9.5.sp,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            maxLines = 1,
+                                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                                if (cand.speedKbps > 0.0) {
+                                                                    val spdStr = if (cand.speedKbps >= 1024.0) {
+                                                                        String.format(java.util.Locale.US, "%.1fMB/s", cand.speedKbps / 1024.0)
+                                                                    } else "${cand.speedKbps.toInt()}KB/s"
+                                                                    val spdColor = when {
+                                                                        cand.speedKbps >= 1024.0 -> Color(0xFF4CD964)
+                                                                        cand.speedKbps >= 300.0 -> Color(0xFFFFA726)
+                                                                        else -> Color.White.copy(alpha = 0.8f)
+                                                                    }
+                                                                    Text(spdStr, color = spdColor, fontSize = 10.sp, maxLines = 1)
+                                                                }
+                                                                if (cand.latencyMs > 0) {
+                                                                    val latStr = if (cand.latencyMs >= 1000) {
+                                                                        String.format(java.util.Locale.US, "%.1fs", cand.latencyMs / 1000f)
+                                                                    } else "${cand.latencyMs}ms"
+                                                                    val latColor = when {
+                                                                        cand.latencyMs < 600 -> Color(0xFF4CD964)
+                                                                        cand.latencyMs < 1500 -> Color(0xFFFFA726)
+                                                                        else -> Color.White.copy(alpha = 0.78f)
+                                                                    }
+                                                                    Text(latStr, color = latColor, fontSize = 10.sp, maxLines = 1)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Column(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -2870,17 +3102,15 @@ private fun TvBoxPlayerSection(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            if (isFullscreen) {
-                                TextButton(
-                                    onClick = {
-                                        controlTick++
-                                        onOpenSourcePicker()
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) {
-                                    Text("换源", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                }
+                            TextButton(
+                                onClick = {
+                                    controlTick++
+                                    onOpenSourcePicker()
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("换源", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -3119,6 +3349,11 @@ fun TvBoxDanmakuOverlay(
         tracks
     }
 
+    // 已入场弹幕集合：保证每条已出现的弹幕必须完整飘出屏幕左侧（age > maxAge）才退场，绝不在半路被新弹幕挤掉
+    val activeIndices = remember(comments, fontPx, scrollDuration, maxTracks, settings.preventOverlap, canvasWidthPx) {
+        HashSet<Int>()
+    }
+
     Canvas(
         modifier = modifier
             .clipToBounds()
@@ -3131,7 +3366,7 @@ fun TvBoxDanmakuOverlay(
         val curSec = smoothPosMs / 1000f + settings.offsetSec
         val effectiveMaxCount = if (settings.maxCount > 0) settings.maxCount else (maxTracks * 3).coerceIn(12, 48)
 
-        val minT = curSec - scrollDuration
+        val minT = curSec - maxOf(scrollDuration, fixedDuration)
         var l = 0
         var r = comments.size
         while (l < r) {
@@ -3146,43 +3381,67 @@ fun TvBoxDanmakuOverlay(
             if (comments[m].timeSec <= curSec + 0.1f) hiL = m + 1 else hiR = m
         }
         val endIdx = hiL - 1
-        if (endIdx < l) return@Canvas
+
+        // 1. 清理已完整飘出左侧或被拖动进度跳过的弹幕
+        val iter = activeIndices.iterator()
+        while (iter.hasNext()) {
+            val idx = iter.next()
+            if (idx !in comments.indices || idx !in assignedTracks.indices || assignedTracks[idx] < 0) {
+                iter.remove()
+                continue
+            }
+            val c = comments[idx]
+            val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
+            val age = curSec - c.timeSec
+            if (age !in 0f..maxAge) {
+                iter.remove()
+            }
+        }
+
+        // 2. 仅对新入场弹幕应用同屏上限，绝不中途淘汰已在屏幕上的弹幕
+        if (endIdx >= l) {
+            var i = endIdx
+            while (i >= l && activeIndices.size < effectiveMaxCount) {
+                if (i !in activeIndices && i in assignedTracks.indices && assignedTracks[i] >= 0) {
+                    val c = comments[i]
+                    val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
+                    val age = curSec - c.timeSec
+                    if (age in 0f..maxAge) {
+                        activeIndices.add(i)
+                    }
+                }
+                i--
+            }
+        }
+
+        if (activeIndices.isEmpty()) return@Canvas
 
         val nativeCanvas = drawContext.canvas.nativeCanvas
         val alphaInt = (255 * settings.opacity).toInt().coerceIn(0, 255)
-        var drawn = 0
-        var i = endIdx
-        while (i >= l && drawn < effectiveMaxCount) {
-            val track = assignedTracks[i]
-            if (track >= 0) {
-                val c = comments[i]
-                val maxAge = if (c.mode == 4 || c.mode == 5) fixedDuration else scrollDuration
-                val age = curSec - c.timeSec
-                if (age in 0f..maxAge) {
-                    val tw = widthCache.getOrPut(i) { textPaint.measureText(c.text) }
-                    textPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
-                    when (c.mode) {
-                        5 -> {
-                            val x = (size.width - tw) * 0.5f
-                            val y = track * lineHeightPx + fontPx + 8f
-                            nativeCanvas.drawText(c.text, x, y, textPaint)
-                        }
-                        4 -> {
-                            val x = (size.width - tw) * 0.5f
-                            val y = size.height - track * lineHeightPx - 16f
-                            nativeCanvas.drawText(c.text, x, y, textPaint)
-                        }
-                        else -> {
-                            val progress = (age / scrollDuration).coerceIn(0f, 1f)
-                            val x = size.width - progress * (size.width + tw + 32f)
-                            val y = track * lineHeightPx + fontPx + 8f
-                            nativeCanvas.drawText(c.text, x, y, textPaint)
-                        }
-                    }
-                    drawn++
+        for (idx in activeIndices) {
+            val track = assignedTracks[idx]
+            val c = comments[idx]
+            val age = curSec - c.timeSec
+            val tw = widthCache.getOrPut(idx) { textPaint.measureText(c.text) }
+            textPaint.color = (c.colorInt and 0x00FFFFFF) or (alphaInt shl 24)
+            when (c.mode) {
+                5 -> {
+                    val x = (size.width - tw) * 0.5f
+                    val y = track * lineHeightPx + fontPx + 8f
+                    nativeCanvas.drawText(c.text, x, y, textPaint)
+                }
+                4 -> {
+                    val x = (size.width - tw) * 0.5f
+                    val y = size.height - track * lineHeightPx - 16f
+                    nativeCanvas.drawText(c.text, x, y, textPaint)
+                }
+                else -> {
+                    val progress = (age / scrollDuration).coerceIn(0f, 1f)
+                    val x = size.width - progress * (size.width + tw + 32f)
+                    val y = track * lineHeightPx + fontPx + 8f
+                    nativeCanvas.drawText(c.text, x, y, textPaint)
                 }
             }
-            i--
         }
     }
 }
@@ -4731,24 +4990,6 @@ private fun TvBoxSearchResultsPage(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (item.latencyMs > 0) {
-                                            val latText = if (item.latencyMs >= 1000) {
-                                                String.format(java.util.Locale.US, "%.1fs", item.latencyMs / 1000f)
-                                            } else {
-                                                "${item.latencyMs}ms"
-                                            }
-                                            val latColor = when {
-                                                item.latencyMs < 600 -> Color(0xFF2E9E5B)
-                                                item.latencyMs < 1500 -> Color(0xFFD9822B)
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            }
-                                            Text(
-                                                text = latText,
-                                                fontSize = 9.sp,
-                                                color = latColor,
-                                                maxLines = 1
-                                            )
-                                        }
                                         if (item.speedKbps > 0.0) {
                                             val rateText = if (item.speedKbps >= 1024.0) {
                                                 String.format(java.util.Locale.US, "%.1fMB/s", item.speedKbps / 1024.0)
@@ -4764,6 +5005,24 @@ private fun TvBoxSearchResultsPage(
                                                 text = rateText,
                                                 fontSize = 9.sp,
                                                 color = rateColor,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        if (item.latencyMs > 0) {
+                                            val latText = if (item.latencyMs >= 1000) {
+                                                String.format(java.util.Locale.US, "%.1fs", item.latencyMs / 1000f)
+                                            } else {
+                                                "${item.latencyMs}ms"
+                                            }
+                                            val latColor = when {
+                                                item.latencyMs < 600 -> Color(0xFF2E9E5B)
+                                                item.latencyMs < 1500 -> Color(0xFFD9822B)
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            Text(
+                                                text = latText,
+                                                fontSize = 9.sp,
+                                                color = latColor,
                                                 maxLines = 1
                                             )
                                         }
