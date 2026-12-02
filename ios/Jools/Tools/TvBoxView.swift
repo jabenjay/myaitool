@@ -863,7 +863,6 @@ struct TvBoxView: View {
     // MARK: - Detail & Player View (iPad Split-Screen)
 
     @ViewBuilder
-    @ViewBuilder
     private func inlineSourcePickerPanel(detail: VodDetail) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -935,15 +934,6 @@ struct TvBoxView: View {
                                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                                                 .lineLimit(1)
                                         }
-                                        if cand.latencyMs > 0 {
-                                            let latStr = cand.latencyMs >= 1000
-                                                ? String(format: "%.1fs", Double(cand.latencyMs) / 1000.0)
-                                                : "\(cand.latencyMs)ms"
-                                            Text(latStr)
-                                                .font(.system(size: 10, weight: .medium))
-                                                .foregroundColor(cand.latencyMs < 600 ? .green : (cand.latencyMs < 1500 ? .orange : .white.opacity(0.75)))
-                                                .lineLimit(1)
-                                        }
                                         if cand.speedKbps > 0 {
                                             let spdStr = cand.speedKbps >= 1024
                                                 ? String(format: "%.1fMB/s", cand.speedKbps / 1024.0)
@@ -951,6 +941,15 @@ struct TvBoxView: View {
                                             Text(spdStr)
                                                 .font(.system(size: 10, weight: .medium))
                                                 .foregroundColor(cand.speedKbps >= 1024 ? .green : (cand.speedKbps >= 300 ? .orange : .white.opacity(0.8)))
+                                                .lineLimit(1)
+                                        }
+                                        if cand.latencyMs > 0 {
+                                            let latStr = cand.latencyMs >= 1000
+                                                ? String(format: "%.1fs", Double(cand.latencyMs) / 1000.0)
+                                                : "\(cand.latencyMs)ms"
+                                            Text(latStr)
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundColor(cand.latencyMs < 600 ? .green : (cand.latencyMs < 1500 ? .orange : .white.opacity(0.75)))
                                                 .lineLimit(1)
                                         }
                                     }
@@ -975,6 +974,7 @@ struct TvBoxView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
+    @ViewBuilder
     private func detailAndPlayerView(detail: VodDetail, isIPadWide: Bool) -> some View {
         if isIPadWide {
             HStack(alignment: .top, spacing: 16) {
@@ -1308,9 +1308,11 @@ struct TvBoxView: View {
                     if sniffingURL == nil && !resolvedStreamURL.isEmpty && !isHorizontalDragging && centerToastText == nil {
                         Button {
                             if player.timeControlStatus == .playing {
+                                userPaused = true
                                 player.pause()
                                 isPlaying = false
                             } else {
+                                userPaused = false
                                 player.playImmediately(atRate: playbackRate)
                                 isPlaying = true
                             }
@@ -1404,8 +1406,13 @@ struct TvBoxView: View {
                         }
                         HStack(spacing: 12) {
                             Button {
-                                if player.timeControlStatus == .playing { player.pause() }
-                                else { player.playImmediately(atRate: playbackRate) }
+                                if player.timeControlStatus == .playing {
+                                    userPaused = true
+                                    player.pause()
+                                } else {
+                                    userPaused = false
+                                    player.playImmediately(atRate: playbackRate)
+                                }
                             } label: {
                                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                                     .foregroundColor(.white)
@@ -2289,6 +2296,7 @@ struct TvBoxView: View {
         let ep = eps[safeEp]
 
         if !isAutoFailover {
+            userPaused = false
             triedLineIndices = [safeLine]
             triedSiteKeys.insert(detail.item.siteKey)
         } else {
@@ -2347,7 +2355,7 @@ struct TvBoxView: View {
         failoverTask = Task { @MainActor in
             for _ in 0..<14 {
                 try? await Task.sleep(nanoseconds: 400_000_000)
-                if Task.isCancelled || activePlaybackToken != token || selectedDetail == nil { return }
+                if Task.isCancelled || activePlaybackToken != token || selectedDetail == nil || userPaused { return }
                 if player.timeControlStatus == .playing || player.currentTime().seconds > 0.4 {
                     return
                 }
@@ -2506,7 +2514,6 @@ struct TvBoxView: View {
         guard let url = URL(string: urlStr) else { return }
         let headers = ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"]
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-        userPaused = false
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 30.0
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
@@ -2515,7 +2522,10 @@ struct TvBoxView: View {
         if seekSec > 0 {
             player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
         }
-        player.playImmediately(atRate: playbackRate)
+        if !userPaused {
+            player.play()
+            player.playImmediately(atRate: playbackRate)
+        }
     }
 
     private func formatSec(_ sec: Double) -> String {
@@ -3518,7 +3528,7 @@ private struct TvBoxEpisodeDownloadSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
-                Toggle("一同下载弹幕", isOn: $downloadDanmaku)
+                Toggle("同时下载弹幕", isOn: $downloadDanmaku)
                     .padding(.horizontal)
                     .padding(.top, 6)
 

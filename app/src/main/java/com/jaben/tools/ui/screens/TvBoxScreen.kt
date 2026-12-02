@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -409,6 +410,7 @@ fun TvBoxScreen(
     var sniffingWebUrl by remember { mutableStateOf<String?>(null) }
     var initialSeekMs by remember { mutableLongStateOf(0L) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var userPaused by remember { mutableStateOf(false) }
 
     // 弹幕状态
     var danmakuSources by remember { mutableStateOf(danmakuMgr.getSources()) }
@@ -664,6 +666,10 @@ fun TvBoxScreen(
 
         if (!isAutoFailover) {
             triedLineIndices.clear()
+            userPaused = false
+        } else if (!userPaused) {
+            sharedExoPlayer.playWhenReady = true
+            sharedExoPlayer.play()
         }
         triedLineIndices.add(safeLine)
         triedSiteKeys.add(detail.item.siteKey)
@@ -696,7 +702,7 @@ fun TvBoxScreen(
         failoverJob = scope.launch {
             for (step in 0 until 14) {
                 kotlinx.coroutines.delay(400L)
-                if (activePlaybackToken != token || selectedDetail == null) return@launch
+                if (activePlaybackToken != token || selectedDetail == null || userPaused) return@launch
                 if (sharedExoPlayer.isPlaying || (sharedExoPlayer.playbackState == Player.STATE_READY && sharedExoPlayer.currentPosition > 300L)) {
                     return@launch
                 }
@@ -1139,6 +1145,8 @@ fun TvBoxScreen(
                 initialSeekMs = initialSeekMs,
                 title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
                 isFullscreen = true,
+                userPaused = userPaused,
+                onUserPausedChange = { userPaused = it },
                 danmakuComments = danmakuComments,
                 danmakuSettings = danmakuSettings,
                 danmakuLabel = danmakuLabel,
@@ -1534,6 +1542,8 @@ fun TvBoxScreen(
                                     initialSeekMs = initialSeekMs,
                                     title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
                                     isFullscreen = false,
+                                    userPaused = userPaused,
+                                    onUserPausedChange = { userPaused = it },
                                     danmakuComments = danmakuComments,
                                     danmakuSettings = danmakuSettings,
                                     danmakuLabel = danmakuLabel,
@@ -1593,6 +1603,8 @@ fun TvBoxScreen(
                                 initialSeekMs = initialSeekMs,
                                 title = "${detail.item.vodName} · ${detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)?.name.orEmpty()}",
                                 isFullscreen = false,
+                                userPaused = userPaused,
+                                onUserPausedChange = { userPaused = it },
                                 danmakuComments = danmakuComments,
                                 danmakuSettings = danmakuSettings,
                                 danmakuLabel = danmakuLabel,
@@ -2571,6 +2583,8 @@ private fun TvBoxPlayerSection(
     initialSeekMs: Long,
     title: String,
     isFullscreen: Boolean,
+    userPaused: Boolean = false,
+    onUserPausedChange: (Boolean) -> Unit = {},
     danmakuComments: List<DanmakuComment>,
     danmakuSettings: DanmakuSettings,
     danmakuLabel: String,
@@ -2655,9 +2669,11 @@ private fun TvBoxPlayerSection(
             lastTapTimeMs = now
             if (zone == 0) {
                 if (exoPlayer.isPlaying) {
+                    onUserPausedChange(true)
                     exoPlayer.pause()
                     centerToastText = "已暂停"
                 } else {
+                    onUserPausedChange(false)
                     exoPlayer.play()
                     centerToastText = "继续播放"
                 }
@@ -2711,7 +2727,11 @@ private fun TvBoxPlayerSection(
                 if (initialSeekMs > 0L) {
                     exoPlayer.seekTo(initialSeekMs)
                 }
+                exoPlayer.playWhenReady = !userPaused
+                if (!userPaused) exoPlayer.play()
+            } else if (!userPaused && !exoPlayer.isPlaying) {
                 exoPlayer.playWhenReady = true
+                exoPlayer.play()
             }
         }
     }
@@ -2725,6 +2745,10 @@ private fun TvBoxPlayerSection(
                 currentPosMs = pos
                 durationMs = dur
                 barSliderRatio = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+            }
+            if (!userPaused && !exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY && !exoPlayer.playWhenReady && streamUrl.isNotBlank() && !isSniffing) {
+                exoPlayer.playWhenReady = true
+                exoPlayer.play()
             }
             isPlaying = exoPlayer.isPlaying
             if (isPlaying && currentPosMs - lastSaved > 8_000L) {
@@ -3017,8 +3041,10 @@ private fun TvBoxPlayerSection(
                         onClick = {
                             controlTick++
                             if (exoPlayer.isPlaying) {
+                                onUserPausedChange(true)
                                 exoPlayer.pause()
                             } else {
+                                onUserPausedChange(false)
                                 exoPlayer.play()
                             }
                         },
@@ -3081,7 +3107,13 @@ private fun TvBoxPlayerSection(
                             IconButton(
                                 onClick = {
                                     controlTick++
-                                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                    if (exoPlayer.isPlaying) {
+                                        onUserPausedChange(true)
+                                        exoPlayer.pause()
+                                    } else {
+                                        onUserPausedChange(false)
+                                        exoPlayer.play()
+                                    }
                                 },
                                 modifier = Modifier.size(32.dp)
                             ) {
@@ -4458,7 +4490,7 @@ private fun TvBoxEpisodeDownloadDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(checked = downloadDanmaku, onCheckedChange = { downloadDanmaku = it })
-                        Text("一同下载弹幕", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                        Text("同时下载弹幕", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                     }
                 }
 
