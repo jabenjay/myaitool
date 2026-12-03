@@ -2869,16 +2869,40 @@ private fun RepoBrowserEditorDialog(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                OutlinedTextField(
-                                    value = chunkSearchQuery,
-                                    onValueChange = { chunkSearchQuery = it },
-                                    placeholder = { Text("搜索内容跳段", fontSize = 11.sp) },
-                                    singleLine = true,
-                                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.5.sp),
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.weight(1f).height(34.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.CenterStart,
+                                        modifier = Modifier.fillMaxSize().padding(horizontal = 9.dp)
+                                    ) {
+                                        if (chunkSearchQuery.isEmpty()) {
+                                            Text(
+                                                text = "搜内容",
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f),
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        androidx.compose.foundation.text.BasicTextField(
+                                            value = chunkSearchQuery,
+                                            onValueChange = { chunkSearchQuery = it },
+                                            singleLine = true,
+                                            textStyle = androidx.compose.ui.text.TextStyle(
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            ),
+                                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
                                 TextButton(
                                     onClick = {
                                         val q = chunkSearchQuery.trim()
@@ -2901,19 +2925,44 @@ private fun RepoBrowserEditorDialog(
                                             }
                                         }
                                     },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp)
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(32.dp)
                                 ) {
                                     Text("查找", fontSize = 11.5.sp, maxLines = 1)
                                 }
-                                OutlinedTextField(
-                                    value = chunkJumpInput,
-                                    onValueChange = { s -> chunkJumpInput = s.filter { it.isDigit() } },
-                                    placeholder = { Text("段号", fontSize = 11.sp) },
-                                    singleLine = true,
-                                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.5.sp),
-                                    modifier = Modifier.width(64.dp)
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.width(54.dp).height(34.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp)
+                                    ) {
+                                        if (chunkJumpInput.isEmpty()) {
+                                            Text(
+                                                text = "段号",
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f),
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        androidx.compose.foundation.text.BasicTextField(
+                                            value = chunkJumpInput,
+                                            onValueChange = { s -> chunkJumpInput = s.filter { it.isDigit() } },
+                                            singleLine = true,
+                                            textStyle = androidx.compose.ui.text.TextStyle(
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                            ),
+                                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
                                 TextButton(
                                     onClick = {
                                         val p = chunkJumpInput.toIntOrNull()
@@ -2922,7 +2971,7 @@ private fun RepoBrowserEditorDialog(
                                         }
                                     },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp)
+                                    modifier = Modifier.height(32.dp)
                                 ) {
                                     Text("跳转", fontSize = 11.5.sp, maxLines = 1)
                                 }

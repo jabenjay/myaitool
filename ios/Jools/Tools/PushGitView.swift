@@ -1290,7 +1290,7 @@ struct RepoBrowserEditorSheet: View {
                                         .disabled(currentChunkIdx >= editorChunks.count - 1)
                                 }
                                 HStack(spacing: 6) {
-                                    TextField("搜索内容跳段", text: $chunkSearchQuery)
+                                    TextField("搜内容", text: $chunkSearchQuery)
                                         .textFieldStyle(.roundedBorder)
                                         .font(.system(size: 11.5))
                                     Button("查找") {

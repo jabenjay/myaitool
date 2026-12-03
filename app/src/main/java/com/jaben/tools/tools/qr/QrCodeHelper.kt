@@ -44,13 +44,16 @@ object QrCodeHelper {
         bgColor: Int = android.graphics.Color.WHITE,
         dotStyle: QrDotStyle = QrDotStyle.SQUARE,
         eccLevel: QrEccLevel = QrEccLevel.M,
-        caption: String = ""
+        caption: String = "",
+        centerText: String = "",
+        centerLogo: Bitmap? = null
     ): Bitmap? {
         if (content.isBlank()) return null
         return runCatching {
+            val effectiveEcc = if (centerLogo != null || centerText.isNotBlank()) ErrorCorrectionLevel.H else eccLevel.level
             val hints = mapOf(
                 EncodeHintType.CHARACTER_SET to "UTF-8",
-                EncodeHintType.ERROR_CORRECTION to eccLevel.level,
+                EncodeHintType.ERROR_CORRECTION to effectiveEcc,
                 EncodeHintType.MARGIN to 2
             )
             val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 0, 0, hints)
@@ -98,6 +101,75 @@ object QrCodeHelper {
                         }
                     }
                 }
+            }
+
+            if (centerLogo != null) {
+                val badgeSize = sizePx * 0.22f
+                val left = (sizePx - badgeSize) / 2f
+                val top = (sizePx - badgeSize) / 2f
+                val badgeRect = RectF(left, top, left + badgeSize, top + badgeSize)
+                val badgeRadius = badgeSize * 0.18f
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = bgColor
+                    style = Paint.Style.FILL
+                }
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = fgColor
+                    alpha = 40
+                    style = Paint.Style.STROKE
+                    strokeWidth = sizePx * 0.004f
+                }
+                canvas.drawRoundRect(badgeRect, badgeRadius, badgeRadius, bgPaint)
+                canvas.drawRoundRect(badgeRect, badgeRadius, badgeRadius, borderPaint)
+
+                val pad = badgeSize * 0.1f
+                val imgRect = RectF(left + pad, top + pad, left + badgeSize - pad, top + badgeSize - pad)
+                val clipPath = android.graphics.Path().apply {
+                    addRoundRect(imgRect, badgeRadius * 0.75f, badgeRadius * 0.75f, android.graphics.Path.Direction.CW)
+                }
+                canvas.save()
+                canvas.clipPath(clipPath)
+                val srcSize = minOf(centerLogo.width, centerLogo.height)
+                val sx = (centerLogo.width - srcSize) / 2
+                val sy = (centerLogo.height - srcSize) / 2
+                val srcRect = android.graphics.Rect(sx, sy, sx + srcSize, sy + srcSize)
+                canvas.drawBitmap(centerLogo, srcRect, imgRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                canvas.restore()
+            } else if (centerText.isNotBlank()) {
+                val cleanCenter = centerText.trim().take(8)
+                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = fgColor
+                    isFakeBoldText = true
+                    textAlign = Paint.Align.CENTER
+                    textSize = when {
+                        cleanCenter.length <= 2 -> sizePx * 0.068f
+                        cleanCenter.length <= 4 -> sizePx * 0.048f
+                        else -> sizePx * 0.036f
+                    }
+                }
+                val textW = textPaint.measureText(cleanCenter)
+                val badgeW = (textW + sizePx * 0.06f).coerceIn(sizePx * 0.16f, sizePx * 0.28f)
+                val fm = textPaint.fontMetrics
+                val textH = fm.descent - fm.ascent
+                val badgeH = (textH + sizePx * 0.04f).coerceAtLeast(sizePx * 0.13f)
+                val cx = sizePx / 2f
+                val cy = sizePx / 2f
+                val badgeRect = RectF(cx - badgeW / 2f, cy - badgeH / 2f, cx + badgeW / 2f, cy + badgeH / 2f)
+                val r = badgeH * 0.28f
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = bgColor
+                    style = Paint.Style.FILL
+                }
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = fgColor
+                    alpha = 60
+                    style = Paint.Style.STROKE
+                    strokeWidth = sizePx * 0.004f
+                }
+                canvas.drawRoundRect(badgeRect, r, r, bgPaint)
+                canvas.drawRoundRect(badgeRect, r, r, borderPaint)
+                val baseline = cy - (fm.ascent + fm.descent) / 2f
+                canvas.drawText(cleanCenter, cx, baseline, textPaint)
             }
 
             if (caption.isNotBlank()) {
@@ -164,4 +236,110 @@ object QrCodeHelper {
             uri != null
         }.getOrDefault(false)
     }
+
+    private fun xmlEscape(s: String): String {
+        return s.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+    }
+
+    fun buildBatchScanXlsxBytes(lines: List<String>): ByteArray {
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            fun putEntry(name: String, content: String) {
+                zos.putNextEntry(java.util.zip.ZipEntry(name))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+
+            putEntry(
+                "[Content_Types].xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.worksheet+xml"/>
+</Types>"""
+            )
+            putEntry(
+                "_rels/.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"""
+            )
+            putEntry(
+                "xl/workbook.xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="批量扫码" sheetId="1" r:id="rId1"/>
+  </sheets>
+</workbook>"""
+            )
+            putEntry(
+                "xl/_rels/workbook.xml.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"""
+            )
+
+            val sb = StringBuilder()
+            sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+            sb.append("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>")
+            sb.append("<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>序号</t></is></c><c r=\"B1\" t=\"inlineStr\"><is><t>扫码内容</t></is></c></row>")
+            lines.forEachIndexed { idx, line ->
+                val r = idx + 2
+                sb.append("<row r=\"$r\">")
+                sb.append("<c r=\"A$r\"><v>${idx + 1}</v></c>")
+                sb.append("<c r=\"B$r\" t=\"inlineStr\"><is><t>${xmlEscape(line)}</t></is></c>")
+                sb.append("</row>")
+            }
+            sb.append("</sheetData></worksheet>")
+            putEntry("xl/worksheets/sheet1.xml", sb.toString())
+        }
+        return baos.toByteArray()
+    }
+
+    fun exportBatchScanFile(context: Context, lines: List<String>, format: String): Boolean {
+        if (lines.isEmpty()) return false
+        val ts = System.currentTimeMillis()
+        val ext = format.lowercase()
+        val mime = when (ext) {
+            "csv" -> "text/csv"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            else -> "text/plain"
+        }
+        val bytes: ByteArray = when (ext) {
+            "csv" -> {
+                val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+                val body = buildString {
+                    append("序号,扫码内容\n")
+                    lines.forEachIndexed { idx, item ->
+                        val escaped = item.replace("\"", "\"\"")
+                        append("${idx + 1},\"$escaped\"\n")
+                    }
+                }.toByteArray(Charsets.UTF_8)
+                bom + body
+            }
+            "xlsx" -> buildBatchScanXlsxBytes(lines)
+            else -> lines.joinToString("\n").toByteArray(Charsets.UTF_8)
+        }
+        return runCatching {
+            val uri = com.jaben.tools.data.OutputStorageHelper.saveStream(
+                context = context,
+                subFolder = com.jaben.tools.data.OutputStorageHelper.SUB_FILES,
+                fileName = "batch_scan_$ts.$ext",
+                mimeType = mime
+            ) { out ->
+                out.write(bytes)
+            }
+            uri != null
+        }.getOrDefault(false)
+    }
+
 }

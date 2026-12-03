@@ -50,6 +50,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import android.media.AudioManager
+import android.media.ToneGenerator
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
@@ -78,7 +85,9 @@ import java.util.concurrent.Executors
 fun QrScannerScreen(
     onResult: (String) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    batchMode: Boolean = false,
+    onBatchFinish: (List<String>) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -92,7 +101,23 @@ fun QrScannerScreen(
     var torchEnabled by remember { mutableStateOf(false) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var handled by remember { mutableStateOf(false) }
-    var statusTip by remember { mutableStateOf("将二维码放入取景框内自动识别") }
+    var statusTip by remember {
+        mutableStateOf(if (batchMode) "连续扫码中，每扫一个码自动记录" else "将二维码放入取景框内自动识别")
+    }
+    var allowDuplicates by remember { mutableStateOf(false) }
+    val recordedCodes = remember { mutableStateListOf<String>() }
+    var flashRedUntilMs by remember { mutableLongStateOf(0L) }
+    var isRedFlashing by remember { mutableStateOf(false) }
+    val latestAllowDuplicates by rememberUpdatedState(allowDuplicates)
+    val latestBatchMode by rememberUpdatedState(batchMode)
+
+    LaunchedEffect(flashRedUntilMs) {
+        if (flashRedUntilMs > System.currentTimeMillis()) {
+            isRedFlashing = true
+            kotlinx.coroutines.delay((flashRedUntilMs - System.currentTimeMillis()).coerceAtLeast(100L))
+            isRedFlashing = false
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -146,11 +171,21 @@ fun QrScannerScreen(
                         val reader = MultiFormatReader().apply {
                             setHints(
                                 mapOf(
-                                    DecodeHintType.TRY_HARDER to true,
+                                    DecodeHintType.POSSIBLE_FORMATS to listOf(
+                                        BarcodeFormat.QR_CODE,
+                                        BarcodeFormat.DATA_MATRIX,
+                                        BarcodeFormat.PDF_417,
+                                        BarcodeFormat.EAN_13,
+                                        BarcodeFormat.CODE_128
+                                    ),
                                     DecodeHintType.CHARACTER_SET to "UTF-8"
                                 )
                             )
                         }
+                        var lastCandidate = ""
+                        var lastCandidateTimeMs = 0L
+                        var lastBatchAcceptedText = ""
+                        var lastBatchAcceptedMs = 0L
 
                         val analysis = ImageAnalysis.Builder()
                             .setTargetResolution(Size(1280, 720))
@@ -180,9 +215,39 @@ fun QrScannerScreen(
                                         val bitmap = BinaryBitmap(HybridBinarizer(source))
                                         val text = runCatching { reader.decodeWithState(bitmap).text }.getOrNull()
                                         if (!text.isNullOrBlank() && !handled) {
-                                            handled = true
-                                            ContextCompat.getMainExecutor(ctx).execute {
-                                                onResult(text)
+                                            val nowMs = System.currentTimeMillis()
+                                            if (text == lastCandidate && nowMs - lastCandidateTimeMs <= 1200L) {
+                                                if (latestBatchMode) {
+                                                    if (text != lastBatchAcceptedText || nowMs - lastBatchAcceptedMs >= 1300L) {
+                                                        lastBatchAcceptedText = text
+                                                        lastBatchAcceptedMs = nowMs
+                                                        ContextCompat.getMainExecutor(ctx).execute {
+                                                            val dup = recordedCodes.contains(text)
+                                                            if (dup && !latestAllowDuplicates) {
+                                                                flashRedUntilMs = System.currentTimeMillis() + 500L
+                                                                statusTip = "重复内容已跳过：${text.take(18)}"
+                                                            } else {
+                                                                recordedCodes.add(text)
+                                                                runCatching {
+                                                                    val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 90)
+                                                                    tg.startTone(ToneGenerator.TONE_PROP_BEEP, 130)
+                                                                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                                                        runCatching { tg.release() }
+                                                                    }, 220L)
+                                                                }
+                                                                statusTip = "已记录第 ${recordedCodes.size} 条：${text.take(18)}"
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    handled = true
+                                                    ContextCompat.getMainExecutor(ctx).execute {
+                                                        onResult(text)
+                                                    }
+                                                }
+                                            } else {
+                                                lastCandidate = text
+                                                lastCandidateTimeMs = nowMs
                                             }
                                         }
                                     } catch (_: Exception) {
@@ -218,7 +283,7 @@ fun QrScannerScreen(
                 ),
                 label = "scanFraction"
             )
-            val accentColor = MaterialTheme.colorScheme.primary
+            val accentColor = if (isRedFlashing) Color(0xFFFF3B30) else MaterialTheme.colorScheme.primary
 
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val boxSize = size.width * 0.68f
@@ -309,12 +374,22 @@ fun QrScannerScreen(
             }
             Spacer(modifier = Modifier.weight(1f))
             Text(
-                text = "扫一扫",
+                text = if (batchMode) "批量扫码 (${recordedCodes.size})" else "扫一扫",
                 color = Color.White,
                 fontSize = 17.sp
             )
             Spacer(modifier = Modifier.weight(1f))
-            Spacer(modifier = Modifier.size(48.dp))
+            if (batchMode) {
+                Button(
+                    onClick = { onBatchFinish(recordedCodes.toList()) },
+                    shape = RoundedCornerShape(50),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text("结束", fontSize = 13.5.sp, maxLines = 1)
+                }
+            } else {
+                Spacer(modifier = Modifier.size(48.dp))
+            }
         }
 
         // Bottom tip + Torch + Gallery buttons
@@ -326,9 +401,31 @@ fun QrScannerScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
+            if (batchMode) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.62f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "记录重复值",
+                            color = Color.White,
+                            fontSize = 13.sp
+                        )
+                        Switch(
+                            checked = allowDuplicates,
+                            onCheckedChange = { allowDuplicates = it }
+                        )
+                    }
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.55f)
+                color = if (isRedFlashing) Color(0xCCFF3B30) else Color.Black.copy(alpha = 0.55f)
             ) {
                 Text(
                     text = statusTip,

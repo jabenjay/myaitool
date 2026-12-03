@@ -3,16 +3,80 @@ import UIKit
 import CoreImage.CIFilterBuiltins
 
 enum JoolsQRGenerator {
-    static func makeQRImage(from text: String, size: CGFloat = 360) -> UIImage? {
+    static func makeQRImage(
+        from text: String,
+        size: CGFloat = 360,
+        centerText: String = "",
+        centerLogo: UIImage? = nil
+    ) -> UIImage? {
         let context = CIContext()
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
+        let hasBadge = centerLogo != nil || !centerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        filter.correctionLevel = hasBadge ? "H" : "M"
         guard let outputImage = filter.outputImage else { return nil }
         let scale = size / max(outputImage.extent.size.width, 1)
         let scaled = outputImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-        return UIImage(cgImage: cgImage)
+        let baseImg = UIImage(cgImage: cgImage)
+        if !hasBadge { return baseImg }
+
+        let canvasSize = CGSize(width: size, height: size)
+        let renderer = UIGraphicsImageRenderer(size: canvasSize)
+        return renderer.image { _ in
+            baseImg.draw(in: CGRect(origin: .zero, size: canvasSize))
+            if let logo = centerLogo {
+                let badgeSize = size * 0.22
+                let badgeRect = CGRect(
+                    x: (size - badgeSize) / 2,
+                    y: (size - badgeSize) / 2,
+                    width: badgeSize,
+                    height: badgeSize
+                )
+                let bgPath = UIBezierPath(roundedRect: badgeRect, cornerRadius: badgeSize * 0.18)
+                UIColor.white.setFill()
+                bgPath.fill()
+                UIColor.black.withAlphaComponent(0.15).setStroke()
+                bgPath.lineWidth = max(1, size * 0.004)
+                bgPath.stroke()
+
+                let pad = badgeSize * 0.1
+                let imgRect = badgeRect.insetBy(dx: pad, dy: pad)
+                let imgPath = UIBezierPath(roundedRect: imgRect, cornerRadius: badgeSize * 0.13)
+                imgPath.addClip()
+                logo.draw(in: imgRect)
+            } else {
+                let clean = String(centerText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8))
+                if !clean.isEmpty {
+                    let fontSize: CGFloat = clean.count <= 2 ? size * 0.068 : (clean.count <= 4 ? size * 0.048 : size * 0.036)
+                    let font = UIFont.boldSystemFont(ofSize: fontSize)
+                    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.black]
+                    let tSize = (clean as NSString).size(withAttributes: attrs)
+                    let badgeW = min(max(tSize.width + size * 0.06, size * 0.16), size * 0.28)
+                    let badgeH = max(tSize.height + size * 0.04, size * 0.13)
+                    let badgeRect = CGRect(
+                        x: (size - badgeW) / 2,
+                        y: (size - badgeH) / 2,
+                        width: badgeW,
+                        height: badgeH
+                    )
+                    let bgPath = UIBezierPath(roundedRect: badgeRect, cornerRadius: badgeH * 0.28)
+                    UIColor.white.setFill()
+                    bgPath.fill()
+                    UIColor.black.withAlphaComponent(0.22).setStroke()
+                    bgPath.lineWidth = max(1, size * 0.004)
+                    bgPath.stroke()
+
+                    let textRect = CGRect(
+                        x: badgeRect.midX - tSize.width / 2,
+                        y: badgeRect.midY - tSize.height / 2,
+                        width: tSize.width,
+                        height: tSize.height
+                    )
+                    (clean as NSString).draw(in: textRect, withAttributes: attrs)
+                }
+            }
+        }
     }
 }
 

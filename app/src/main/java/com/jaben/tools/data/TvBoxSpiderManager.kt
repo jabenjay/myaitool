@@ -294,7 +294,7 @@ class TvBoxSpiderManager(
                 } else {
                     val raw = res.getOrNull().orEmpty()
                     val items = parseSpiderVodList(raw, site)
-                    if (items.isNotEmpty()) return@withContext items
+                    if (items.isNotEmpty()) return items
                     onLog?.invoke("[EMPTY-JAR] ${site.name} len=${raw.length}")
                 }
             } else if (!site.isXbpqOrXyq) {

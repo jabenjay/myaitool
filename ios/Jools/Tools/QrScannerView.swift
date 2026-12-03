@@ -1,4 +1,5 @@
 import SwiftUI
+import AudioToolbox
 import AVFoundation
 import PhotosUI
 import CoreImage
@@ -278,6 +279,136 @@ struct QrScannerView: View {
                   !scheme.isEmpty,
                   scheme != "file" {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+    }
+}
+
+
+struct BatchQrScannerView: View {
+    let onFinish: ([String]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var allowDuplicates = false
+    @State private var recordedCodes: [String] = []
+    @State private var statusTip = "连续扫码中，每扫一个码自动记录"
+    @State private var isRedFlashing = false
+    @State private var permissionDenied = false
+    @State private var lastCandidate = ""
+    @State private var lastCandidateDate = Date.distantPast
+    @State private var lastAcceptedCode = ""
+    @State private var lastAcceptedDate = Date.distantPast
+
+    var body: some View {
+        ZStack {
+            QrCameraPreview(
+                isActive: true,
+                onDetected: { code in
+                    handleDetected(code)
+                },
+                onPermissionDenied: {
+                    permissionDenied = true
+                }
+            )
+            .ignoresSafeArea()
+
+            // Viewfinder frame
+            RoundedRectangle(cornerRadius: 18)
+                .stroke(isRedFlashing ? Color.red : Color.accentColor, lineWidth: 3.5)
+                .frame(width: 240, height: 240)
+                .animation(.easeInOut(duration: 0.15), value: isRedFlashing)
+
+            VStack {
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.black.opacity(0.5))
+                            .clipShape(Circle())
+                    }
+                    Spacer()
+                    Text("批量扫码 (\(recordedCodes.count))")
+                        .font(.system(size: 16.5, weight: .semibold))
+                        .foregroundColor(.white)
+                    Spacer()
+                    Button {
+                        onFinish(recordedCodes)
+                        dismiss()
+                    } label: {
+                        Text("结束")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(Color.accentColor)
+                            .clipShape(Capsule())
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                Spacer()
+
+                VStack(spacing: 12) {
+                    Toggle(isOn: $allowDuplicates) {
+                        Text("记录重复值")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundColor(.white)
+                    }
+                    .toggleStyle(SwitchToggleStyle(tint: .accentColor))
+                    .fixedSize()
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.62))
+                    .clipShape(Capsule())
+
+                    Text(statusTip)
+                        .font(.system(size: 13))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(isRedFlashing ? Color.red.opacity(0.82) : Color.black.opacity(0.58))
+                        .clipShape(Capsule())
+                }
+                .padding(.bottom, 36)
+            }
+        }
+        .alert("未获得相机权限", isPresented: $permissionDenied) {
+            Button("去设置") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            Button("关闭", role: .cancel) { dismiss() }
+        } message: {
+            Text("请在系统设置中开启相机权限以使用批量扫码")
+        }
+    }
+
+    private func handleDetected(_ code: String) {
+        let now = Date()
+        if code == lastCandidate && now.timeIntervalSince(lastCandidateDate) <= 1.2 {
+            if code != lastAcceptedCode || now.timeIntervalSince(lastAcceptedDate) >= 1.3 {
+                lastAcceptedCode = code
+                lastAcceptedDate = now
+                if recordedCodes.contains(code) && !allowDuplicates {
+                    isRedFlashing = true
+                    statusTip = "重复内容已跳过：\(String(code.prefix(18)))"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        isRedFlashing = false
+                    }
+                } else {
+                    recordedCodes.append(code)
+                    AudioServicesPlaySystemSound(1057)
+                    statusTip = "已记录第 \(recordedCodes.count) 条：\(String(code.prefix(18)))"
+                }
+            }
+        } else {
+            lastCandidate = code
+            lastCandidateDate = now
         }
     }
 }

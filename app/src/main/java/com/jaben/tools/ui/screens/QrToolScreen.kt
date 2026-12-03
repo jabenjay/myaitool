@@ -147,8 +147,28 @@ fun QrToolScreen(
     var dotStyle by rememberSaveable { mutableStateOf(QrDotStyle.ROUNDED) }
     var eccLevel by rememberSaveable { mutableStateOf(QrEccLevel.M) }
     var caption by rememberSaveable { mutableStateOf("") }
+    var centerText by rememberSaveable { mutableStateOf("") }
+    var centerLogo by remember { mutableStateOf<Bitmap?>(null) }
+
+    val centerLogoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    android.graphics.BitmapFactory.decodeStream(input)
+                }
+            }.getOrNull()?.let { bmp ->
+                centerLogo = bmp
+                centerText = ""
+            }
+        }
+    }
 
     var decodedText by rememberSaveable { mutableStateOf("") }
+    var showBatchScanner by remember { mutableStateOf(false) }
+    var batchResultText by rememberSaveable { mutableStateOf("") }
+    var showBatchExportMenu by remember { mutableStateOf(false) }
 
     val galleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -175,14 +195,16 @@ fun QrToolScreen(
         }
     }
 
-    val qrBitmap: Bitmap? = remember(qrPayload, fgIdx, bgIdx, dotStyle, eccLevel, caption) {
+    val qrBitmap: Bitmap? = remember(qrPayload, fgIdx, bgIdx, dotStyle, eccLevel, caption, centerText, centerLogo) {
         QrCodeHelper.generateStyledQrBitmap(
             content = qrPayload,
             fgColor = fgPalette[fgIdx].toArgb(),
             bgColor = bgPalette[bgIdx].toArgb(),
             dotStyle = dotStyle,
             eccLevel = eccLevel,
-            caption = caption
+            caption = caption,
+            centerText = centerText,
+            centerLogo = centerLogo
         )
     }
 
@@ -604,6 +626,40 @@ fun QrToolScreen(
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = centerText,
+                                            onValueChange = {
+                                                centerText = it
+                                                if (it.isNotBlank()) centerLogo = null
+                                            },
+                                            label = { Text("中央文字（可选）") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        FilledTonalButton(
+                                            onClick = { centerLogoPicker.launch("image/*") },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                            modifier = Modifier.liquidPress()
+                                        ) {
+                                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(if (centerLogo != null) "换图" else "选图片", maxLines = 1)
+                                        }
+                                        if (centerLogo != null) {
+                                            IconButton(
+                                                onClick = { centerLogo = null },
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "清除中央图片", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -626,38 +682,54 @@ fun QrToolScreen(
                                 .clip(MaterialTheme.shapes.large)
                                 .liquidGlassSurface(26.dp)
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Button(
-                                    onClick = {
-                                        galleryPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(50),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .liquidPress()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("相册选图识别", maxLines = 1, softWrap = false)
-                                }
+                                    Button(
+                                        onClick = {
+                                            galleryPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .liquidPress()
+                                    ) {
+                                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("相册选图识别", maxLines = 1, softWrap = false)
+                                    }
 
+                                    FilledTonalButton(
+                                        onClick = onOpenCameraScan,
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .liquidPress()
+                                    ) {
+                                        Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("相机扫一扫", maxLines = 1, softWrap = false)
+                                    }
+                                }
                                 FilledTonalButton(
-                                    onClick = onOpenCameraScan,
+                                    onClick = { showBatchScanner = true },
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth()
                                         .liquidPress()
                                 ) {
                                     Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("相机扫一扫", maxLines = 1, softWrap = false)
+                                    Text("批量扫码", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -724,8 +796,119 @@ fun QrToolScreen(
                             }
                         }
                     }
+
+                    if (batchResultText.isNotBlank()) {
+                        item {
+                            Surface(
+                                shape = MaterialTheme.shapes.large,
+                                color = visuals.cardContainerColor,
+                                contentColor = visuals.cardContentColor,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.large)
+                                    .liquidGlassSurface(26.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        val lineCount = batchResultText.lines().count { it.isNotBlank() }
+                                        Text(
+                                            text = "批量扫码结果（共 $lineCount 条）",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Box {
+                                            FilledTonalButton(
+                                                onClick = { showBatchExportMenu = true },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("导出", fontSize = 13.sp, maxLines = 1)
+                                            }
+                                            androidx.compose.material3.DropdownMenu(
+                                                expanded = showBatchExportMenu,
+                                                onDismissRequest = { showBatchExportMenu = false }
+                                            ) {
+                                                listOf("TXT" to "txt", "CSV" to "csv", "XLSX" to "xlsx").forEach { (label, fmt) ->
+                                                    androidx.compose.material3.DropdownMenuItem(
+                                                        text = { Text("导出为 $label") },
+                                                        onClick = {
+                                                            showBatchExportMenu = false
+                                                            val lines = batchResultText.lines().filter { it.isNotBlank() }
+                                                            val ok = QrCodeHelper.exportBatchScanFile(context, lines, fmt)
+                                                            scope.launch {
+                                                                snackbarHostState.showSnackbar(
+                                                                    if (ok) "已导出 $label 到 Download/Jools/files" else "导出失败"
+                                                                )
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = batchResultText,
+                                        onValueChange = { batchResultText = it },
+                                        minLines = 5,
+                                        maxLines = 12,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(batchResultText))
+                                                scope.launch { snackbarHostState.showSnackbar("已复制全部扫码内容") }
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("全部复制", maxLines = 1, softWrap = false)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { batchResultText = "" },
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("清空", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    if (showBatchScanner) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showBatchScanner = false },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            QrScannerScreen(
+                onResult = {},
+                onBack = { showBatchScanner = false },
+                batchMode = true,
+                onBatchFinish = { list ->
+                    showBatchScanner = false
+                    if (list.isNotEmpty()) {
+                        batchResultText = list.joinToString("\n")
+                    }
+                }
+            )
         }
     }
 }
