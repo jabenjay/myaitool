@@ -62,6 +62,7 @@ struct LegadoReaderView: View {
     @State private var orderedSubscriptions: [LegadoBookSourceManager.LegadoSubscriptionItem] = []
     @State private var activeSourceName: String = LegadoBookSourceManager.shared.activeSourceName
     @State private var showSourcePickerSheet = false
+    @State private var sourcePickerOpenedAt = Date.distantPast
     @State private var pasteImportName = ""
     @State private var pasteSubUrl = ""
     @State private var isImportingSubUrl = false
@@ -369,57 +370,47 @@ struct LegadoReaderView: View {
                 }
 
                 if showLegadoSearchHistory && !legadoSearchHistory.isEmpty {
-                    let visibleHist = legadoHistoryExpanded ? legadoSearchHistory : Array(legadoSearchHistory.prefix(5))
-                    VStack(spacing: 0) {
-                        ForEach(visibleHist, id: \.self) { hist in
-                            HStack(spacing: 8) {
-                                Button {
-                                    searchQuery = hist
-                                    runSearch()
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "clock.arrow.circlepath")
-                                            .font(.system(size: 12))
-                                            .foregroundColor(.secondary)
-                                        Text(hist)
-                                            .font(.system(size: 13))
-                                            .foregroundColor(.primary)
-                                            .lineLimit(1)
-                                        Spacer()
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(legadoSearchHistory.enumerated()), id: \.element) { idx, hist in
+                                HStack(spacing: 8) {
+                                    Button {
+                                        searchQuery = hist
+                                        runSearch()
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "clock.arrow.circlepath")
+                                                .font(.system(size: 12))
+                                                .foregroundColor(.secondary)
+                                            Text(hist)
+                                                .font(.system(size: 13))
+                                                .foregroundColor(.primary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                        }
+                                        .contentShape(Rectangle())
                                     }
-                                    .contentShape(Rectangle())
+                                    .buttonStyle(.plain)
+                                    Button {
+                                        legadoSearchHistory = LegadoBookSourceManager.shared.removeSearchHistory(hist)
+                                        if legadoSearchHistory.isEmpty { showLegadoSearchHistory = false }
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(.secondary)
+                                            .frame(width: 24, height: 24)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
-                                Button {
-                                    legadoSearchHistory = LegadoBookSourceManager.shared.removeSearchHistory(hist)
-                                    if legadoSearchHistory.isEmpty { showLegadoSearchHistory = false }
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(.secondary)
-                                        .frame(width: 24, height: 24)
+                                .padding(.horizontal, 10)
+                                .frame(height: 38)
+                                if idx < legadoSearchHistory.count - 1 {
+                                    Divider()
                                 }
-                                .buttonStyle(.plain)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            Divider()
-                        }
-                        if !legadoHistoryExpanded && legadoSearchHistory.count > 5 {
-                            Button {
-                                legadoHistoryExpanded = true
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "chevron.down").font(.system(size: 11))
-                                    Text("展开 (\(legadoSearchHistory.count))").font(.system(size: 12, weight: .medium))
-                                }
-                                .foregroundColor(.accentColor)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
-                            }
-                            .buttonStyle(.plain)
                         }
                     }
+                    .frame(height: min(CGFloat(legadoSearchHistory.count) * 38.0, 5.0 * 38.0))
                     .background(Color.primary.opacity(0.04))
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
@@ -966,11 +957,15 @@ struct LegadoReaderView: View {
                     List {
                 Section {
                     Button {
-                        orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
+                        sourcePickerOpenedAt = Date()
                         showSourcePickerSheet = true
+                        Task.detached(priority: .userInitiated) {
+                            let list = LegadoBookSourceManager.shared.getOrderedSubscriptions()
+                            await MainActor.run { orderedSubscriptions = list }
+                        }
                     } label: {
                         HStack {
-                            Text("选择源地址")
+                            Text("更换源地址")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundColor(.primary)
                             Spacer()
@@ -1177,7 +1172,9 @@ struct LegadoReaderView: View {
                             }
                             .buttonStyle(.borderless)
                             Button(role: .destructive) {
-                                deletingSubscriptionTarget = item
+                                if Date().timeIntervalSince(sourcePickerOpenedAt) >= 0.35 {
+                                    deletingSubscriptionTarget = item
+                                }
                             } label: {
                                 Image(systemName: "trash").font(.system(size: 14)).foregroundColor(.red)
                             }
@@ -1790,7 +1787,7 @@ private struct LegadoSearchLoadingView: View {
             showSlowHint = false
             guard !isSyncingSources else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard !Task.isCancelled else { break }
                 withAnimation(.easeInOut(duration: 0.25)) {
                     showSlowHint.toggle()

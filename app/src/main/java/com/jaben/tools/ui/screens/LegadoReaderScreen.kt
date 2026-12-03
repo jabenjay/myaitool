@@ -158,7 +158,22 @@ fun LegadoReaderScreen(
     var searchQuery by remember { mutableStateOf("") }
     var legadoSearchHistory by remember { mutableStateOf(LegadoBookSourceManager.getSearchHistory(context)) }
     var showLegadoSearchHistory by remember { mutableStateOf(false) }
-    var legadoHistoryExpanded by remember { mutableStateOf(false) }
+    var isLegadoSearchFocused by remember { mutableStateOf(false) }
+    val isLegadoImeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+    var prevLegadoImeVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(isLegadoImeVisible) {
+        if (isLegadoImeVisible && !prevLegadoImeVisible) {
+            if (isLegadoSearchFocused && legadoSearchHistory.isNotEmpty()) {
+                showLegadoSearchHistory = true
+            }
+        } else if (!isLegadoImeVisible && prevLegadoImeVisible) {
+            showLegadoSearchHistory = false
+            if (isLegadoSearchFocused) {
+                focusManager.clearFocus()
+            }
+        }
+        prevLegadoImeVisible = isLegadoImeVisible
+    }
     var isSearching by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<LegadoSearchBook>>(emptyList()) }
@@ -607,8 +622,7 @@ fun LegadoReaderScreen(
                                                 enabled = !isSearching && searchQuery.isNotBlank(),
                                                 onClick = {
                                                     showLegadoSearchHistory = false
-                                                    legadoHistoryExpanded = false
-                                                    legadoSearchHistory = LegadoBookSourceManager.addSearchHistory(context, searchQuery)
+                                                                                                        legadoSearchHistory = LegadoBookSourceManager.addSearchHistory(context, searchQuery)
                                                     focusManager.clearFocus()
                                                     scope.launch {
                                                         isSearching = true
@@ -630,8 +644,7 @@ fun LegadoReaderScreen(
                                     keyboardActions = KeyboardActions(
                                         onSearch = {
                                             showLegadoSearchHistory = false
-                                            legadoHistoryExpanded = false
-                                            focusManager.clearFocus()
+                                                                                        focusManager.clearFocus()
                                             if (searchQuery.isNotBlank()) {
                                                 legadoSearchHistory = LegadoBookSourceManager.addSearchHistory(context, searchQuery)
                                                 scope.launch {
@@ -651,29 +664,48 @@ fun LegadoReaderScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .onFocusChanged { fs ->
+                                            isLegadoSearchFocused = fs.isFocused
                                             if (fs.isFocused && legadoSearchHistory.isNotEmpty()) {
                                                 showLegadoSearchHistory = true
-                                                legadoHistoryExpanded = false
+                                            } else if (!fs.isFocused) {
+                                                showLegadoSearchHistory = false
                                             }
                                         }
                                 )
-                                DropdownMenu(
-                                    expanded = showLegadoSearchHistory && legadoSearchHistory.isNotEmpty(),
-                                    onDismissRequest = {
-                                        showLegadoSearchHistory = false
-                                        legadoHistoryExpanded = false
-                                    },
-                                    properties = PopupProperties(focusable = false),
-                                    modifier = Modifier
-                                        .widthIn(min = 240.dp, max = 360.dp)
-                                        .heightIn(max = 320.dp)
-                                ) {
-                                    val visibleItems = if (legadoHistoryExpanded) legadoSearchHistory else legadoSearchHistory.take(5)
-                                    visibleItems.forEach { hist ->
-                                        DropdownMenuItem(
-                                            text = {
+                                val qTrimHist = searchQuery.trim()
+                                val matchedLegadoHistory = if (qTrimHist.isEmpty()) legadoSearchHistory else legadoSearchHistory.filter { it.contains(qTrimHist, ignoreCase = true) }
+                                if (showLegadoSearchHistory && matchedLegadoHistory.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp)
+                                            .heightIn(max = (matchedLegadoHistory.size.coerceAtMost(5) * 40).dp)
+                                    ) {
+                                        LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                                            items(matchedLegadoHistory.size) { idx ->
+                                                val hist = matchedLegadoHistory[idx]
                                                 Row(
-                                                    modifier = Modifier.fillMaxWidth(),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            searchQuery = hist
+                                                            showLegadoSearchHistory = false
+                                                            legadoSearchHistory = LegadoBookSourceManager.addSearchHistory(context, hist)
+                                                            focusManager.clearFocus()
+                                                            scope.launch {
+                                                                isSearching = true
+                                                                hasSearched = true
+                                                                val res = LegadoBookSourceManager.searchAllEnabled(sources, hist, threads = searchThreads)
+                                                                searchResults = res
+                                                                isSearching = false
+                                                                if (res.isEmpty()) {
+                                                                    Toast.makeText(context, "未搜到相关书籍，可尝试切换书源后重试", Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            }
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     Icon(
@@ -705,41 +737,11 @@ fun LegadoReaderScreen(
                                                         )
                                                     }
                                                 }
-                                            },
-                                            onClick = {
-                                                searchQuery = hist
-                                                showLegadoSearchHistory = false
-                                                legadoHistoryExpanded = false
-                                                legadoSearchHistory = LegadoBookSourceManager.addSearchHistory(context, hist)
-                                                focusManager.clearFocus()
-                                                scope.launch {
-                                                    isSearching = true
-                                                        hasSearched = true
-                                                    val res = LegadoBookSourceManager.searchAllEnabled(sources, hist, threads = searchThreads)
-                                                    searchResults = res
-                                                    isSearching = false
-                                                    if (res.isEmpty()) {
-                                                        Toast.makeText(context, "未搜到相关书籍，可尝试切换书源后重试", Toast.LENGTH_SHORT).show()
-                                                    }
+                                                if (idx < matchedLegadoHistory.lastIndex) {
+                                                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                                                 }
                                             }
-                                        )
-                                    }
-                                    if (!legadoHistoryExpanded && legadoSearchHistory.size > 5) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.Center
-                                                ) {
-                                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("展开 (${legadoSearchHistory.size})", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                                                }
-                                            },
-                                            onClick = { legadoHistoryExpanded = true }
-                                        )
+                                        }
                                     }
                                 }
                             }
@@ -773,7 +775,7 @@ fun LegadoReaderScreen(
                             if (isSearching && !isSyncingSources) {
                                 showSlowHint = false
                                 while (true) {
-                                    kotlinx.coroutines.delay(2500L)
+                                    kotlinx.coroutines.delay(5000L)
                                     showSlowHint = !showSlowHint
                                 }
                             } else {
@@ -1499,14 +1501,14 @@ fun LegadoReaderScreen(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { orderedSubscriptions = LegadoBookSourceManager.getOrderedSubscriptions(context); showSourcePickerDialog = true }
+                        .clickable { showSourcePickerDialog = true; scope.launch(kotlinx.coroutines.Dispatchers.IO) { val list = LegadoBookSourceManager.getOrderedSubscriptions(context); kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { orderedSubscriptions = list } } }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("选择源地址", fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                        Text("更换源地址", fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1597,7 +1599,16 @@ fun LegadoReaderScreen(
         }
     }
 
+    LaunchedEffect(showSourcesSheet) {
+        if (showSourcesSheet) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                LegadoBookSourceManager.getOrderedSubscriptions(context)
+            }.let { orderedSubscriptions = it }
+        }
+    }
+
     if (showSourcePickerDialog) {
+        val sourcePickerOpenedAtMs = remember { System.currentTimeMillis() }
         val listState = rememberLazyListState()
         val haptic = LocalHapticFeedback.current
         var draggingKey by remember { mutableStateOf<String?>(null) }
@@ -1874,7 +1885,9 @@ fun LegadoReaderScreen(
                                 }
                                 IconButton(
                                     onClick = {
-                                        deletingSubscriptionTarget = item
+                                        if (System.currentTimeMillis() - sourcePickerOpenedAtMs >= 350L) {
+                                            deletingSubscriptionTarget = item
+                                        }
                                     },
                                     modifier = Modifier.size(30.dp)
                                 ) {

@@ -735,6 +735,10 @@ fun TvBoxScreen(
             isLoadingVod = false
             return
         }
+        if (!preferFirstSite && savedSite != null && activeSite?.key == savedSite.key && vodItems.isNotEmpty()) {
+            isLoadingVod = false
+            return
+        }
         activeSite = savedSite ?: orderedHttpSites.firstOrNull() ?: preferred
         selectedCategoryId = ""
         currentPage = 1
@@ -747,7 +751,7 @@ fun TvBoxScreen(
             // 1. 优先尝试上次选中的站点；若加载成功则保留为默认，否则再从第一个站点开始探测
             if (savedSite != null) {
                 val rememberedCatId = repo.getSavedSiteCategoryId(savedSite.key)
-                if (savedSite.isHttpDirectSupported) {
+                if (savedSite.isAnySupported) {
                     val savedRes = runCatching { repo.fetchHomeAndCategories(savedSite, fastTimeout = false) }.getOrNull()
                     if (savedRes != null && savedRes.second.isNotEmpty()) {
                         activeSite = savedSite

@@ -981,7 +981,7 @@ final class LegadoBookSourceManager {
         guard !clean.isEmpty else { return getSearchHistory() }
         var list = getSearchHistory().filter { $0.caseInsensitiveCompare(clean) != .orderedSame }
         list.insert(clean, at: 0)
-        if list.count > 20 { list = Array(list.prefix(20)) }
+        if list.count > 30 { list = Array(list.prefix(30)) }
         UserDefaults.standard.set(list, forKey: "legado_search_history_v1")
         return list
     }

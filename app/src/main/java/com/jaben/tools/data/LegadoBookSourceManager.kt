@@ -1030,7 +1030,7 @@ object LegadoBookSourceManager {
     fun addSearchHistory(context: Context, query: String): List<String> {
         val clean = query.trim()
         if (clean.isEmpty()) return getSearchHistory(context)
-        val updated = (listOf(clean) + getSearchHistory(context).filterNot { it.equals(clean, ignoreCase = true) }).take(20)
+        val updated = (listOf(clean) + getSearchHistory(context).filterNot { it.equals(clean, ignoreCase = true) }).take(30)
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_SEARCH_HISTORY, JSONArray(updated).toString()).apply()
         return updated

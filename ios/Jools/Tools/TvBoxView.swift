@@ -2005,6 +2005,10 @@ struct TvBoxView: View {
             if let preferred { selectSite(preferred) }
             return
         }
+        if !preferFirstSite, let savedSite, activeSite?.key == savedSite.key, !vodItems.isEmpty {
+            isLoadingVod = false
+            return
+        }
         if !preferFirstSite, let savedSite, let cached = repo.getCachedHomeWall(),
            cached.siteKey == savedSite.key, !cached.items.isEmpty {
             activeProbeTask?.cancel()
@@ -2028,7 +2032,7 @@ struct TvBoxView: View {
             // 1. 优先尝试上次选中的站点；若加载成功则保留为默认，否则再从第一个站点开始探测
             if let savedSite {
                 let rememberedCatId = repo.savedSiteCategoryId(siteKey: savedSite.key)
-                if savedSite.isHttpDirectSupported {
+                if savedSite.isAnySupported {
                     if let (cats, items) = try? await repo.fetchHomeAndCategories(site: savedSite, timeout: 6.0),
                        !items.isEmpty {
                         activeSite = savedSite
