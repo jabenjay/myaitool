@@ -959,9 +959,8 @@ struct LegadoReaderView: View {
                     Button {
                         sourcePickerOpenedAt = Date()
                         showSourcePickerSheet = true
-                        Task.detached(priority: .userInitiated) {
-                            let list = LegadoBookSourceManager.shared.getOrderedSubscriptions()
-                            await MainActor.run { orderedSubscriptions = list }
+                        Task { @MainActor in
+                            orderedSubscriptions = LegadoBookSourceManager.shared.getOrderedSubscriptions()
                         }
                     } label: {
                         HStack {

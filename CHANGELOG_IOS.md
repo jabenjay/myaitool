@@ -1,3 +1,3 @@
 # iOS 更新日志
 
-- 本次无新增代码改动，沿用上一版本更新内容（书城搜索历史与提示优化、更换源地址防误触优化、影视冷启动修复）。
+- **修复 iOS 编译错误**：修复 `LegadoReaderView.swift` 中 `@MainActor` 隔离方法 `getOrderedSubscriptions()` 在 `Task.detached` 中未标记 `await` 导致的 Swift 编译报错。
