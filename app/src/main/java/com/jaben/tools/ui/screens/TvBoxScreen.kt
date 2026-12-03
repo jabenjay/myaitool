@@ -462,6 +462,8 @@ fun TvBoxScreen(
             }
     }
 
+    var userPaused by remember { mutableStateOf(false) }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, sharedExoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
@@ -571,7 +573,7 @@ fun TvBoxScreen(
     var sniffingWebUrl by remember { mutableStateOf<String?>(null) }
     var initialSeekMs by remember { mutableLongStateOf(0L) }
     var isFullscreen by remember { mutableStateOf(false) }
-    var userPaused by remember { mutableStateOf(false) }
+
 
     // 弹幕状态
     var danmakuSources by remember { mutableStateOf(danmakuMgr.getSources()) }
@@ -987,9 +989,14 @@ fun TvBoxScreen(
         triedLineIndices.add(safeLine)
         triedSiteKeys.add(detail.item.siteKey)
 
+        val effectiveSeekMs = if (!isAutoFailover && seekMs <= 0L) {
+            repo.findSavedEpisodePosition(detail.item.vodName, ep.name, safeEp)
+        } else {
+            seekMs
+        }
         currentLineIndex = safeLine
         currentEpisodeIndex = safeEp
-        initialSeekMs = seekMs
+        initialSeekMs = effectiveSeekMs
 
         val token = ++activePlaybackToken
         failoverJob?.cancel()
@@ -1585,6 +1592,7 @@ fun TvBoxScreen(
                     if (pos > 0L) initialSeekMs = pos
                     val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
                     if (ep != null && pos > 3000L) {
+                        repo.saveEpisodeProgress(detail.item.vodName, ep.name, currentEpisodeIndex, pos)
                         repo.saveWatchHistory(
                             TvBoxWatchHistory(
                                 siteKey = detail.item.siteKey,
@@ -2064,6 +2072,7 @@ fun TvBoxScreen(
                                         if (pos > 0L) initialSeekMs = pos
                                         val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
                                         if (ep != null && pos > 3000L) {
+                        repo.saveEpisodeProgress(detail.item.vodName, ep.name, currentEpisodeIndex, pos)
                                             repo.saveWatchHistory(
                                                 TvBoxWatchHistory(
                                                     siteKey = detail.item.siteKey,
@@ -2148,6 +2157,7 @@ fun TvBoxScreen(
                                     if (pos > 0L) initialSeekMs = pos
                                     val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
                                     if (ep != null && pos > 3000L) {
+                        repo.saveEpisodeProgress(detail.item.vodName, ep.name, currentEpisodeIndex, pos)
                                         repo.saveWatchHistory(
                                             TvBoxWatchHistory(
                                                 siteKey = detail.item.siteKey,
@@ -3051,6 +3061,7 @@ fun TvBoxScreen(
 
     if (showSettingsDialog) {
         TvBoxSettingsDialog(
+            downloadManager = dm,
             onCloudDriveAuthUpdated = { repo.clearSpiderInstances() },
             subscriptions = subscriptions,
             activeSubId = activeSubId,
@@ -4652,6 +4663,7 @@ private fun TvBoxEpisodeRows(
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TvBoxSettingsDialog(
+    downloadManager: BrowserDownloadManager,
     onCloudDriveAuthUpdated: () -> Unit = {},
     subscriptions: List<TvBoxSubscription>,
     activeSubId: String,
@@ -4683,7 +4695,7 @@ private fun TvBoxSettingsDialog(
     var showCloudDriveLoginDialog by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     var cloudLoggedCount by remember { mutableIntStateOf(com.jaben.tools.data.TvBoxCloudDriveAuthManager.loggedInCount(ctx)) }
-    val bdm = remember { com.jaben.tools.data.BrowserDownloadManager.getInstance(ctx) }
+    val bdm = downloadManager
     var maxConcurrentDownloads by remember { mutableIntStateOf(bdm.getMaxConcurrentDownloads()) }
 
     ModalBottomSheet(

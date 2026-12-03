@@ -61,6 +61,7 @@ struct TvBoxView: View {
     @State private var isBuffering = false
     @State private var userPaused = false
     @State private var currentTimeSec: Double = 0
+    @State private var lastProgressSaveAt: Date = .distantPast
     @State private var durationSec: Double = 0
     @State private var playbackRate: Float = 1.0
     @State private var showPlayerControls = true
@@ -376,7 +377,21 @@ struct TvBoxView: View {
         guard selectedDetail != nil else { return }
         if !isBarSeeking && !isHorizontalDragging {
             let t = player.currentTime().seconds
-            if t.isFinite && t >= 0 { currentTimeSec = t }
+            if t.isFinite && t >= 0 {
+                currentTimeSec = t
+                if t > 3.0, let detail = selectedDetail,
+                   Date().timeIntervalSince(lastProgressSaveAt) >= 4.0,
+                   let ep = detail.playLines[safe: currentLineIndex]?.episodes[safe: currentEpisodeIndex] {
+                    lastProgressSaveAt = Date()
+                    repo.saveEpisodeProgress(vodName: detail.item.vodName, episodeName: ep.name, episodeIndex: currentEpisodeIndex, positionSec: t)
+                    repo.saveHistory(TvBoxWatchHistory(
+                        siteKey: detail.item.siteKey, siteName: detail.item.siteName,
+                        vodId: detail.item.vodId, vodName: detail.item.vodName, vodPic: detail.item.vodPic,
+                        episodeName: ep.name, lineIndex: currentLineIndex, episodeIndex: currentEpisodeIndex,
+                        positionSec: t, updatedAt: Date().timeIntervalSince1970
+                    ))
+                }
+            }
             if let dur = player.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
                 durationSec = dur
                 barSliderRatio = min(max(currentTimeSec / dur, 0), 1)
@@ -2473,7 +2488,22 @@ struct TvBoxView: View {
         }
     }
 
+    private func persistCurrentPlaybackProgress() {
+        let t = player.currentTime().seconds
+        let pos = (t.isFinite && t > 3.0) ? t : currentTimeSec
+        guard pos > 3.0, let detail = selectedDetail,
+              let ep = detail.playLines[safe: currentLineIndex]?.episodes[safe: currentEpisodeIndex] else { return }
+        repo.saveEpisodeProgress(vodName: detail.item.vodName, episodeName: ep.name, episodeIndex: currentEpisodeIndex, positionSec: pos)
+        repo.saveHistory(TvBoxWatchHistory(
+            siteKey: detail.item.siteKey, siteName: detail.item.siteName,
+            vodId: detail.item.vodId, vodName: detail.item.vodName, vodPic: detail.item.vodPic,
+            episodeName: ep.name, lineIndex: currentLineIndex, episodeIndex: currentEpisodeIndex,
+            positionSec: pos, updatedAt: Date().timeIntervalSince1970
+        ))
+    }
+
     private func resetPlayerState() {
+        persistCurrentPlaybackProgress()
         failoverTask?.cancel()
         failoverTask = nil
         activePlaybackToken = UUID()
@@ -2610,9 +2640,15 @@ struct TvBoxView: View {
             triedSiteKeys.insert(detail.item.siteKey)
         }
 
+        let effectiveSeekSec: Double
+        if !isAutoFailover && seekSec <= 0 {
+            effectiveSeekSec = repo.findSavedEpisodePosition(vodName: detail.item.vodName, episodeName: ep.name, episodeIndex: safeEp)
+        } else {
+            effectiveSeekSec = seekSec
+        }
         currentLineIndex = safeLine
         currentEpisodeIndex = safeEp
-        initialSeekSec = seekSec
+        initialSeekSec = effectiveSeekSec
 
         let token = UUID()
         activePlaybackToken = token
@@ -2621,7 +2657,7 @@ struct TvBoxView: View {
         let raw = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
         if isDirectMediaURL(raw) {
             sniffingURL = nil
-            loadStreamInPlayer(urlStr: raw, seekSec: seekSec)
+            loadStreamInPlayer(urlStr: raw, seekSec: effectiveSeekSec)
         } else {
             let prefix = parsedConfig?.parses.first(where: { $0.type == 0 || $0.type == 1 })?.url ?? activeSite?.playUrl ?? ""
             let target = (!prefix.isEmpty && !raw.hasPrefix(prefix)) ? "\(prefix)\(raw)" : raw
@@ -2641,7 +2677,7 @@ struct TvBoxView: View {
             siteKey: detail.item.siteKey, siteName: detail.item.siteName,
             vodId: detail.item.vodId, vodName: detail.item.vodName, vodPic: detail.item.vodPic,
             episodeName: ep.name, lineIndex: safeLine, episodeIndex: safeEp,
-            positionSec: seekSec, updatedAt: Date().timeIntervalSince1970
+            positionSec: effectiveSeekSec, updatedAt: Date().timeIntervalSince1970
         ))
 
         if detail.item.siteKey == "__local__" {

@@ -704,6 +704,52 @@ final class TvBoxRepository: ObservableObject {
         return try? parseTvBoxJSON(raw)
     }
 
+    private func normalizeVodTitleForProgress(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = s.range(of: "\\s*[（(\\[【][^）)\\]】]{1,20}[）)\\]】]\\s*$", options: .regularExpression) {
+            s.removeSubrange(range)
+        }
+        return s.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression).lowercased()
+    }
+
+    func saveEpisodeProgress(vodName: String, episodeName: String, episodeIndex: Int, positionSec: Double) {
+        let normTitle = normalizeVodTitleForProgress(vodName)
+        guard !normTitle.isEmpty, positionSec >= 3.0 else { return }
+        let cleanEp = episodeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var map = (defaults.dictionary(forKey: "tvbox_episode_progress_map") as? [String: Double]) ?? [:]
+        map["\(normTitle)::idx::\(episodeIndex)"] = positionSec
+        if !cleanEp.isEmpty {
+            map["\(normTitle)::name::\(cleanEp)"] = positionSec
+        }
+        if map.count > 400 {
+            let keysToDrop = Array(map.keys.prefix(map.count - 350))
+            for k in keysToDrop { map.removeValue(forKey: k) }
+        }
+        defaults.set(map, forKey: "tvbox_episode_progress_map")
+    }
+
+    func findSavedEpisodePosition(vodName: String, episodeName: String, episodeIndex: Int) -> Double {
+        let normTitle = normalizeVodTitleForProgress(vodName)
+        guard !normTitle.isEmpty else { return 0 }
+        let cleanEp = episodeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let map = defaults.dictionary(forKey: "tvbox_episode_progress_map") as? [String: Double] {
+            if !cleanEp.isEmpty, let byName = map["\(normTitle)::name::\(cleanEp)"], byName > 3.0 {
+                return byName
+            }
+            if let byIdx = map["\(normTitle)::idx::\(episodeIndex)"], byIdx > 3.0 {
+                return byIdx
+            }
+        }
+        if let hit = watchHistory.first(where: { h in
+            normalizeVodTitleForProgress(h.vodName) == normTitle &&
+                (h.episodeIndex == episodeIndex || (!cleanEp.isEmpty && h.episodeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == cleanEp)) &&
+                h.positionSec > 3.0
+        }) {
+            return hit.positionSec
+        }
+        return 0
+    }
+
     func saveHistory(_ record: TvBoxWatchHistory) {
         var list = watchHistory.filter { !($0.siteKey == record.siteKey && $0.vodId == record.vodId) }
         list.insert(record, at: 0)
