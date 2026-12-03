@@ -542,8 +542,6 @@ fun TvBoxScreen(
     var isSearching by remember { mutableStateOf(false) }
     var isProbingMetrics by remember { mutableStateOf(false) }
     var isShowingSearchResults by remember { mutableStateOf(false) }
-    val searchGridState = remember(activeSearchKeyword) { LazyGridState() }
-    var searchSelectedSiteKey by remember(activeSearchKeyword) { mutableStateOf("") }
     var tvSearchHistory by remember { mutableStateOf(repo.getSearchHistory()) }
     var showTvSearchHistory by remember { mutableStateOf(false) }
     val isImeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
@@ -569,6 +567,8 @@ fun TvBoxScreen(
     var showSearchLogDialog by remember { mutableStateOf(false) }
     var searchLogText by remember { mutableStateOf("") }
     var activeSearchKeyword by remember { mutableStateOf("") }
+    val searchGridState = remember(activeSearchKeyword) { LazyGridState() }
+    var searchSelectedSiteKey by remember(activeSearchKeyword) { mutableStateOf("") }
 
     var selectedDetail by remember { mutableStateOf<VodDetail?>(null) }
     var isLoadingDetail by remember { mutableStateOf(false) }
