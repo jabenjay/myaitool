@@ -17,6 +17,14 @@ struct TvBoxView: View {
     @State private var activeRepoEntry: TvBoxRepoEntry? = nil
     @State private var activeSite: TvBoxSite? = nil
     @State private var categories: [VodCategory] = []
+
+    private var orderedCategories: [VodCategory] {
+        guard !selectedCategoryId.isEmpty,
+              let sel = categories.first(where: { $0.typeId == selectedCategoryId }) else {
+            return categories
+        }
+        return [sel] + categories.filter { $0.typeId != selectedCategoryId }
+    }
     @State private var knownSitesByKey: [String: TvBoxSite] = [:]
     @State private var knownSitesByApi: [String: TvBoxSite] = [:]
     @State private var selectedCategoryId: String = ""
@@ -25,6 +33,7 @@ struct TvBoxView: View {
     @State private var isLoadingConfig = false
     @State private var isLoadingVod = false
     @State private var activeProbeTask: Task<Void, Never>? = nil
+    @State private var wallRefreshTriggeredToday = false
     @State private var isLoadingDetail = false
     @State private var configError: String? = nil
     @State private var vodMessage: String? = nil
@@ -583,7 +592,7 @@ struct TvBoxView: View {
 
                     if !categories.isEmpty {
                         Section("分类") {
-                            ForEach(categories) { cat in
+                            ForEach(orderedCategories) { cat in
                                 Button {
                                     selectCategory(cat)
                                 } label: {
@@ -792,7 +801,7 @@ struct TvBoxView: View {
                                         .clipShape(Capsule())
                                     }
                                 }
-                                ForEach(categories) { c in
+                                ForEach(orderedCategories) { c in
                                     Button {
                                         selectCategory(c)
                                     } label: {
@@ -1996,6 +2005,18 @@ struct TvBoxView: View {
             if let preferred { selectSite(preferred) }
             return
         }
+        if !preferFirstSite, let savedSite, let cached = repo.getCachedHomeWall(),
+           cached.siteKey == savedSite.key, !cached.items.isEmpty {
+            activeProbeTask?.cancel()
+            activeSite = savedSite
+            repo.saveActiveSiteKey(savedSite.key)
+            categories = cached.categories
+            selectedCategoryId = cached.selectedCategoryId
+            vodItems = cached.items
+            vodMessage = nil
+            isLoadingVod = false
+            return
+        }
         activeSite = savedSite ?? orderedHttpSites.first ?? preferred
         selectedCategoryId = ""
         activeProbeTask?.cancel()
@@ -2006,25 +2027,38 @@ struct TvBoxView: View {
 
             // 1. 优先尝试上次选中的站点；若加载成功则保留为默认，否则再从第一个站点开始探测
             if let savedSite {
+                let rememberedCatId = repo.savedSiteCategoryId(siteKey: savedSite.key)
                 if savedSite.isHttpDirectSupported {
                     if let (cats, items) = try? await repo.fetchHomeAndCategories(site: savedSite, timeout: 6.0),
                        !items.isEmpty {
                         activeSite = savedSite
                         repo.saveActiveSiteKey(savedSite.key)
                         categories = cats
-                        vodItems = items
+                        let validRemembered = !rememberedCatId.isEmpty && cats.contains(where: { $0.typeId == rememberedCatId })
+                        let finalCatId = validRemembered ? rememberedCatId : ""
+                        selectedCategoryId = finalCatId
+                        var finalItems = items
+                        if validRemembered {
+                            let catItems = await repo.fetchCategoryPage(site: savedSite, typeId: finalCatId, page: 1)
+                            if !catItems.isEmpty { finalItems = catItems }
+                        }
+                        vodItems = finalItems
                         vodMessage = nil
+                        repo.saveCachedHomeWall(site: savedSite, selectedCategoryId: finalCatId, categories: cats, items: finalItems, isDoubanFallback: false)
                         matched = true
                     }
                 } else {
-                    let hot = await repo.fetchDoubanHot(type: "tv")
+                    let doubanCat = (rememberedCatId == "movie" || rememberedCatId == "tv") ? rememberedCatId : "tv"
+                    let hot = await repo.fetchDoubanHot(type: doubanCat)
                     if !hot.isEmpty {
+                        let fallbackCats = [VodCategory(typeId: "tv", typeName: "热门剧集"), VodCategory(typeId: "movie", typeName: "热门电影")]
                         activeSite = savedSite
                         repo.saveActiveSiteKey(savedSite.key)
-                        categories = [VodCategory(typeId: "tv", typeName: "热门剧集"), VodCategory(typeId: "movie", typeName: "热门电影")]
-                        selectedCategoryId = "tv"
+                        categories = fallbackCats
+                        selectedCategoryId = doubanCat
                         vodItems = hot
-                        vodMessage = "当前站点「\(savedSite.name)」为插件扩展源；下方展示热门片单，点击影片可聚合搜索站内可直连片源。"
+                        vodMessage = nil
+                        repo.saveCachedHomeWall(site: savedSite, selectedCategoryId: doubanCat, categories: fallbackCats, items: hot, isDoubanFallback: true)
                         matched = true
                     }
                 }
@@ -2057,6 +2091,7 @@ struct TvBoxView: View {
                         categories = winner.2
                         vodItems = winner.3
                         vodMessage = nil
+                        repo.saveCachedHomeWall(site: winner.1, selectedCategoryId: "", categories: winner.2, items: winner.3, isDoubanFallback: false)
                         matched = true
                         break
                     }
@@ -2085,7 +2120,8 @@ struct TvBoxView: View {
     private func selectSite(_ site: TvBoxSite) {
         activeSite = site
         repo.saveActiveSiteKey(site.key)
-        selectedCategoryId = ""
+        let rememberedCatId = repo.savedSiteCategoryId(siteKey: site.key)
+        selectedCategoryId = rememberedCatId
         Task {
             isLoadingVod = true
             vodMessage = nil
@@ -2093,31 +2129,107 @@ struct TvBoxView: View {
                 do {
                     let (cats, items) = try await repo.fetchHomeAndCategories(site: site)
                     categories = cats
-                    vodItems = items
-                    if items.isEmpty { vodMessage = "该站点暂无返回影片，可尝试搜索或切换站点" }
+                    let validRemembered = !rememberedCatId.isEmpty && cats.contains(where: { $0.typeId == rememberedCatId })
+                    let finalCatId = validRemembered ? rememberedCatId : ""
+                    selectedCategoryId = finalCatId
+                    var finalItems = items
+                    if validRemembered {
+                        let catItems = await repo.fetchCategoryPage(site: site, typeId: finalCatId, page: 1)
+                        if !catItems.isEmpty { finalItems = catItems }
+                    }
+                    vodItems = finalItems
+                    if finalItems.isEmpty {
+                        vodMessage = "该站点暂无返回影片，可尝试搜索或切换站点"
+                    } else {
+                        repo.saveCachedHomeWall(site: site, selectedCategoryId: finalCatId, categories: cats, items: finalItems, isDoubanFallback: false)
+                    }
                 } catch {
                     categories = []
                     vodItems = []
                     vodMessage = error.localizedDescription
                 }
             } else {
-                categories = [VodCategory(typeId: "tv", typeName: "热门剧集"), VodCategory(typeId: "movie", typeName: "热门电影")]
-                selectedCategoryId = "tv"
-                vodItems = await repo.fetchDoubanHot(type: "tv")
-                vodMessage = "当前站点「\(site.name)」为插件扩展源；下方展示热门片单，点击影片可聚合搜索站内可直连片源。"
+                let fallbackCats = [VodCategory(typeId: "tv", typeName: "热门剧集"), VodCategory(typeId: "movie", typeName: "热门电影")]
+                let doubanCat = (rememberedCatId == "movie" || rememberedCatId == "tv") ? rememberedCatId : "tv"
+                categories = fallbackCats
+                selectedCategoryId = doubanCat
+                let hot = await repo.fetchDoubanHot(type: doubanCat)
+                vodItems = hot
+                vodMessage = nil
+                if !hot.isEmpty {
+                    repo.saveCachedHomeWall(site: site, selectedCategoryId: doubanCat, categories: fallbackCats, items: hot, isDoubanFallback: true)
+                }
             }
             isLoadingVod = false
         }
     }
 
+    private func triggerDailyWallBackgroundRefreshIfNeeded() {
+        guard !wallRefreshTriggeredToday else { return }
+        let cached = repo.getCachedHomeWall()
+        let today = repo.todayDateString()
+        if let cached, cached.lastRefreshDate == today {
+            wallRefreshTriggeredToday = true
+            return
+        }
+        guard let targetSite = activeSite else { return }
+        let targetCatId = selectedCategoryId
+        wallRefreshTriggeredToday = true
+        Task {
+            if targetSite.isAnySupported {
+                if !targetCatId.isEmpty && cached?.isDoubanFallback != true {
+                    let pageItems = await repo.fetchCategoryPage(site: targetSite, typeId: targetCatId, page: 1)
+                    if !pageItems.isEmpty {
+                        repo.saveCachedHomeWall(site: targetSite, selectedCategoryId: targetCatId, categories: categories, items: pageItems, isDoubanFallback: false, refreshDate: today)
+                        if activeSite?.key == targetSite.key {
+                            vodItems = pageItems
+                            vodMessage = nil
+                        }
+                    }
+                } else if let (cats, items) = try? await repo.fetchHomeAndCategories(site: targetSite), !items.isEmpty {
+                    let finalCats = cats.isEmpty ? categories : cats
+                    repo.saveCachedHomeWall(site: targetSite, selectedCategoryId: targetCatId, categories: finalCats, items: items, isDoubanFallback: false, refreshDate: today)
+                    if activeSite?.key == targetSite.key {
+                        categories = finalCats
+                        vodItems = items
+                        vodMessage = nil
+                    }
+                }
+            } else {
+                let doubanType = targetCatId.isEmpty ? "tv" : targetCatId
+                let hot = await repo.fetchDoubanHot(type: doubanType)
+                if !hot.isEmpty {
+                    let fallbackCats = [VodCategory(typeId: "tv", typeName: "热门剧集"), VodCategory(typeId: "movie", typeName: "热门电影")]
+                    repo.saveCachedHomeWall(site: targetSite, selectedCategoryId: doubanType, categories: fallbackCats, items: hot, isDoubanFallback: true, refreshDate: today)
+                    if activeSite?.key == targetSite.key {
+                        categories = fallbackCats
+                        vodItems = hot
+                        vodMessage = nil
+                    }
+                }
+            }
+        }
+    }
+
     private func selectCategory(_ cat: VodCategory) {
         selectedCategoryId = cat.typeId
+        if let site = activeSite {
+            repo.saveSiteCategoryId(siteKey: site.key, categoryId: cat.typeId)
+        }
         Task {
             isLoadingVod = true
             if activeSite?.isAnySupported == true, let site = activeSite {
-                vodItems = await repo.fetchCategoryPage(site: site, typeId: cat.typeId, page: 1)
+                let loaded = await repo.fetchCategoryPage(site: site, typeId: cat.typeId, page: 1)
+                vodItems = loaded
+                if !loaded.isEmpty {
+                    repo.saveCachedHomeWall(site: site, selectedCategoryId: cat.typeId, categories: categories, items: loaded, isDoubanFallback: false)
+                }
             } else {
-                vodItems = await repo.fetchDoubanHot(type: cat.typeId)
+                let loaded = await repo.fetchDoubanHot(type: cat.typeId)
+                vodItems = loaded
+                if let site = activeSite, !loaded.isEmpty {
+                    repo.saveCachedHomeWall(site: site, selectedCategoryId: cat.typeId, categories: categories, items: loaded, isDoubanFallback: true)
+                }
             }
             isLoadingVod = false
         }
@@ -2126,6 +2238,7 @@ struct TvBoxView: View {
     private func performSearch() {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        triggerDailyWallBackgroundRefreshIfNeeded()
         isSearchFocused = false
         showTvSearchHistory = false
         tvHistoryExpanded = false
@@ -2456,6 +2569,7 @@ struct TvBoxView: View {
     }
 
     private func playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekSec: Double, isAutoFailover: Bool = false) {
+        triggerDailyWallBackgroundRefreshIfNeeded()
         guard !detail.playLines.isEmpty else { return }
         var safeLine = min(max(0, lineIdx), detail.playLines.count - 1)
         if !isAutoFailover && lineIdx == 0 && detail.playLines.count > 1 {

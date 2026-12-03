@@ -496,11 +496,20 @@ fun TvBoxScreen(
     var isLoadingConfig by remember { mutableStateOf(false) }
     var configError by remember { mutableStateOf<String?>(null) }
 
+    val initialCachedWall = remember { repo.getCachedHomeWall() }
     var activeSite by remember { mutableStateOf<TvBoxSite?>(null) }
-    var categories by remember { mutableStateOf<List<VodCategory>>(emptyList()) }
-    var selectedCategoryId by remember { mutableStateOf("") }
-    var vodItems by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+    var categories by remember { mutableStateOf(initialCachedWall?.categories.orEmpty()) }
+    var selectedCategoryId by remember { mutableStateOf(initialCachedWall?.selectedCategoryId.orEmpty()) }
+    val orderedCategories = remember(categories, selectedCategoryId) {
+        if (selectedCategoryId.isBlank()) categories
+        else {
+            val sel = categories.firstOrNull { it.typeId == selectedCategoryId }
+            if (sel == null) categories else listOf(sel) + categories.filterNot { it.typeId == selectedCategoryId }
+        }
+    }
+    var vodItems by remember { mutableStateOf(initialCachedWall?.items.orEmpty()) }
     var isLoadingVod by remember { mutableStateOf(false) }
+    var wallRefreshTriggeredToday by remember { mutableStateOf(false) }
     var activeProbeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var vodMessage by remember { mutableStateOf<String?>(null) }
     var currentPage by remember { mutableIntStateOf(1) }
@@ -590,11 +599,59 @@ fun TvBoxScreen(
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
     var watchHistory by remember { mutableStateOf(repo.getWatchHistory()) }
 
+    fun triggerDailyWallBackgroundRefreshIfNeeded() {
+        if (wallRefreshTriggeredToday) return
+        val cached = repo.getCachedHomeWall()
+        val today = repo.todayDateString()
+        if (cached != null && cached.lastRefreshDate == today) {
+            wallRefreshTriggeredToday = true
+            return
+        }
+        val targetSite = activeSite ?: return
+        val targetCatId = selectedCategoryId
+        wallRefreshTriggeredToday = true
+        scope.launch {
+            if (targetSite.isAnySupported) {
+                val res = runCatching {
+                    if (targetCatId.isNotBlank() && cached?.isDoubanFallback != true) {
+                        val pageItems = repo.fetchCategoryPage(targetSite, targetCatId, 1)
+                        categories to pageItems
+                    } else {
+                        repo.fetchHomeAndCategories(targetSite, fastTimeout = false)
+                    }
+                }.getOrNull()
+                if (res != null && res.second.isNotEmpty()) {
+                    val (cats, items) = res
+                    val finalCats = if (cats.isNotEmpty()) cats else categories
+                    repo.saveCachedHomeWall(targetSite, targetCatId, finalCats, items, isDoubanFallback = false, refreshDate = today)
+                    if (activeSite?.key == targetSite.key) {
+                        categories = finalCats
+                        vodItems = items
+                        vodMessage = null
+                    }
+                }
+            } else {
+                val doubanType = targetCatId.ifBlank { "tv" }
+                val hot = runCatching { repo.fetchDoubanHot(doubanType) }.getOrDefault(emptyList())
+                if (hot.isNotEmpty()) {
+                    val finalCats = listOf(VodCategory("tv", "热门剧集"), VodCategory("movie", "热门电影"))
+                    repo.saveCachedHomeWall(targetSite, doubanType, finalCats, hot, isDoubanFallback = true, refreshDate = today)
+                    if (activeSite?.key == targetSite.key) {
+                        categories = finalCats
+                        vodItems = hot
+                        vodMessage = null
+                    }
+                }
+            }
+        }
+    }
+
     fun selectAndLoadSite(site: TvBoxSite?) {
         activeSite = site
         if (site == null) return
         repo.saveActiveSiteKey(site.key)
-        selectedCategoryId = ""
+        val rememberedCatId = repo.getSavedSiteCategoryId(site.key)
+        selectedCategoryId = rememberedCatId
         currentPage = 1
         scope.launch {
             isLoadingVod = true
@@ -602,21 +659,50 @@ fun TvBoxScreen(
             if (site.isAnySupported) {
                 val res = runCatching { repo.fetchHomeAndCategories(site) }
                 if (res.isSuccess) {
-                    val (cats, items) = res.getOrThrow()
+                    val (cats, homeItems) = res.getOrThrow()
                     categories = cats
-                    vodItems = items
-                    if (items.isEmpty()) vodMessage = "该站点暂无返回影片，可尝试搜索或切换站点"
+                    val validRemembered = rememberedCatId.isNotBlank() && cats.any { it.typeId == rememberedCatId }
+                    val finalCatId = if (validRemembered) rememberedCatId else ""
+                    selectedCategoryId = finalCatId
+                    val finalItems = if (validRemembered) {
+                        runCatching { repo.fetchCategoryPage(site, finalCatId, 1) }.getOrDefault(emptyList()).ifEmpty { homeItems }
+                    } else {
+                        homeItems
+                    }
+                    vodItems = finalItems
+                    if (finalItems.isEmpty()) {
+                        vodMessage = "该站点暂无返回影片，可尝试搜索或切换站点"
+                    } else {
+                        repo.saveCachedHomeWall(site, finalCatId, cats, finalItems, isDoubanFallback = false)
+                    }
                 } else {
-                    categories = emptyList()
-                    vodItems = emptyList()
-                    vodMessage = res.exceptionOrNull()?.message ?: "加载站点失败"
+                    val doubanCat = if (rememberedCatId == "movie" || rememberedCatId == "tv") rememberedCatId else "tv"
+                    val hot = runCatching { repo.fetchDoubanHot(doubanCat) }.getOrDefault(emptyList())
+                    if (hot.isNotEmpty()) {
+                        val fallbackCats = listOf(VodCategory("tv", "热门剧集"), VodCategory("movie", "热门电影"))
+                        categories = fallbackCats
+                        selectedCategoryId = doubanCat
+                        vodItems = hot
+                        vodMessage = null
+                        repo.saveCachedHomeWall(site, doubanCat, fallbackCats, hot, isDoubanFallback = true)
+                    } else {
+                        categories = emptyList()
+                        vodItems = emptyList()
+                        vodMessage = res.exceptionOrNull()?.message ?: "加载站点失败"
+                    }
                 }
             } else {
                 // 插件扩展源（如饭太硬内的 csp_*）：展示豆瓣热门片单，点击即可跨站搜索播放
-                categories = listOf(VodCategory("tv", "热门剧集"), VodCategory("movie", "热门电影"))
-                selectedCategoryId = "tv"
-                vodItems = repo.fetchDoubanHot("tv")
+                val fallbackCats = listOf(VodCategory("tv", "热门剧集"), VodCategory("movie", "热门电影"))
+                val doubanCat = if (rememberedCatId == "movie" || rememberedCatId == "tv") rememberedCatId else "tv"
+                categories = fallbackCats
+                selectedCategoryId = doubanCat
+                val hot = repo.fetchDoubanHot(doubanCat)
+                vodItems = hot
                 vodMessage = null
+                if (hot.isNotEmpty()) {
+                    repo.saveCachedHomeWall(site, doubanCat, fallbackCats, hot, isDoubanFallback = true)
+                }
             }
             isLoadingVod = false
         }
@@ -635,6 +721,20 @@ fun TvBoxScreen(
             selectAndLoadSite(preferred)
             return
         }
+        val cachedWall = repo.getCachedHomeWall()
+        if (!preferFirstSite && savedSite != null && cachedWall != null &&
+            cachedWall.siteKey == savedSite.key && cachedWall.items.isNotEmpty()
+        ) {
+            activeProbeJob?.cancel()
+            activeSite = savedSite
+            repo.saveActiveSiteKey(savedSite.key)
+            categories = cachedWall.categories
+            selectedCategoryId = cachedWall.selectedCategoryId
+            vodItems = cachedWall.items
+            vodMessage = null
+            isLoadingVod = false
+            return
+        }
         activeSite = savedSite ?: orderedHttpSites.firstOrNull() ?: preferred
         selectedCategoryId = ""
         currentPage = 1
@@ -646,25 +746,38 @@ fun TvBoxScreen(
 
             // 1. 优先尝试上次选中的站点；若加载成功则保留为默认，否则再从第一个站点开始探测
             if (savedSite != null) {
+                val rememberedCatId = repo.getSavedSiteCategoryId(savedSite.key)
                 if (savedSite.isHttpDirectSupported) {
                     val savedRes = runCatching { repo.fetchHomeAndCategories(savedSite, fastTimeout = false) }.getOrNull()
                     if (savedRes != null && savedRes.second.isNotEmpty()) {
                         activeSite = savedSite
                         repo.saveActiveSiteKey(savedSite.key)
                         categories = savedRes.first
-                        vodItems = savedRes.second
+                        val validRemembered = rememberedCatId.isNotBlank() && savedRes.first.any { it.typeId == rememberedCatId }
+                        val finalCatId = if (validRemembered) rememberedCatId else ""
+                        selectedCategoryId = finalCatId
+                        val finalItems = if (validRemembered) {
+                            runCatching { repo.fetchCategoryPage(savedSite, finalCatId, 1) }.getOrDefault(emptyList()).ifEmpty { savedRes.second }
+                        } else {
+                            savedRes.second
+                        }
+                        vodItems = finalItems
                         vodMessage = null
+                        repo.saveCachedHomeWall(savedSite, finalCatId, savedRes.first, finalItems, isDoubanFallback = false)
                         matched = true
                     }
                 } else {
-                    val hot = runCatching { repo.fetchDoubanHot("tv") }.getOrDefault(emptyList())
+                    val doubanCat = if (rememberedCatId == "movie" || rememberedCatId == "tv") rememberedCatId else "tv"
+                    val hot = runCatching { repo.fetchDoubanHot(doubanCat) }.getOrDefault(emptyList())
                     if (hot.isNotEmpty()) {
+                        val fallbackCats = listOf(VodCategory("tv", "热门剧集"), VodCategory("movie", "热门电影"))
                         activeSite = savedSite
                         repo.saveActiveSiteKey(savedSite.key)
-                        categories = listOf(VodCategory("tv", "热门剧集"), VodCategory("movie", "热门电影"))
-                        selectedCategoryId = "tv"
+                        categories = fallbackCats
+                        selectedCategoryId = doubanCat
                         vodItems = hot
                         vodMessage = null
+                        repo.saveCachedHomeWall(savedSite, doubanCat, fallbackCats, hot, isDoubanFallback = true)
                         matched = true
                     }
                 }
@@ -690,6 +803,7 @@ fun TvBoxScreen(
                         categories = cats
                         vodItems = items
                         vodMessage = null
+                        repo.saveCachedHomeWall(winner, "", cats, items, isDoubanFallback = false)
                         matched = true
                         break
                     }
@@ -832,6 +946,7 @@ fun TvBoxScreen(
     }
 
     fun playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekMs: Long = 0L, isAutoFailover: Boolean = false) {
+        triggerDailyWallBackgroundRefreshIfNeeded()
         val lines = detail.playLines
         if (lines.isEmpty()) return
         var safeLine = lineIdx.coerceIn(0, lines.lastIndex)
@@ -1178,6 +1293,7 @@ fun TvBoxScreen(
     fun performSearch(query: String) {
         val q = query.trim()
         if (q.isEmpty()) return
+        triggerDailyWallBackgroundRefreshIfNeeded()
         showTvSearchHistory = false
         tvHistoryExpanded = false
         focusManager.clearFocus()
@@ -2435,18 +2551,31 @@ fun TvBoxScreen(
                                         item {
                                             Text("分类", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                                         }
-                                        items(categories) { cat ->
+                                        items(orderedCategories) { cat ->
                                             val sel = selectedCategoryId == cat.typeId
                                             Surface(
                                                 onClick = {
                                                     selectedCategoryId = cat.typeId
                                                     currentPage = 1
+                                                    activeSite?.let { repo.saveSiteCategoryId(it.key, cat.typeId) }
                                                     scope.launch {
                                                         isLoadingVod = true
-                                                        if (activeSite?.isAnySupported == true) {
-                                                            vodItems = repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
+                                                        val loadedCatItems = if (activeSite?.isAnySupported == true) {
+                                                            repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
                                                         } else {
-                                                            vodItems = repo.fetchDoubanHot(cat.typeId)
+                                                            repo.fetchDoubanHot(cat.typeId)
+                                                        }
+                                                        vodItems = loadedCatItems
+                                                        activeSite?.let { s ->
+                                                            if (loadedCatItems.isNotEmpty()) {
+                                                                repo.saveCachedHomeWall(
+                                                                    s,
+                                                                    cat.typeId,
+                                                                    categories,
+                                                                    loadedCatItems,
+                                                                    isDoubanFallback = !s.isAnySupported
+                                                                )
+                                                            }
                                                         }
                                                         isLoadingVod = false
                                                     }
@@ -2673,18 +2802,31 @@ fun TvBoxScreen(
                                                 }
                                             }
                                         }
-                                        items(categories) { cat ->
+                                        items(orderedCategories) { cat ->
                                             FilterChip(
                                                 selected = selectedCategoryId == cat.typeId,
                                                 onClick = {
                                                     selectedCategoryId = cat.typeId
                                                     currentPage = 1
+                                                    activeSite?.let { repo.saveSiteCategoryId(it.key, cat.typeId) }
                                                     scope.launch {
                                                         isLoadingVod = true
-                                                        vodItems = if (activeSite?.isAnySupported == true) {
+                                                        val loadedCatItems = if (activeSite?.isAnySupported == true) {
                                                             repo.fetchCategoryPage(activeSite!!, cat.typeId, 1)
                                                         } else {
                                                             repo.fetchDoubanHot(cat.typeId)
+                                                        }
+                                                        vodItems = loadedCatItems
+                                                        activeSite?.let { s ->
+                                                            if (loadedCatItems.isNotEmpty()) {
+                                                                repo.saveCachedHomeWall(
+                                                                    s,
+                                                                    cat.typeId,
+                                                                    categories,
+                                                                    loadedCatItems,
+                                                                    isDoubanFallback = !s.isAnySupported
+                                                                )
+                                                            }
                                                         }
                                                         isLoadingVod = false
                                                     }

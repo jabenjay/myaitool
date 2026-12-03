@@ -187,8 +187,10 @@ class TvBoxSpiderManager(
     private suspend fun resolveExtString(rawExt: String, forceDownloadJson: Boolean = false): String {
         val t = rawExt.trim()
         val lower = t.lowercase()
+        val urlPath = runCatching { android.net.Uri.parse(t).path?.lowercase().orEmpty() }.getOrDefault("")
         if ((lower.startsWith("http://") || lower.startsWith("https://")) &&
-            (forceDownloadJson || lower.endsWith(".json") || lower.endsWith(".txt"))
+            (forceDownloadJson || lower.endsWith(".json") || lower.endsWith(".txt") ||
+                urlPath.endsWith(".json") || urlPath.endsWith(".txt"))
         ) {
             return runCatching {
                 String(downloadBytes(t, 6_000), Charsets.UTF_8)
@@ -233,11 +235,29 @@ class TvBoxSpiderManager(
         withContext(Dispatchers.IO) {
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
-                val raw = runCatching {
+                val hcMethod = runCatching {
                     inst.javaClass.getMethod("homeContent", Boolean::class.javaPrimitiveType)
-                        .invoke(inst, true) as? String
-                }.getOrNull().orEmpty()
-                val parsed = parseSpiderHomeResult(raw, site)
+                }.getOrNull()
+                val raw = runCatching { hcMethod?.invoke(inst, true) as? String }.getOrNull().orEmpty()
+                    .ifBlank { runCatching { hcMethod?.invoke(inst, false) as? String }.getOrNull().orEmpty() }
+                var parsed = parseSpiderHomeResult(raw, site)
+                if (parsed.second.isEmpty()) {
+                    val hvRaw = runCatching {
+                        inst.javaClass.getMethod("homeVideoContent").invoke(inst) as? String
+                    }.getOrNull().orEmpty()
+                    if (hvRaw.isNotBlank()) {
+                        val hvParsed = parseSpiderHomeResult(hvRaw, site)
+                        if (hvParsed.second.isNotEmpty()) {
+                            parsed = parsed.first.ifEmpty { hvParsed.first } to hvParsed.second
+                        }
+                    }
+                }
+                if (parsed.first.isNotEmpty() && parsed.second.isEmpty()) {
+                    val firstCatItems = categoryContent(site, configSpiderUrl, parsed.first.first().typeId, 1).orEmpty()
+                    if (firstCatItems.isNotEmpty()) {
+                        parsed = parsed.first to firstCatItems
+                    }
+                }
                 if (parsed.first.isNotEmpty() || parsed.second.isNotEmpty()) {
                     return@withContext parsed
                 }

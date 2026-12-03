@@ -232,10 +232,132 @@ class TvBoxRepository(context: Context) {
         prefs.edit().putString(KEY_SUBSCRIPTIONS, arr.toString()).apply()
     }
 
+    data class HomeWallCache(
+        val siteKey: String,
+        val siteName: String,
+        val selectedCategoryId: String,
+        val categories: List<VodCategory>,
+        val items: List<VodItem>,
+        val lastRefreshDate: String,
+        val isDoubanFallback: Boolean = false
+    )
+
+    fun todayDateString(): String {
+        return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date())
+    }
+
+    fun getCachedHomeWall(): HomeWallCache? {
+        val raw = prefs.getString("tvbox_home_wall_cache", null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val siteKey = obj.optString("siteKey")
+            if (siteKey.isBlank()) return null
+            val catsArr = obj.optJSONArray("categories") ?: JSONArray()
+            val cats = buildList {
+                for (i in 0 until catsArr.length()) {
+                    val c = catsArr.optJSONObject(i) ?: continue
+                    add(VodCategory(c.optString("typeId"), c.optString("typeName")))
+                }
+            }
+            val itemsArr = obj.optJSONArray("items") ?: JSONArray()
+            val items = buildList {
+                for (i in 0 until itemsArr.length()) {
+                    val it = itemsArr.optJSONObject(i) ?: continue
+                    add(
+                        VodItem(
+                            vodId = it.optString("vodId"),
+                            vodName = it.optString("vodName"),
+                            vodPic = it.optString("vodPic"),
+                            vodRemarks = it.optString("vodRemarks"),
+                            vodYear = it.optString("vodYear"),
+                            vodArea = it.optString("vodArea"),
+                            vodActor = it.optString("vodActor"),
+                            vodContent = it.optString("vodContent"),
+                            typeName = it.optString("typeName"),
+                            siteKey = it.optString("siteKey"),
+                            siteName = it.optString("siteName"),
+                            siteApi = it.optString("siteApi")
+                        )
+                    )
+                }
+            }
+            if (items.isEmpty()) return null
+            HomeWallCache(
+                siteKey = siteKey,
+                siteName = obj.optString("siteName"),
+                selectedCategoryId = obj.optString("selectedCategoryId"),
+                categories = cats,
+                items = items,
+                lastRefreshDate = obj.optString("lastRefreshDate"),
+                isDoubanFallback = obj.optBoolean("isDoubanFallback", false)
+            )
+        }.getOrNull()
+    }
+
+    fun saveCachedHomeWall(
+        site: TvBoxSite,
+        selectedCategoryId: String,
+        categories: List<VodCategory>,
+        items: List<VodItem>,
+        isDoubanFallback: Boolean = false,
+        refreshDate: String = todayDateString()
+    ) {
+        if (items.isEmpty()) return
+        runCatching {
+            val catsArr = JSONArray()
+            categories.forEach { c ->
+                catsArr.put(JSONObject().put("typeId", c.typeId).put("typeName", c.typeName))
+            }
+            val itemsArr = JSONArray()
+            items.take(60).forEach { it ->
+                itemsArr.put(
+                    JSONObject()
+                        .put("vodId", it.vodId)
+                        .put("vodName", it.vodName)
+                        .put("vodPic", it.vodPic)
+                        .put("vodRemarks", it.vodRemarks)
+                        .put("vodYear", it.vodYear)
+                        .put("vodArea", it.vodArea)
+                        .put("vodActor", it.vodActor)
+                        .put("vodContent", it.vodContent)
+                        .put("typeName", it.typeName)
+                        .put("siteKey", it.siteKey)
+                        .put("siteName", it.siteName)
+                        .put("siteApi", it.siteApi)
+                )
+            }
+            val root = JSONObject()
+                .put("siteKey", site.key)
+                .put("siteName", site.name)
+                .put("selectedCategoryId", selectedCategoryId)
+                .put("categories", catsArr)
+                .put("items", itemsArr)
+                .put("lastRefreshDate", refreshDate)
+                .put("isDoubanFallback", isDoubanFallback)
+            prefs.edit().putString("tvbox_home_wall_cache", root.toString()).apply()
+        }
+    }
+
     fun getSavedActiveSiteKey(): String = prefs.getString(KEY_ACTIVE_SITE_KEY, "").orEmpty()
 
     fun saveActiveSiteKey(key: String) {
         prefs.edit().putString(KEY_ACTIVE_SITE_KEY, key).apply()
+    }
+
+    fun getSavedSiteCategoryId(siteKey: String): String {
+        if (siteKey.isBlank()) return ""
+        val raw = prefs.getString("tvbox_site_category_map", null) ?: return ""
+        return runCatching { JSONObject(raw).optString(siteKey, "") }.getOrDefault("")
+    }
+
+    fun saveSiteCategoryId(siteKey: String, categoryId: String) {
+        if (siteKey.isBlank()) return
+        runCatching {
+            val raw = prefs.getString("tvbox_site_category_map", null)
+            val obj = if (!raw.isNullOrBlank()) JSONObject(raw) else JSONObject()
+            if (categoryId.isBlank()) obj.remove(siteKey) else obj.put(siteKey, categoryId)
+            prefs.edit().putString("tvbox_site_category_map", obj.toString()).apply()
+        }
     }
 
     fun getSavedActiveRepoUrl(): String = prefs.getString(KEY_ACTIVE_REPO_URL, "").orEmpty()

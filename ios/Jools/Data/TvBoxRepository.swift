@@ -547,12 +547,126 @@ final class TvBoxRepository: ObservableObject {
         return 0
     }
 
+    struct HomeWallCache {
+        let siteKey: String
+        let siteName: String
+        let selectedCategoryId: String
+        let categories: [VodCategory]
+        let items: [VodItem]
+        let lastRefreshDate: String
+        let isDoubanFallback: Bool
+    }
+
+    func todayDateString() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+
+    func getCachedHomeWall() -> HomeWallCache? {
+        guard let raw = defaults.string(forKey: "tvbox_home_wall_cache"),
+              let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let siteKey = obj["siteKey"] as? String, !siteKey.isEmpty else { return nil }
+        let catsArr = obj["categories"] as? [[String: Any]] ?? []
+        let cats = catsArr.compactMap { c -> VodCategory? in
+            guard let id = c["typeId"] as? String, let name = c["typeName"] as? String else { return nil }
+            return VodCategory(typeId: id, typeName: name)
+        }
+        let itemsArr = obj["items"] as? [[String: Any]] ?? []
+        let items = itemsArr.compactMap { it -> VodItem? in
+            guard let vid = it["vodId"] as? String, let vname = it["vodName"] as? String else { return nil }
+            return VodItem(
+                vodId: vid,
+                vodName: vname,
+                vodPic: it["vodPic"] as? String ?? "",
+                vodRemarks: it["vodRemarks"] as? String ?? "",
+                vodYear: it["vodYear"] as? String ?? "",
+                vodArea: it["vodArea"] as? String ?? "",
+                vodActor: it["vodActor"] as? String ?? "",
+                vodContent: it["vodContent"] as? String ?? "",
+                typeName: it["typeName"] as? String ?? "",
+                siteKey: it["siteKey"] as? String ?? "",
+                siteName: it["siteName"] as? String ?? "",
+                siteApi: it["siteApi"] as? String ?? ""
+            )
+        }
+        guard !items.isEmpty else { return nil }
+        return HomeWallCache(
+            siteKey: siteKey,
+            siteName: obj["siteName"] as? String ?? "",
+            selectedCategoryId: obj["selectedCategoryId"] as? String ?? "",
+            categories: cats,
+            items: items,
+            lastRefreshDate: obj["lastRefreshDate"] as? String ?? "",
+            isDoubanFallback: obj["isDoubanFallback"] as? Bool ?? false
+        )
+    }
+
+    func saveCachedHomeWall(
+        site: TvBoxSite,
+        selectedCategoryId: String,
+        categories: [VodCategory],
+        items: [VodItem],
+        isDoubanFallback: Bool = false,
+        refreshDate: String? = nil
+    ) {
+        guard !items.isEmpty else { return }
+        let catsArr: [[String: Any]] = categories.map { ["typeId": $0.typeId, "typeName": $0.typeName] }
+        let itemsArr: [[String: Any]] = items.prefix(60).map {
+            [
+                "vodId": $0.vodId,
+                "vodName": $0.vodName,
+                "vodPic": $0.vodPic,
+                "vodRemarks": $0.vodRemarks,
+                "vodYear": $0.vodYear,
+                "vodArea": $0.vodArea,
+                "vodActor": $0.vodActor,
+                "vodContent": $0.vodContent,
+                "typeName": $0.typeName,
+                "siteKey": $0.siteKey,
+                "siteName": $0.siteName,
+                "siteApi": $0.siteApi
+            ]
+        }
+        let root: [String: Any] = [
+            "siteKey": site.key,
+            "siteName": site.name,
+            "selectedCategoryId": selectedCategoryId,
+            "categories": catsArr,
+            "items": itemsArr,
+            "lastRefreshDate": refreshDate ?? todayDateString(),
+            "isDoubanFallback": isDoubanFallback
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: root),
+           let str = String(data: data, encoding: .utf8) {
+            defaults.set(str, forKey: "tvbox_home_wall_cache")
+        }
+    }
+
     func savedActiveSiteKey() -> String {
         defaults.string(forKey: activeSiteKey) ?? ""
     }
 
     func saveActiveSiteKey(_ key: String) {
         defaults.set(key, forKey: activeSiteKey)
+    }
+
+    func savedSiteCategoryId(siteKey: String) -> String {
+        guard !siteKey.isEmpty,
+              let map = defaults.dictionary(forKey: "tvbox_site_category_map") as? [String: String] else { return "" }
+        return map[siteKey] ?? ""
+    }
+
+    func saveSiteCategoryId(siteKey: String, categoryId: String) {
+        guard !siteKey.isEmpty else { return }
+        var map = (defaults.dictionary(forKey: "tvbox_site_category_map") as? [String: String]) ?? [:]
+        if categoryId.isEmpty {
+            map.removeValue(forKey: siteKey)
+        } else {
+            map[siteKey] = categoryId
+        }
+        defaults.set(map, forKey: "tvbox_site_category_map")
     }
 
     func savedActiveRepoUrl() -> String {
