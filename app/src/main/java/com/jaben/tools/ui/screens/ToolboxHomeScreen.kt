@@ -100,6 +100,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.ShoppingBag
@@ -332,14 +333,16 @@ fun ToolboxHomeScreen(
     var folderExitedToHome by remember { mutableStateOf(false) }
     var homeGridRootOrigin by remember { mutableStateOf(Offset.Zero) }
     var showStashedSheet by remember { mutableStateOf(false) }
-    var homeWeather by remember { mutableStateOf<HomeWeatherSnapshot?>(null) }
+    var homeWeather by remember { mutableStateOf<HomeWeatherSnapshot?>(loadCachedHomeWeather(context)) }
     var isLoadingWeather by remember { mutableStateOf(false) }
     var showWeatherDialog by remember { mutableStateOf(false) }
     var weatherRefreshTick by remember { mutableIntStateOf(0) }
+    var forceWeatherRefresh by remember { mutableStateOf(false) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
+        forceWeatherRefresh = true
         weatherRefreshTick++
     }
 
@@ -361,12 +364,18 @@ fun ToolboxHomeScreen(
     }
 
     LaunchedEffect(weatherRefreshTick) {
+        val force = forceWeatherRefresh
+        forceWeatherRefresh = false
+        if (!force && !shouldRefreshHomeWeather(context) && homeWeather != null) {
+            return@LaunchedEffect
+        }
         isLoadingWeather = true
         val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             fetchHomeWeatherSnapshot(context)
         }
         if (fetched != null) {
             homeWeather = fetched
+            saveCachedHomeWeather(context, fetched)
         }
         isLoadingWeather = false
     }
@@ -503,19 +512,52 @@ fun ToolboxHomeScreen(
                             } else {
                                 "🌤️ 点击查看当地天气"
                             }
-                            Text(
-                                text = label,
-                                fontSize = 12.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth(0.85f)
-                                    .clickable {
-                                        showWeatherDialog = true
-                                        if (homeWeather == null) weatherRefreshTick++
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth(0.85f)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clickable {
+                                            showWeatherDialog = true
+                                            if (homeWeather == null) {
+                                                forceWeatherRefresh = true
+                                                weatherRefreshTick++
+                                            }
+                                        }
+                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .clickable(enabled = !isLoadingWeather) {
+                                            forceWeatherRefresh = true
+                                            weatherRefreshTick++
+                                        }
+                                ) {
+                                    if (isLoadingWeather) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 1.6.dp,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "刷新天气",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
                                     }
-                            )
+                                }
+                            }
                         }
                     }
                 },
@@ -1643,7 +1685,7 @@ fun ToolboxHomeScreen(
         HomeWeatherForecastDialog(
             weather = homeWeather,
             isLoading = isLoadingWeather,
-            onRefresh = { weatherRefreshTick++ },
+            onRefresh = { forceWeatherRefresh = true; weatherRefreshTick++ },
             onDismiss = { showWeatherDialog = false }
         )
     }
@@ -2104,6 +2146,97 @@ private data class WeatherLocationCandidate(
     val lat: Double,
     val lon: Double
 )
+
+private fun shouldRefreshHomeWeather(context: Context): Boolean {
+    val prefs = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
+    val lastMs = prefs.getLong("weather_last_fetch_ms", 0L)
+    val hasCache = !prefs.getString("weather_cache_json", null).isNullOrBlank()
+    if (!hasCache) return true
+    return System.currentTimeMillis() - lastMs >= 60L * 60L * 1000L
+}
+
+private fun saveCachedHomeWeather(context: Context, snap: HomeWeatherSnapshot) {
+    runCatching {
+        val root = org.json.JSONObject().apply {
+            put("city", snap.city)
+            put("tempC", snap.tempC)
+            put("feelsLikeC", snap.feelsLikeC)
+            put("humidity", snap.humidity)
+            put("windKmh", snap.windKmh)
+            put("pressureHpa", snap.pressureHpa)
+            put("cloudCover", snap.cloudCover)
+            put("icon", snap.icon)
+            put("desc", snap.desc)
+            val arr = org.json.JSONArray()
+            snap.days.forEach { d ->
+                arr.put(org.json.JSONObject().apply {
+                    put("date", d.date)
+                    put("dayLabel", d.dayLabel)
+                    put("icon", d.icon)
+                    put("desc", d.desc)
+                    put("minC", d.minC)
+                    put("maxC", d.maxC)
+                    put("precipProb", d.precipProb)
+                    put("apparentMinC", d.apparentMinC)
+                    put("apparentMaxC", d.apparentMaxC)
+                    put("precipMm", d.precipMm)
+                    put("windMaxKmh", d.windMaxKmh)
+                    put("uvMax", d.uvMax)
+                    put("sunrise", d.sunrise)
+                    put("sunset", d.sunset)
+                })
+            }
+            put("days", arr)
+        }
+        context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE).edit()
+            .putString("weather_cache_json", root.toString())
+            .putLong("weather_last_fetch_ms", System.currentTimeMillis())
+            .apply()
+    }
+}
+
+private fun loadCachedHomeWeather(context: Context): HomeWeatherSnapshot? {
+    val raw = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
+        .getString("weather_cache_json", null)
+    if (raw.isNullOrBlank()) return null
+    return runCatching {
+        val o = org.json.JSONObject(raw)
+        val arr = o.optJSONArray("days") ?: org.json.JSONArray()
+        val days = buildList {
+            for (i in 0 until arr.length()) {
+                val d = arr.getJSONObject(i)
+                add(HomeWeatherDay(
+                    date = d.optString("date"),
+                    dayLabel = d.optString("dayLabel"),
+                    icon = d.optString("icon"),
+                    desc = d.optString("desc"),
+                    minC = d.optInt("minC"),
+                    maxC = d.optInt("maxC"),
+                    precipProb = d.optInt("precipProb"),
+                    apparentMinC = d.optInt("apparentMinC"),
+                    apparentMaxC = d.optInt("apparentMaxC"),
+                    precipMm = d.optDouble("precipMm", 0.0),
+                    windMaxKmh = d.optInt("windMaxKmh"),
+                    uvMax = d.optDouble("uvMax", 0.0),
+                    sunrise = d.optString("sunrise", "--:--"),
+                    sunset = d.optString("sunset", "--:--")
+                ))
+            }
+        }
+        HomeWeatherSnapshot(
+            city = o.optString("city"),
+            tempC = o.optInt("tempC"),
+            feelsLikeC = o.optInt("feelsLikeC"),
+            humidity = o.optInt("humidity"),
+            windKmh = o.optInt("windKmh"),
+            pressureHpa = o.optInt("pressureHpa", 1013),
+            cloudCover = o.optInt("cloudCover", 0),
+            icon = o.optString("icon"),
+            desc = o.optString("desc"),
+            days = days
+        )
+    }.getOrNull()
+}
 
 private fun saveCustomWeatherLocation(context: Context, name: String?, lat: Double?, lon: Double?) {
     val prefs = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE).edit()

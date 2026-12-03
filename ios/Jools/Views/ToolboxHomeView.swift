@@ -110,7 +110,7 @@ struct ToolboxHomeView: View {
     @FocusState private var isFolderTitleFocused: Bool
 
     @State private var showStashedSheet: Bool = false
-    @State private var homeWeather: HomeWeatherSnapshot? = nil
+    @State private var homeWeather: HomeWeatherSnapshot? = HomeWeatherFetcher.loadCached()
     @State private var isLoadingWeather: Bool = false
     @State private var showWeatherSheet: Bool = false
     @Environment(\.scenePhase) private var scenePhase
@@ -143,39 +143,60 @@ struct ToolboxHomeView: View {
                                     .lineLimit(1)
                                     .frame(maxWidth: UIScreen.main.bounds.width * 0.72, alignment: .leading)
                             } else {
-                                Button {
-                                    showWeatherSheet = true
-                                    if homeWeather == nil {
-                                        Task { await refreshHomeWeather() }
+                                HStack(spacing: 4) {
+                                    Button {
+                                        showWeatherSheet = true
+                                        if homeWeather == nil {
+                                            Task { await refreshHomeWeather(force: true) }
+                                        }
+                                    } label: {
+                                        if homeWeather == nil && isLoadingWeather {
+                                            HomeLocatingPulseLabel()
+                                        } else {
+                                            let label: String = {
+                                                if let w = homeWeather {
+                                                    let today = w.days.first
+                                                    let tempRange = today != nil ? "\(today!.minC)~\(today!.maxC)°C" : "\(w.tempC)°C"
+                                                    let cond: String = {
+                                                        if let t = today, t.desc != w.desc, !t.desc.isEmpty, !w.desc.isEmpty {
+                                                            return "\(w.desc)到\(t.desc)"
+                                                        }
+                                                        return w.desc
+                                                    }()
+                                                    return "\(w.icon) \(w.city) · \(tempRange) \(cond)"
+                                                }
+                                                return "🌤️ 点击查看当地天气"
+                                            }()
+                                            Text(label)
+                                                .font(.system(size: 12.5))
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                        }
                                     }
-                                } label: {
-                                    if homeWeather == nil && isLoadingWeather {
-                                        HomeLocatingPulseLabel()
-                                            .frame(maxWidth: UIScreen.main.bounds.width * 0.72, alignment: .leading)
-                                    } else {
-                                        let label: String = {
-                                            if let w = homeWeather {
-                                                let today = w.days.first
-                                                let tempRange = today != nil ? "\(today!.minC)~\(today!.maxC)°C" : "\(w.tempC)°C"
-                                                let cond: String = {
-                                                    if let t = today, t.desc != w.desc, !t.desc.isEmpty, !w.desc.isEmpty {
-                                                        return "\(w.desc)到\(t.desc)"
-                                                    }
-                                                    return w.desc
-                                                }()
-                                                return "\(w.icon) \(w.city) · \(tempRange) \(cond)"
+                                    .buttonStyle(.plain)
+
+                                    if !(homeWeather == nil && isLoadingWeather) {
+                                        Button {
+                                            Task { await refreshHomeWeather(force: true) }
+                                        } label: {
+                                            if isLoadingWeather {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                                    .frame(width: 18, height: 18)
+                                            } else {
+                                                Image(systemName: "arrow.clockwise")
+                                                    .font(.system(size: 11.5, weight: .medium))
+                                                    .foregroundColor(.secondary)
+                                                    .frame(width: 20, height: 20)
+                                                    .contentShape(Rectangle())
                                             }
-                                            return "🌤️ 点击查看当地天气"
-                                        }()
-                                        Text(label)
-                                            .font(.system(size: 12.5))
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                            .frame(maxWidth: UIScreen.main.bounds.width * 0.85, alignment: .leading)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(isLoadingWeather)
                                     }
                                 }
-                                .buttonStyle(.plain)
+                                .frame(maxWidth: UIScreen.main.bounds.width * 0.85, alignment: .leading)
                             }
                         }
 
@@ -401,7 +422,7 @@ struct ToolboxHomeView: View {
             HomeWeatherForecastSheet(
                 weather: homeWeather,
                 isLoading: isLoadingWeather,
-                onRefresh: { Task { await refreshHomeWeather() } }
+                onRefresh: { Task { await refreshHomeWeather(force: true) } }
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -751,12 +772,16 @@ struct ToolboxHomeView: View {
     }
 
     @MainActor
-    private func refreshHomeWeather() async {
+    private func refreshHomeWeather(force: Bool = false) async {
         guard !isLoadingWeather else { return }
+        if !force && !HomeWeatherFetcher.shouldRefresh() && homeWeather != nil {
+            return
+        }
         isLoadingWeather = true
         let fetched = await HomeWeatherFetcher.fetch()
         if let fetched {
             homeWeather = fetched
+            HomeWeatherFetcher.saveCached(fetched)
         }
         isLoadingWeather = false
     }
@@ -1297,7 +1322,7 @@ private struct HomeJiggleModifier: ViewModifier {
     }
 }
 
-private struct HomeWeatherDay: Identifiable {
+private struct HomeWeatherDay: Identifiable, Codable {
     let id: String
     let dayLabel: String
     let icon: String
@@ -1314,7 +1339,7 @@ private struct HomeWeatherDay: Identifiable {
     var sunset: String = "--:--"
 }
 
-private struct HomeWeatherSnapshot {
+private struct HomeWeatherSnapshot: Codable {
     let city: String
     let tempC: Int
     let feelsLikeC: Int
@@ -1328,6 +1353,28 @@ private struct HomeWeatherSnapshot {
 }
 
 private enum HomeWeatherFetcher {
+    private static let cacheDataKey = "jools_home_weather_cache_json"
+    private static let lastFetchTsKey = "jools_home_weather_last_fetch_ts"
+
+    static func shouldRefresh() -> Bool {
+        let ud = UserDefaults.standard
+        guard ud.data(forKey: cacheDataKey) != nil else { return true }
+        let last = ud.double(forKey: lastFetchTsKey)
+        return Date().timeIntervalSince1970 - last >= 3600
+    }
+
+    static func saveCached(_ snap: HomeWeatherSnapshot) {
+        if let data = try? JSONEncoder().encode(snap) {
+            let ud = UserDefaults.standard
+            ud.set(data, forKey: cacheDataKey)
+            ud.set(Date().timeIntervalSince1970, forKey: lastFetchTsKey)
+        }
+    }
+
+    static func loadCached() -> HomeWeatherSnapshot? {
+        guard let data = UserDefaults.standard.data(forKey: cacheDataKey) else { return nil }
+        return try? JSONDecoder().decode(HomeWeatherSnapshot.self, from: data)
+    }
     static func mapWmo(_ code: Int) -> (String, String) {
         switch code {
         case 0: return ("☀️", "晴")
