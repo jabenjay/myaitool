@@ -160,8 +160,8 @@ struct TvBoxView: View {
         TvBoxDownloadedTabView(
             items: videoDownloads,
             danmakuMgr: danmakuMgr,
-            danmakuVersion: danmakuCacheVersion,
             downloadMgr: downloadMgr,
+            danmakuVersion: danmakuCacheVersion,
             onPlayDownloaded: playDownloadedFolder,
             onPauseDownload: { item in downloadMgr.pauseDownload(item) },
             onResumeDownload: { item in downloadMgr.resumeDownload(item) },
@@ -3863,8 +3863,9 @@ private struct TvBoxEpisodeDownloadSheet: View {
                         )
                     }
                     if !comments.isEmpty {
+                        let fetchedComments = comments
                         await MainActor.run {
-                            mgr.saveLocalDanmaku(for: fileName, comments: comments)
+                            mgr.saveLocalDanmaku(for: fileName, comments: fetchedComments)
                         }
                         savedAny = true
                     }
