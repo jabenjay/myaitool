@@ -1,3 +1,3 @@
 # iOS 更新日志
 
-- 本次无新增代码改动，沿用上一版本更新内容（跨片源及本地视频自动续播进度记忆）。
+- **修复 iOS 编译错误**：修正 `BrowserDownloadManager.swift` 与 `UniversalDownloaderEngine.swift` 并发队列调度方法调用与参数签名（`launchDownloadTask` / `launchHttpTask`）。

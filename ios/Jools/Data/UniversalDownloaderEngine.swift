@@ -93,7 +93,7 @@ final class UniversalDownloaderEngine: ObservableObject {
     private let aria2UrlKey = "jools_aria2_rpc_url"
     private let aria2SecretKey = "jools_aria2_rpc_secret"
     private var activeTasks: [String: Task<Void, Never>] = [:]
-    private var pendingQueue: [String] = []
+    private var pendingQueue: [(String, URL?)] = []
 
     var maxConcurrentDownloads: Int {
         let v = UserDefaults.standard.integer(forKey: "udl_max_concurrent_downloads")
@@ -105,20 +105,20 @@ final class UniversalDownloaderEngine: ObservableObject {
         drainQueue()
     }
 
-    private func enqueueOrLaunchHttp(task: MultiDownloadTask) {
-        pendingQueue.removeAll { $0 == task.id }
+    private func enqueueOrLaunchHttp(task: MultiDownloadTask, customDirURL: URL?) {
+        pendingQueue.removeAll { $0.0 == task.id }
         if activeTasks.count < maxConcurrentDownloads {
-            enqueueOrLaunchHttp(task: task)
+            enqueueOrLaunchHttp(task: task, customDirURL: customDirURL)
         } else {
-            pendingQueue.append(task.id)
+            pendingQueue.append((task.id, customDirURL))
         }
     }
 
     private func drainQueue() {
         while activeTasks.count < maxConcurrentDownloads, !pendingQueue.isEmpty {
-            let nextId = pendingQueue.removeFirst()
+            let (nextId, dir) = pendingQueue.removeFirst()
             if let nextTask = tasks.first(where: { $0.id == nextId && $0.status == .downloading }) {
-                launchHttpTask(task: nextTask)
+                launchHttpTask(nextTask, customDirURL: dir)
             }
         }
     }
@@ -282,8 +282,10 @@ final class UniversalDownloaderEngine: ObservableObject {
     }
 
     func pauseTask(id: String) {
+        pendingQueue.removeAll { $0.0 == id }
         activeTasks[id]?.cancel()
         activeTasks.removeValue(forKey: id)
+        drainQueue()
         if let idx = tasks.firstIndex(where: { $0.id == id }) {
             if tasks[idx].status == .downloading {
                 tasks[idx].status = .paused
@@ -301,7 +303,7 @@ final class UniversalDownloaderEngine: ObservableObject {
         tasks[idx].speedBytesPerSec = 0
         let t = tasks[idx]
         saveTasks()
-        launchHttpTask(t, customDirURL: nil)
+        enqueueOrLaunchHttp(task: t, customDirURL: nil)
     }
 
     func removeTask(id: String, deleteLocalFile: Bool = false) {
@@ -309,8 +311,10 @@ final class UniversalDownloaderEngine: ObservableObject {
            let localURL = resolvedLocalURL(for: target) {
             try? fm.removeItem(at: localURL)
         }
+        pendingQueue.removeAll { $0.0 == id }
         activeTasks[id]?.cancel()
         activeTasks.removeValue(forKey: id)
+        drainQueue()
         let partDir = fm.temporaryDirectory.appendingPathComponent("udl_\(id)", isDirectory: true)
         try? fm.removeItem(at: partDir)
         tasks.removeAll { $0.id == id }

@@ -124,7 +124,7 @@ final class BrowserDownloadManager: ObservableObject {
     private func enqueueOrLaunch(item: BrowserDownloadItem, customSaveDir: URL?) {
         pendingQueue.removeAll { $0.0 == item.id }
         if activeTasks.count < maxConcurrentDownloads {
-            enqueueOrLaunch(item: item, customSaveDir: customSaveDir)
+            launchDownloadTask(item: item, customDirURL: customSaveDir)
         } else {
             pendingQueue.append((item.id, customSaveDir))
         }
@@ -135,7 +135,7 @@ final class BrowserDownloadManager: ObservableObject {
             let (nextId, dir) = pendingQueue.removeFirst()
             if let nextItem = items.first(where: { $0.id == nextId && $0.status == .downloading }),
                !pausedIds.contains(nextId) {
-                launchTask(item: nextItem, customSaveDir: dir)
+                launchDownloadTask(item: nextItem, customDirURL: dir)
             }
         }
     }
@@ -277,13 +277,15 @@ final class BrowserDownloadManager: ObservableObject {
         )
         items.insert(item, at: 0)
         saveMeta()
-        launchDownloadTask(item: item, customDirURL: customDirURL)
+        enqueueOrLaunch(item: item, customSaveDir: customDirURL)
     }
 
     func pauseDownload(_ item: BrowserDownloadItem) {
         pausedIds.insert(item.id)
+        pendingQueue.removeAll { $0.0 == item.id }
         activeTasks[item.id]?.cancel()
         activeTasks.removeValue(forKey: item.id)
+        drainQueue()
         if let idx = items.firstIndex(where: { $0.id == item.id }) {
             items[idx].status = .paused
             items[idx].speedBytesPerSec = 0
@@ -299,7 +301,7 @@ final class BrowserDownloadManager: ObservableObject {
         items[idx].errorMessage = nil
         items[idx].speedBytesPerSec = 0
         saveMeta()
-        launchDownloadTask(item: items[idx], customDirURL: nil)
+        enqueueOrLaunch(item: items[idx], customSaveDir: nil)
     }
 
     func retryDownload(_ item: BrowserDownloadItem) {
