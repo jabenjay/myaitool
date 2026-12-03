@@ -751,7 +751,7 @@ struct TvBoxView: View {
                                 }
                             }
                         }
-                        .frame(maxHeight: min(CGFloat(tvSearchHistory.count) * 37.0, 5.0 * 37.0))
+                        .frame(height: min(CGFloat(tvSearchHistory.count) * 38.0, 5.0 * 38.0))
                         .background(Color(.secondarySystemBackground))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }

@@ -153,6 +153,7 @@ struct ToolboxHomeView: View {
                                         if homeWeather == nil && isLoadingWeather {
                                             HomeLocatingPulseLabel()
                                         } else {
+                                            let availW = max(UIScreen.main.bounds.width - 110.0, 140.0)
                                             let label: String = {
                                                 if let w = homeWeather {
                                                     let today = w.days.first
@@ -163,7 +164,20 @@ struct ToolboxHomeView: View {
                                                         }
                                                         return w.desc
                                                     }()
-                                                    return "\(w.icon) \(w.city) · \(tempRange) \(cond)"
+                                                    let fullText = "\(w.icon) \(w.city) · \(tempRange) \(cond)"
+                                                    let noIconText = "\(w.city) · \(tempRange) \(cond)"
+                                                    let districtOnly: String = {
+                                                        let parts = w.city.split(separator: " ")
+                                                        if parts.count > 1, let last = parts.last { return String(last) }
+                                                        return w.city
+                                                    }()
+                                                    let noCityText = "\(districtOnly) · \(tempRange) \(cond)"
+                                                    let font = UIFont.systemFont(ofSize: 12.5)
+                                                    for cand in [fullText, noIconText, noCityText] {
+                                                        let wPx = (cand as NSString).size(withAttributes: [.font: font]).width
+                                                        if wPx <= availW { return cand }
+                                                    }
+                                                    return noCityText
                                                 }
                                                 return "🌤️ 点击查看当地天气"
                                             }()
@@ -196,7 +210,7 @@ struct ToolboxHomeView: View {
                                         .disabled(isLoadingWeather)
                                     }
                                 }
-                                .frame(maxWidth: UIScreen.main.bounds.width * 0.85, alignment: .leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
 

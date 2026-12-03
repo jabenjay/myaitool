@@ -57,6 +57,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -501,39 +504,55 @@ fun ToolboxHomeScreen(
                                 )
                             }
                         } else {
-                            val label = if (w != null) {
-                                val today = w.days.firstOrNull()
-                                val tempRange = if (today != null) "${today.minC}~${today.maxC}°C" else "${w.tempC}°C"
-                                val cond = if (today != null && today.desc != w.desc && today.desc.isNotBlank() && w.desc.isNotBlank()) {
-                                    "${w.desc}到${today.desc}"
+                            val textMeasurer = rememberTextMeasurer()
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                val density = androidx.compose.ui.platform.LocalDensity.current
+                                val availTextPx = with(density) { (maxWidth - 28.dp).coerceAtLeast(40.dp).toPx() }
+                                val label = if (w != null) {
+                                    val today = w.days.firstOrNull()
+                                    val tempRange = if (today != null) "${today.minC}~${today.maxC}°C" else "${w.tempC}°C"
+                                    val cond = if (today != null && today.desc != w.desc && today.desc.isNotBlank() && w.desc.isNotBlank()) {
+                                        "${w.desc}到${today.desc}"
+                                    } else {
+                                        w.desc
+                                    }
+                                    val fullText = "${w.icon} ${w.city} · $tempRange $cond"
+                                    val noIconText = "${w.city} · $tempRange $cond"
+                                    val districtOnly = if (w.city.contains(" ")) {
+                                        w.city.substringAfterLast(" ").trim().ifBlank { w.city }
+                                    } else {
+                                        w.city
+                                    }
+                                    val noCityText = "$districtOnly · $tempRange $cond"
+                                    val style = TextStyle(fontSize = 12.5.sp)
+                                    val candidates = listOf(fullText, noIconText, noCityText)
+                                    candidates.firstOrNull { cand ->
+                                        textMeasurer.measure(cand, style = style, maxLines = 1).size.width <= availTextPx
+                                    } ?: noCityText
                                 } else {
-                                    w.desc
+                                    "🌤️ 点击查看当地天气"
                                 }
-                                "${w.icon} ${w.city} · $tempRange $cond"
-                            } else {
-                                "🌤️ 点击查看当地天气"
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.fillMaxWidth(0.85f)
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .clickable {
-                                            showWeatherDialog = true
-                                            if (homeWeather == null) {
-                                                forceWeatherRefresh = true
-                                                weatherRefreshTick++
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clickable {
+                                                showWeatherDialog = true
+                                                if (homeWeather == null) {
+                                                    forceWeatherRefresh = true
+                                                    weatherRefreshTick++
+                                                }
                                             }
-                                        }
-                                )
+                                    )
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
@@ -557,6 +576,7 @@ fun ToolboxHomeScreen(
                                             modifier = Modifier.size(14.dp)
                                         )
                                     }
+                                }
                                 }
                             }
                         }
@@ -2638,83 +2658,96 @@ private fun HomeWeatherForecastDialog(
                 }
             } else {
                 val today = weather.days.firstOrNull()
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(weather.icon, fontSize = 32.sp)
-                                Text("${weather.tempC}°C", fontSize = 27.sp, fontWeight = FontWeight.Bold)
-                                Text(weather.desc, fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (today != null) {
-                                Text(
-                                    text = "今日 ${today.minC}~${today.maxC}°C",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        Text(
-                            text = "体感 ${weather.feelsLikeC}°C · 湿度 ${weather.humidity}% · 风速 ${weather.windKmh} km/h",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (today != null) {
-                            Text(
-                                text = "紫外线 UV ${String.format(java.util.Locale.US, "%.1f", today.uvMax)} · 降水 ${today.precipProb}% (${String.format(java.util.Locale.US, "%.1f", today.precipMm)} mm)",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "气压 ${weather.pressureHpa} hPa · 云量 ${weather.cloudCover}% · 日出 ${today.sunrise} / 日落 ${today.sunset}",
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                            )
-                        }
-                    }
-                }
                 var expandedDayDate by remember { mutableStateOf<String?>(null) }
-                Text("最近 15 天预报", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                val weatherListScrollState = rememberScrollState()
-                val antiSheetJitterConnection = remember {
+                val listState = rememberLazyListState()
+                val smoothSheetConnection = remember(listState) {
                     object : NestedScrollConnection {
                         override fun onPostScroll(
                             consumed: Offset,
                             available: Offset,
                             source: NestedScrollSource
                         ): Offset {
-                            return if (available.y < 0f) Offset(0f, available.y) else Offset.Zero
+                            if (available.y < 0f) return Offset(0f, available.y)
+                            val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                            return if (!atTop && available.y > 0f) Offset(0f, available.y) else Offset.Zero
                         }
 
                         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                            return if (available.y < 0f) Velocity(0f, available.y) else Velocity.Zero
+                            if (available.y < 0f) return Velocity(0f, available.y)
+                            val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                            return if (!atTop && available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
                         }
                     }
                 }
-                Column(
+                LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                        .nestedScroll(antiSheetJitterConnection)
-                        .verticalScroll(weatherListScrollState),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .heightIn(max = 560.dp)
+                        .nestedScroll(smoothSheetConnection),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    weather.days.forEach { day ->
+                    item(key = "today_summary") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(weather.icon, fontSize = 32.sp)
+                                        Text("${weather.tempC}°C", fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                                        Text(weather.desc, fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (today != null) {
+                                        Text(
+                                            text = "今日 ${today.minC}~${today.maxC}°C",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "体感 ${weather.feelsLikeC}°C · 湿度 ${weather.humidity}% · 风速 ${weather.windKmh} km/h",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (today != null) {
+                                    Text(
+                                        text = "紫外线 UV ${String.format(java.util.Locale.US, "%.1f", today.uvMax)} · 降水 ${today.precipProb}% (${String.format(java.util.Locale.US, "%.1f", today.precipMm)} mm)",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "气压 ${weather.pressureHpa} hPa · 云量 ${weather.cloudCover}% · 日出 ${today.sunrise} / 日落 ${today.sunset}",
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "forecast_header") {
+                        Text(
+                            text = "最近 15 天预报",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(weather.days, key = { it.date }) { day ->
                         val isDayExpanded = expandedDayDate == day.date
                         Surface(
                             shape = RoundedCornerShape(10.dp),
