@@ -40,6 +40,28 @@ final class AppUpdateChecker {
     static let repoURL = "https://github.com/jabenjay/myaitool"
     private static let releasesAPI = "https://api.github.com/repos/jabenjay/myaitool/releases?per_page=20"
     private static let channelKey = "update_channel"
+    private static let ignoredVersionKey = "ignored_update_version"
+
+    private static func normalizeVersionKey(_ version: String) -> String {
+        var trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            trimmed.removeFirst()
+        }
+        return trimmed.lowercased()
+    }
+
+    static func ignoreVersion(_ version: String) {
+        let key = normalizeVersionKey(version)
+        guard !key.isEmpty else { return }
+        UserDefaults.standard.set(key, forKey: ignoredVersionKey)
+    }
+
+    static func isVersionIgnored(_ version: String) -> Bool {
+        let key = normalizeVersionKey(version)
+        guard !key.isEmpty else { return false }
+        let saved = UserDefaults.standard.string(forKey: ignoredVersionKey) ?? ""
+        return !saved.isEmpty && saved == key
+    }
 
     static var currentVersionName: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"

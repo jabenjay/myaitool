@@ -768,10 +768,38 @@ fun LegadoReaderScreen(
                     }
 
                     if (isSearching || isSyncingSources) {
+                        var showSlowHint by remember(isSearching, isSyncingSources) { mutableStateOf(false) }
+                        LaunchedEffect(isSearching, isSyncingSources) {
+                            if (isSearching && !isSyncingSources) {
+                                showSlowHint = false
+                                while (true) {
+                                    kotlinx.coroutines.delay(2500L)
+                                    showSlowHint = !showSlowHint
+                                }
+                            } else {
+                                showSlowHint = false
+                            }
+                        }
+                        val loadingHint = when {
+                            isSyncingSources -> "正在拉取书源订阅..."
+                            showSlowHint -> "书源越多搜索速度越慢，但结果可能更全"
+                            else -> "正在搜索各书源..."
+                        }
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(horizontal = 24.dp)
+                            ) {
                                 CircularProgressIndicator()
-                                Text(if (isSyncingSources) "正在拉取书源订阅..." else "正在搜索各书源...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                AnimatedContent(targetState = loadingHint, label = "legado_search_hint") { hint ->
+                                    Text(
+                                        text = hint,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    )
+                                }
                             }
                         }
                     } else if (searchResults.isEmpty()) {

@@ -298,7 +298,7 @@ fun PocketToolboxApp(
     LaunchedEffect(Unit) {
         pendingNotices = RemoteNoticeManager.checkPendingNotices(context)
         val res = AppUpdateChecker.checkLatestRelease(context, proxyManager.activeJavaProxy())
-        if (res is UpdateCheckResult.UpdateAvailable) {
+        if (res is UpdateCheckResult.UpdateAvailable && !AppUpdateChecker.isVersionIgnored(context, res.latestVersion)) {
             startupUpdateInfo = res
         }
     }

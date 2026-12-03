@@ -138,7 +138,9 @@ struct MainTabView: View {
                 }
             }
             let upd = await AppUpdateChecker.checkLatestRelease()
-            if case .updateAvailable = upd { startupUpdate = upd }
+            if case let .updateAvailable(_, lat, _, _, _) = upd, !AppUpdateChecker.isVersionIgnored(lat) {
+                startupUpdate = upd
+            }
         }
         .fullScreenCover(item: $startupUpdate) { upd in
             if case let .updateAvailable(cur, lat, name, notes, dl) = upd {

@@ -58,6 +58,29 @@ object AppUpdateChecker {
     private const val RELEASES_LIST_API = "https://api.github.com/repos/jabenjay/myaitool/releases?per_page=20"
     private const val PREFS_NAME = "jools_update_prefs"
     private const val KEY_CHANNEL = "update_channel"
+    private const val KEY_IGNORED_VERSION = "ignored_update_version"
+
+    private fun normalizeVersionKey(version: String): String {
+        return version.trim().removePrefix("v").removePrefix("V").lowercase()
+    }
+
+    fun ignoreVersion(context: Context, version: String) {
+        val key = normalizeVersionKey(version)
+        if (key.isBlank()) return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_IGNORED_VERSION, key)
+            .apply()
+    }
+
+    fun isVersionIgnored(context: Context, version: String): Boolean {
+        val key = normalizeVersionKey(version)
+        if (key.isBlank()) return false
+        val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_IGNORED_VERSION, "")
+            .orEmpty()
+        return saved.isNotBlank() && saved == key
+    }
 
     fun getSelectedChannel(context: Context): UpdateChannel {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

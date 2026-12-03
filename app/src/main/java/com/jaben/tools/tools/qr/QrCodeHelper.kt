@@ -330,13 +330,14 @@ object QrCodeHelper {
             else -> lines.joinToString("\n").toByteArray(Charsets.UTF_8)
         }
         return runCatching {
-            val uri = com.jaben.tools.data.OutputStorageHelper.saveStream(
-                context = context,
-                subFolder = com.jaben.tools.data.OutputStorageHelper.SUB_FILES,
-                fileName = "batch_scan_$ts.$ext",
-                mimeType = mime
-            ) { out ->
-                out.write(bytes)
+            val uri = bytes.inputStream().use { input ->
+                com.jaben.tools.data.OutputStorageHelper.saveStream(
+                    context = context,
+                    subFolder = com.jaben.tools.data.OutputStorageHelper.SUB_FILES,
+                    fileName = "batch_scan_$ts.$ext",
+                    mimeType = mime,
+                    inputStream = input
+                )
             }
             uri != null
         }.getOrDefault(false)

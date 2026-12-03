@@ -439,7 +439,7 @@ struct LegadoReaderView: View {
 
             if isSearching || isSyncingSources {
                 Spacer()
-                ProgressView(isSyncingSources ? "正在同步书源..." : "正在搜索书源...")
+                LegadoSearchLoadingView(isSyncingSources: isSyncingSources)
                 Spacer()
             } else if searchResults.isEmpty {
                 hotRankSection
@@ -1761,6 +1761,41 @@ private struct SmartCoverThumbView: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(6)
+        }
+    }
+}
+
+private struct LegadoSearchLoadingView: View {
+    let isSyncingSources: Bool
+    @State private var showSlowHint = false
+
+    private var hintText: String {
+        if isSyncingSources { return "正在同步书源..." }
+        return showSlowHint ? "书源越多搜索速度越慢，但结果可能更全" : "正在搜索各书源..."
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+            Text(hintText)
+                .font(.system(size: 13))
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+                .id(hintText)
+                .transition(.opacity)
+        }
+        .animation(.easeInOut(duration: 0.25), value: hintText)
+        .task(id: isSyncingSources) {
+            showSlowHint = false
+            guard !isSyncingSources else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard !Task.isCancelled else { break }
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    showSlowHint.toggle()
+                }
+            }
         }
     }
 }

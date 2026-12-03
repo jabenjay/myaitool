@@ -18,27 +18,44 @@ struct UpdateSheet: View {
                 .onTapGesture { dismiss() }
 
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .fill(Color.accentColor.opacity(0.14))
-                            .frame(width: 38, height: 38)
+                            .frame(width: 36, height: 36)
                         Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 19, weight: .semibold))
+                            .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(.accentColor)
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text("发现新版本")
-                            .font(.system(size: 16, weight: .bold))
+                            .font(.system(size: 15.5, weight: .bold))
                             .lineLimit(1)
                         Text("v\(current) → \(latest)")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundColor(.accentColor)
                             .lineLimit(1)
                     }
+                    .layoutPriority(0)
 
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 4)
+
+                    Button {
+                        AppUpdateChecker.ignoreVersion(latest)
+                        dismiss()
+                    } label: {
+                        Text("此版本更新不再提示")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color(uiColor: .tertiarySystemFill))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 if !name.isEmpty && name != latest {
@@ -105,7 +122,7 @@ struct UpdateSheet: View {
                 .padding(.top, 2)
             }
             .padding(18)
-            .frame(maxWidth: 320)
+            .frame(maxWidth: 344)
             .background(Color(uiColor: .secondarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(
