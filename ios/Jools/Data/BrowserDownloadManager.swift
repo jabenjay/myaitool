@@ -109,6 +109,7 @@ final class BrowserDownloadManager: ObservableObject {
     }
     private var metaURL: URL { downloadsDir.appendingPathComponent("downloads_meta.json") }
     private var activeTasks: [String: Task<Void, Never>] = [:]
+    nonisolated private let dlSession: URLSession = ProxyManager.makeDownloadSession()
     private var pendingQueue: [(String, URL?)] = []
 
     var maxConcurrentDownloads: Int {
@@ -358,7 +359,9 @@ final class BrowserDownloadManager: ObservableObject {
                         }
                     }
 
-                    let (bytes, response) = try await URLSession.shared.bytes(for: req)
+                    let proxyDict = ProxyManager.shared.activeConnectionProxyDictionary()
+                    let chunkStream = BackgroundChunkStream()
+                    let (response, byteChunks) = try await chunkStream.start(request: req, proxyDict: proxyDict)
                     let httpStatus = (response as? HTTPURLResponse)?.statusCode ?? 200
                     let isPartialResume = (httpStatus == 206 && existingPartSize > 0)
                     if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode), http.statusCode != 206 {
@@ -432,57 +435,67 @@ final class BrowserDownloadManager: ObservableObject {
                     if isPartialResume { try handle.seekToEnd() }
                     defer { try? handle.close() }
 
-                    var buffer = Data()
-                    buffer.reserveCapacity(64 * 1024)
-                    var received: Int64 = isPartialResume ? existingPartSize : 0
-                    var lastUiUpdate = Date()
-                    var headerChecked = false
                     let needsZipHeader = ["ipa", "zip"].contains((resolvedName as NSString).pathExtension.lowercased())
-
                     let isUrlM3u8 = candURL.pathExtension.lowercased() == "m3u8" || respMime.contains("mpegurl")
-                    var detectedM3u8 = isUrlM3u8
-                    var m3u8Checked = isUrlM3u8
-                    var m3u8Buffer = Data()
+                    let initialReceived: Int64 = isPartialResume ? existingPartSize : 0
+                    let streamResult: (received: Int64, detectedM3u8: Bool, m3u8Buffer: Data, trailingBuffer: Data) = try await Task.detached(priority: .userInitiated) {
+                        var buffer = Data()
+                        buffer.reserveCapacity(256 * 1024)
+                        var received: Int64 = initialReceived
+                        var lastUiUpdate = Date()
+                        var headerChecked = false
+                        var detectedM3u8 = isUrlM3u8
+                        var m3u8Checked = isUrlM3u8
+                        var m3u8Buffer = Data()
 
-                    for try await byte in bytes {
-                        if Task.isCancelled { throw CancellationError() }
-                        if detectedM3u8 {
-                            m3u8Buffer.append(byte)
-                            received += 1
-                            continue
-                        }
-                        buffer.append(byte)
-                        received += 1
-
-                        if !m3u8Checked && received >= 7 {
-                            m3u8Checked = true
-                            let head = String(data: buffer.prefix(16), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            if head.hasPrefix("#EXTM3U") {
-                                detectedM3u8 = true
-                                m3u8Buffer.append(buffer)
-                                buffer.removeAll(keepingCapacity: true)
+                        for try await chunk in byteChunks {
+                            if Task.isCancelled { throw CancellationError() }
+                            if detectedM3u8 {
+                                m3u8Buffer.append(chunk)
+                                received += Int64(chunk.count)
                                 continue
                             }
-                        }
+                            buffer.append(chunk)
+                            received += Int64(chunk.count)
 
-                        if needsZipHeader && !headerChecked && received >= 4 {
-                            headerChecked = true
-                            if buffer[0] != 0x50 || buffer[1] != 0x4B {
-                                throw NSError(domain: "JoolsDownload", code: -3, userInfo: [
-                                    NSLocalizedDescriptionKey: "下载内容不是有效的 ZIP/IPA 安装包（可能被镜像拦截）"
-                                ])
+                            if !m3u8Checked && received >= 7 {
+                                m3u8Checked = true
+                                let head = String(data: buffer.prefix(16), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                                if head.hasPrefix("#EXTM3U") {
+                                    detectedM3u8 = true
+                                    m3u8Buffer.append(buffer)
+                                    buffer.removeAll(keepingCapacity: true)
+                                    continue
+                                }
+                            }
+
+                            if needsZipHeader && !headerChecked && buffer.count >= 4 {
+                                headerChecked = true
+                                if buffer[0] != 0x50 || buffer[1] != 0x4B {
+                                    throw NSError(domain: "JoolsDownload", code: -3, userInfo: [
+                                        NSLocalizedDescriptionKey: "下载内容不是有效的 ZIP/IPA 安装包（可能被镜像拦截）"
+                                    ])
+                                }
+                            }
+
+                            if buffer.count >= 128 * 1024 {
+                                try handle.write(contentsOf: buffer)
+                                buffer.removeAll(keepingCapacity: true)
+                                if Date().timeIntervalSince(lastUiUpdate) >= 0.25 {
+                                    lastUiUpdate = Date()
+                                    let snapReceived = received
+                                    await MainActor.run {
+                                        self.updateProgress(id: id, downloaded: snapReceived, total: expected, fileName: resolvedName)
+                                    }
+                                }
                             }
                         }
-
-                        if buffer.count >= 32 * 1024 {
-                            try handle.write(contentsOf: buffer)
-                            buffer.removeAll(keepingCapacity: true)
-                            if Date().timeIntervalSince(lastUiUpdate) >= 0.25 {
-                                lastUiUpdate = Date()
-                                updateProgress(id: id, downloaded: received, total: expected, fileName: resolvedName)
-                            }
-                        }
-                    }
+                        return (received, detectedM3u8, m3u8Buffer, buffer)
+                    }.value
+                    var received = streamResult.received
+                    let detectedM3u8 = streamResult.detectedM3u8
+                    let m3u8Buffer = streamResult.m3u8Buffer
+                    var buffer = streamResult.trailingBuffer
 
                     if detectedM3u8 {
                         try handle.close()
@@ -618,7 +631,7 @@ final class BrowserDownloadManager: ObservableObject {
                 req.setValue("\(scheme)://\(host)\(portStr)", forHTTPHeaderField: "Origin")
             }
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await dlSession.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NSError(domain: "JoolsDownload", code: http.statusCode, userInfo: [
                 NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"

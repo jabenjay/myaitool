@@ -427,7 +427,8 @@ final class UniversalDownloaderEngine: ObservableObject {
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.httpMethod = "HEAD"
         req.setValue(Self.defaultUA, forHTTPHeaderField: "User-Agent")
-        if let (_, resp) = try? await URLSession.shared.data(for: req),
+        let probeSession = ProxyManager.makeDownloadSession(proxyDict: ProxyManager.shared.activeConnectionProxyDictionary(), timeoutSec: 20)
+        if let (_, resp) = try? await probeSession.data(for: req),
            let http = resp as? HTTPURLResponse,
            (200...299).contains(http.statusCode) {
             let len = http.expectedContentLength
@@ -491,7 +492,8 @@ final class UniversalDownloaderEngine: ObservableObject {
                     req.setValue(Self.defaultUA, forHTTPHeaderField: "User-Agent")
                     req.setValue("bytes=\(reqStart)-\(end)", forHTTPHeaderField: "Range")
 
-                    let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+                    let proxyDict = await MainActor.run { ProxyManager.shared.activeConnectionProxyDictionary() }
+                    let (resp, byteChunks) = try await BackgroundChunkStream().start(request: req, proxyDict: proxyDict)
                     if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                         throw NSError(domain: "JoolsDL", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "分片 #\(idx) HTTP \(http.statusCode)"])
                     }
@@ -504,11 +506,11 @@ final class UniversalDownloaderEngine: ObservableObject {
                     try handle.seekToEnd()
 
                     var buf = Data()
-                    buf.reserveCapacity(32 * 1024)
-                    for try await b in bytes {
+                    buf.reserveCapacity(256 * 1024)
+                    for try await chunk in byteChunks {
                         if Task.isCancelled { throw CancellationError() }
-                        buf.append(b)
-                        if buf.count >= 32 * 1024 {
+                        buf.append(chunk)
+                        if buf.count >= 128 * 1024 {
                             try handle.write(contentsOf: buf)
                             await counter.add(Int64(buf.count))
                             buf.removeAll(keepingCapacity: true)
@@ -543,7 +545,8 @@ final class UniversalDownloaderEngine: ObservableObject {
     ) async throws {
         var req = URLRequest(url: url, timeoutInterval: 60)
         req.setValue(Self.defaultUA, forHTTPHeaderField: "User-Agent")
-        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+        let proxyDict = ProxyManager.shared.activeConnectionProxyDictionary()
+        let (resp, byteChunks) = try await BackgroundChunkStream().start(request: req, proxyDict: proxyDict)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NSError(domain: "JoolsDL", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
         }
@@ -553,35 +556,45 @@ final class UniversalDownloaderEngine: ObservableObject {
         let handle = try FileHandle(forWritingTo: outURL)
         defer { try? handle.close() }
 
-        var buf = Data()
-        buf.reserveCapacity(32 * 1024)
-        var received: Int64 = 0
-        var lastBytes: Int64 = 0
-        var lastTime = Date()
+        let finalReceived: Int64 = try await Task.detached(priority: .userInitiated) {
+            var buf = Data()
+            buf.reserveCapacity(256 * 1024)
+            var received: Int64 = 0
+            var lastBytes: Int64 = 0
+            var lastTime = Date()
 
-        for try await b in bytes {
-            if Task.isCancelled { throw CancellationError() }
-            buf.append(b)
-            received += 1
-            if buf.count >= 32 * 1024 {
-                try handle.write(contentsOf: buf)
-                buf.removeAll(keepingCapacity: true)
-                let now = Date()
-                let dt = now.timeIntervalSince(lastTime)
-                if dt >= 0.4 {
-                    let speed = Int64(Double(received - lastBytes) / dt)
-                    lastBytes = received
-                    lastTime = now
-                    if let idx = tasks.firstIndex(where: { $0.id == taskId }) {
-                        tasks[idx].downloadedBytes = received
-                        tasks[idx].totalBytes = total
-                        tasks[idx].speedBytesPerSec = speed
+            for try await chunk in byteChunks {
+                if Task.isCancelled { throw CancellationError() }
+                buf.append(chunk)
+                received += Int64(chunk.count)
+                if buf.count >= 128 * 1024 {
+                    try handle.write(contentsOf: buf)
+                    buf.removeAll(keepingCapacity: true)
+                    let now = Date()
+                    let dt = now.timeIntervalSince(lastTime)
+                    if dt >= 0.4 {
+                        let speed = Int64(Double(received - lastBytes) / dt)
+                        lastBytes = received
+                        lastTime = now
+                        let snapRec = received
+                        await MainActor.run {
+                            if let idx = self.tasks.firstIndex(where: { $0.id == taskId }) {
+                                self.tasks[idx].downloadedBytes = snapRec
+                                self.tasks[idx].totalBytes = total
+                                self.tasks[idx].speedBytesPerSec = speed
+                            }
+                        }
                     }
                 }
             }
-        }
-        if !buf.isEmpty {
-            try handle.write(contentsOf: buf)
+            if !buf.isEmpty {
+                try handle.write(contentsOf: buf)
+            }
+            return received
+        }.value
+        if let idx = tasks.firstIndex(where: { $0.id == taskId }) {
+            tasks[idx].downloadedBytes = finalReceived
+            tasks[idx].totalBytes = total
         }
     }
 

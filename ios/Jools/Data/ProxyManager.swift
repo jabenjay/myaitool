@@ -102,4 +102,133 @@ final class ProxyManager: ObservableObject {
             }
         }
     }
+
+    func activeConnectionProxyDictionary() -> [AnyHashable: Any]? {
+        guard enabled, let node = selectedNode else { return nil }
+        if node.protocolType == .http {
+            return [
+                kCFNetworkProxiesHTTPEnable as String: 1,
+                kCFNetworkProxiesHTTPProxy as String: node.host,
+                kCFNetworkProxiesHTTPPort as String: node.port,
+                "HTTPSEnable": 1,
+                "HTTPSProxy": node.host,
+                "HTTPSPort": node.port
+            ]
+        } else {
+            return [
+                "SOCKSEnable": 1,
+                "SOCKSProxy": node.host,
+                "SOCKSPort": node.port
+            ]
+        }
+    }
+
+    nonisolated static func makeDownloadSession(proxyDict: [AnyHashable: Any]? = nil, timeoutSec: TimeInterval = 30) -> URLSession {
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 16
+        cfg.waitsForConnectivity = true
+        cfg.allowsCellularAccess = true
+        cfg.allowsExpensiveNetworkAccess = true
+        cfg.allowsConstrainedNetworkAccess = true
+        cfg.timeoutIntervalForRequest = timeoutSec
+        cfg.timeoutIntervalForResource = 3600
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        if let proxyDict, !proxyDict.isEmpty {
+            cfg.connectionProxyDictionary = proxyDict
+        }
+        return URLSession(configuration: cfg)
+    }
+}
+
+final class BackgroundChunkStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let queue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.jaben.jools.bgchunkstream"
+        q.maxConcurrentOperationCount = 1
+        return q
+    }()
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var responseCont: CheckedContinuation<URLResponse, Error>?
+    private var streamCont: AsyncThrowingStream<Data, Error>.Continuation?
+    private var finished = false
+
+    func start(request: URLRequest, proxyDict: [AnyHashable: Any]? = nil) async throws -> (URLResponse, AsyncThrowingStream<Data, Error>) {
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 16
+        cfg.waitsForConnectivity = true
+        cfg.allowsCellularAccess = true
+        cfg.allowsExpensiveNetworkAccess = true
+        cfg.allowsConstrainedNetworkAccess = true
+        cfg.timeoutIntervalForRequest = max(30, request.timeoutInterval)
+        cfg.timeoutIntervalForResource = 3600
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        if let proxyDict, !proxyDict.isEmpty {
+            cfg.connectionProxyDictionary = proxyDict
+        }
+        let s = URLSession(configuration: cfg, delegate: self, delegateQueue: queue)
+        self.session = s
+
+        var continuationRef: AsyncThrowingStream<Data, Error>.Continuation?
+        let stream = AsyncThrowingStream<Data, Error> { cont in
+            continuationRef = cont
+            cont.onTermination = { [weak self] _ in
+                self?.cancel()
+            }
+        }
+        self.streamCont = continuationRef
+
+        let dataTask = s.dataTask(with: request)
+        self.task = dataTask
+
+        let response: URLResponse = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                self.responseCont = cont
+                dataTask.resume()
+            }
+        } onCancel: {
+            self.cancel()
+        }
+        return (response, stream)
+    }
+
+    func cancel() {
+        task?.cancel()
+        session?.invalidateAndCancel()
+        session = nil
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let cont = responseCont {
+            responseCont = nil
+            cont.resume(returning: response)
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if !data.isEmpty {
+            streamCont?.yield(data)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let err = error {
+            if let cont = responseCont {
+                responseCont = nil
+                cont.resume(throwing: err)
+            }
+            if !finished {
+                finished = true
+                streamCont?.finish(throwing: err)
+            }
+        } else {
+            if !finished {
+                finished = true
+                streamCont?.finish()
+            }
+        }
+        session.finishTasksAndInvalidate()
+        self.session = nil
+    }
 }

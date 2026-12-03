@@ -3513,6 +3513,10 @@ private fun TvBoxPlayerSection(
         if (streamUrl.isNotBlank()) {
             val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
             if (currentUri != streamUrl) {
+                playbackSpeed = 1.0f
+                longPressSeekMode = 0
+                exoPlayer.setPlaybackSpeed(1.0f)
+                exoPlayer.volume = 1.0f
                 exoPlayer.setMediaItem(MediaItem.fromUri(android.net.Uri.parse(streamUrl)))
                 exoPlayer.prepare()
                 if (initialSeekMs > 0L) {
@@ -3771,63 +3775,69 @@ private fun TvBoxPlayerSection(
                             }
                         }
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                            if (change == null || !change.pressed) break
-                            val delta = change.position - change.previousPosition
-                            totalDx += delta.x
-                            totalDy += delta.y
-                            if (!longPressed && !movedHorizontally && !movedVertically) {
-                                if (kotlin.math.abs(totalDx) > 18f && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)) {
-                                    movedHorizontally = true
-                                    lpJob.cancel()
-                                    isHorizontalDragging = true
-                                } else if (kotlin.math.abs(totalDy) > 20f && kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx)) {
-                                    movedVertically = true
-                                    lpJob.cancel()
+                        var gestureEndedNormally = false
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                if (change == null || !change.pressed) {
+                                    gestureEndedNormally = true
+                                    break
                                 }
-                            }
-                            if (movedHorizontally) {
-                                change.consume()
-                                val dur = latestDurationMs
-                                val spanMs = if (dur > 0L) dur else 120_000L
-                                val deltaMs = ((totalDx / boxW) * spanMs * 0.65f).toLong()
-                                val maxPos = if (dur > 0L) dur else (startPosMs + 120_000L)
-                                dragSeekTargetMs = (startPosMs + deltaMs).coerceIn(0L, maxPos)
-                                currentPosMs = dragSeekTargetMs
-                                if (dur > 0L) {
-                                    barSliderRatio = (dragSeekTargetMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                                }
-                            } else if (movedVertically) {
-                                change.consume()
-                                val ratioDelta = -totalDy / (boxH * 0.65f)
-                                if (side < 0) {
-                                    val newBri = (startBrightness + ratioDelta).coerceIn(0.02f, 1.0f)
-                                    act?.window?.let { w ->
-                                        w.attributes = w.attributes.apply { screenBrightness = newBri }
+                                val delta = change.position - change.previousPosition
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (!longPressed && !movedHorizontally && !movedVertically) {
+                                    if (kotlin.math.abs(totalDx) > 18f && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)) {
+                                        movedHorizontally = true
+                                        lpJob.cancel()
+                                        isHorizontalDragging = true
+                                    } else if (kotlin.math.abs(totalDy) > 20f && kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx)) {
+                                        movedVertically = true
+                                        lpJob.cancel()
                                     }
-                                    adjustOverlayText = "亮度 ${(newBri * 100f).toInt()}%"
-                                } else {
-                                    val newRatio = (startVolRatio + ratioDelta).coerceIn(0f, 1f)
-                                    val targetVol = kotlin.math.round(newRatio * maxVol).toInt().coerceIn(0, maxVol)
-                                    audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetVol, 0)
-                                    adjustOverlayText = "音量 ${(newRatio * 100f).toInt()}%"
+                                }
+                                if (movedHorizontally) {
+                                    change.consume()
+                                    val dur = latestDurationMs
+                                    val spanMs = if (dur > 0L) dur else 120_000L
+                                    val deltaMs = ((totalDx / boxW) * spanMs * 0.65f).toLong()
+                                    val maxPos = if (dur > 0L) dur else (startPosMs + 120_000L)
+                                    dragSeekTargetMs = (startPosMs + deltaMs).coerceIn(0L, maxPos)
+                                    currentPosMs = dragSeekTargetMs
+                                    if (dur > 0L) {
+                                        barSliderRatio = (dragSeekTargetMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                                    }
+                                } else if (movedVertically) {
+                                    change.consume()
+                                    val ratioDelta = -totalDy / (boxH * 0.65f)
+                                    if (side < 0) {
+                                        val newBri = (startBrightness + ratioDelta).coerceIn(0.02f, 1.0f)
+                                        act?.window?.let { w ->
+                                            w.attributes = w.attributes.apply { screenBrightness = newBri }
+                                        }
+                                        adjustOverlayText = "亮度 ${(newBri * 100f).toInt()}%"
+                                    } else {
+                                        val newRatio = (startVolRatio + ratioDelta).coerceIn(0f, 1f)
+                                        val targetVol = kotlin.math.round(newRatio * maxVol).toInt().coerceIn(0, maxVol)
+                                        audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetVol, 0)
+                                        adjustOverlayText = "音量 ${(newRatio * 100f).toInt()}%"
+                                    }
                                 }
                             }
-                        }
-
-                        lpJob.cancel()
-                        if (longPressed) {
-                            longPressSeekMode = 0
-                            latestDoSetSpeed(latestPlaybackSpeed)
-                            if (wasPlayingBeforeLongPress) latestDoPlay() else latestDoPause()
-                        } else if (movedHorizontally) {
-                            latestDoSeekTo(dragSeekTargetMs)
-                            currentPosMs = dragSeekTargetMs
-                            isHorizontalDragging = false
-                        } else if (!movedVertically) {
-                            latestHandleTapGesture(down.position.x, boxW)
+                        } finally {
+                            lpJob.cancel()
+                            if (longPressed) {
+                                longPressSeekMode = 0
+                                latestDoSetSpeed(latestPlaybackSpeed)
+                                if (wasPlayingBeforeLongPress) latestDoPlay() else latestDoPause()
+                            } else if (movedHorizontally) {
+                                latestDoSeekTo(dragSeekTargetMs)
+                                currentPosMs = dragSeekTargetMs
+                                isHorizontalDragging = false
+                            } else if (gestureEndedNormally && !movedVertically) {
+                                latestHandleTapGesture(down.position.x, boxW)
+                            }
                         }
                     }
                 }
