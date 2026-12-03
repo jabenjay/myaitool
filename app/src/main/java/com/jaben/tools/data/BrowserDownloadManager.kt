@@ -104,7 +104,7 @@ class BrowserDownloadManager(
             }
         }
         if (shouldStartNow) {
-            enqueueOrLaunch(item, customTreeUri)
+            launchDownloadJob(item, customTreeUri)
         }
     }
 

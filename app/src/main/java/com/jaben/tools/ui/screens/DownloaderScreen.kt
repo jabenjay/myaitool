@@ -72,7 +72,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import kotlin.math.roundToInt
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -202,6 +207,7 @@ fun DownloaderScreen(
     var deleteLocalFile by remember { mutableStateOf(false) }
 
     var showAria2Dialog by remember { mutableStateOf(false) }
+    var maxConcurrentDownloads by remember { mutableIntStateOf(engine.getMaxConcurrentDownloads()) }
     val initialAria2 = remember { engine.loadAria2Config() }
     var aria2UrlInput by remember { mutableStateOf(initialAria2.first) }
     var aria2SecretInput by remember { mutableStateOf(initialAria2.second) }
@@ -277,7 +283,7 @@ fun DownloaderScreen(
                 }
             }
             IconButton(onClick = { showAria2Dialog = true }) {
-                Icon(Icons.Rounded.Settings, contentDescription = "Aria2设置")
+                Icon(Icons.Rounded.Settings, contentDescription = "下载器设置")
             }
         }
 
@@ -815,9 +821,83 @@ fun DownloaderScreen(
     if (showAria2Dialog) {
         AlertDialog(
             onDismissRequest = { showAria2Dialog = false },
-            title = { Text("Aria2 RPC 远程推送设置", fontWeight = FontWeight.Bold) },
+            title = { Text("下载器设置", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("同时最大下载数量", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
+                                Text(
+                                    text = "$maxConcurrentDownloads 个",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = "控制同时下载的文件数量，超出部分自动排队（范围 1 ~ 8，默认 3）。",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Slider(
+                                value = maxConcurrentDownloads.toFloat(),
+                                onValueChange = {
+                                    val v = it.roundToInt().coerceIn(1, 8)
+                                    maxConcurrentDownloads = v
+                                    engine.setMaxConcurrentDownloads(v)
+                                },
+                                valueRange = 1f..8f
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val v = (maxConcurrentDownloads - 1).coerceIn(1, 8)
+                                        maxConcurrentDownloads = v
+                                        engine.setMaxConcurrentDownloads(v)
+                                    },
+                                    enabled = maxConcurrentDownloads > 1,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) { Text("-1", maxLines = 1) }
+                                TextButton(onClick = {
+                                    maxConcurrentDownloads = 3
+                                    engine.setMaxConcurrentDownloads(3)
+                                }) { Text("默认(3)", maxLines = 1) }
+                                OutlinedButton(
+                                    onClick = {
+                                        val v = (maxConcurrentDownloads + 1).coerceIn(1, 8)
+                                        maxConcurrentDownloads = v
+                                        engine.setMaxConcurrentDownloads(v)
+                                    },
+                                    enabled = maxConcurrentDownloads < 8,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) { Text("+1", maxLines = 1) }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                    Text("Aria2 RPC 远程推送", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
                     Text(
                         text = "配置 NAS / 服务器的 Aria2 JSON-RPC 地址后，可将磁力/eD2k/直链一键推送至远程下载。",
                         fontSize = 12.sp,
@@ -844,8 +924,9 @@ fun DownloaderScreen(
                 Button(
                     onClick = {
                         engine.saveAria2Config(aria2UrlInput, aria2SecretInput)
+                        engine.setMaxConcurrentDownloads(maxConcurrentDownloads)
                         showAria2Dialog = false
-                        Toast.makeText(context, "已保存 Aria2 配置", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已保存下载器设置", Toast.LENGTH_SHORT).show()
                     }
                 ) {
                     Text("保存", maxLines = 1)

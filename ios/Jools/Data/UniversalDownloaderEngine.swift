@@ -108,7 +108,7 @@ final class UniversalDownloaderEngine: ObservableObject {
     private func enqueueOrLaunchHttp(task: MultiDownloadTask, customDirURL: URL?) {
         pendingQueue.removeAll { $0.0 == task.id }
         if activeTasks.count < maxConcurrentDownloads {
-            enqueueOrLaunchHttp(task: task, customDirURL: customDirURL)
+            launchHttpTask(task, customDirURL: customDirURL)
         } else {
             pendingQueue.append((task.id, customDirURL))
         }

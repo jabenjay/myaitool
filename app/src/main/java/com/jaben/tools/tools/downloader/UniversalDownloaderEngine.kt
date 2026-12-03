@@ -129,7 +129,7 @@ class UniversalDownloaderEngine(
             }
         }
         if (startNow) {
-            enqueueOrLaunchHttp(task)
+            launchHttpTask(task)
         }
     }
 
