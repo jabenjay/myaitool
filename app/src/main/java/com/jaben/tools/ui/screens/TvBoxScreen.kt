@@ -440,7 +440,7 @@ fun TvBoxScreen(
             .setConstantBitrateSeekingEnabled(true)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(45_000, 90_000, 1_000, 2_000)
+            .setBufferDurationsMs(30_000, 90_000, 800, 1_500)
             .setTargetBufferBytes(64 * 1024 * 1024)
             .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(false)
@@ -474,7 +474,7 @@ fun TvBoxScreen(
             .apply {
                 setAudioAttributes(audioAttrs, true)
                 playWhenReady = true
-                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                setSeekParameters(SeekParameters.EXACT)
             }
     }
 
@@ -2025,6 +2025,16 @@ fun TvBoxScreen(
                             IconButton(onClick = { loadSubscription(activeSub, activeRepoEntry) }) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = "刷新源")
                             }
+                        }
+                        IconButton(onClick = {
+                            if (selectedDetail != null) {
+                                sharedExoPlayer.pause()
+                                localExoPlayer.pause()
+                                selectedDetail = null
+                            }
+                            homeTab = 1
+                        }) {
+                            Icon(Icons.Rounded.Download, contentDescription = "已下载影片")
                         }
                         IconButton(onClick = {
                             watchHistory = repo.getWatchHistory()
@@ -6109,6 +6119,9 @@ private fun TvBoxDownloadedTab(
     var manualDanmakuTarget by remember { mutableStateOf<Triple<String, String, DownloadTaskItem>?>(null) }
     var pendingDeleteDanmaku by remember { mutableStateOf<Pair<String, DownloadTaskItem>?>(null) }
     var expandedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var folderMenuTarget by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteFolder by remember { mutableStateOf<Pair<String, List<DownloadTaskItem>>?>(null) }
+    var deleteFolderLocalFiles by remember { mutableStateOf(true) }
 
     fun fmtBytes(b: Long): String = when {
         b >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
@@ -6321,13 +6334,19 @@ private fun TvBoxDownloadedTab(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            expandedFolders = if (isExpanded) expandedFolders - folderName else expandedFolders + folderName
-                                        }
-                                        .padding(12.dp),
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .combinedClickable(
+                                                onClick = {
+                                                    expandedFolders = if (isExpanded) expandedFolders - folderName else expandedFolders + folderName
+                                                },
+                                                onLongClick = {
+                                                    folderMenuTarget = folderName
+                                                }
+                                            )
+                                            .padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
@@ -6356,6 +6375,27 @@ private fun TvBoxDownloadedTab(
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    }
+                                    DropdownMenu(
+                                        expanded = folderMenuTarget == folderName,
+                                        onDismissRequest = { folderMenuTarget = null }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("删除整部影片", color = MaterialTheme.colorScheme.error, maxLines = 1) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Delete,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            onClick = {
+                                                folderMenuTarget = null
+                                                deleteFolderLocalFiles = true
+                                                pendingDeleteFolder = folderName to folderItems
+                                            }
+                                        )
+                                    }
                                 }
                                 if (isExpanded) {
                                     Column(
@@ -6544,6 +6584,45 @@ private fun TvBoxDownloadedTab(
             dismissButton = {
                 TextButton(onClick = { pendingDeleteItem = null }) {
                     Text("取消")
+                }
+            }
+        )
+    }
+
+    pendingDeleteFolder?.let { (folderName, folderItems) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteFolder = null },
+            title = { Text("确认删除整部影片") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("确定要批量删除「${folderName}」的全部 ${folderItems.size} 集吗？")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { deleteFolderLocalFiles = !deleteFolderLocalFiles }
+                    ) {
+                        Checkbox(checked = deleteFolderLocalFiles, onCheckedChange = { deleteFolderLocalFiles = it })
+                        Text("同时删除本地视频及弹幕文件", fontSize = 13.5.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    folderItems.forEach { ep ->
+                        if (deleteFolderLocalFiles) {
+                            danmakuMgr.deleteLocalDanmaku(ep.fileName)
+                        }
+                        onDeleteDownloaded(ep, deleteFolderLocalFiles)
+                    }
+                    expandedFolders = expandedFolders - folderName
+                    onDanmakuSaved()
+                    pendingDeleteFolder = null
+                }) {
+                    Text("确认删除", color = MaterialTheme.colorScheme.error, maxLines = 1)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteFolder = null }) {
+                    Text("取消", maxLines = 1)
                 }
             }
         )

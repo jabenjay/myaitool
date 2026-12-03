@@ -440,7 +440,7 @@ final class BrowserDownloadManager: ObservableObject {
                     let initialReceived: Int64 = isPartialResume ? existingPartSize : 0
                     let streamResult: (received: Int64, detectedM3u8: Bool, m3u8Buffer: Data, trailingBuffer: Data) = try await Task.detached(priority: .userInitiated) {
                         var buffer = Data()
-                        buffer.reserveCapacity(256 * 1024)
+                        buffer.reserveCapacity(512 * 1024)
                         var received: Int64 = initialReceived
                         var lastUiUpdate = Date()
                         var headerChecked = false
@@ -478,7 +478,7 @@ final class BrowserDownloadManager: ObservableObject {
                                 }
                             }
 
-                            if buffer.count >= 128 * 1024 {
+                            if buffer.count >= 256 * 1024 {
                                 try handle.write(contentsOf: buffer)
                                 buffer.removeAll(keepingCapacity: true)
                                 if Date().timeIntervalSince(lastUiUpdate) >= 0.25 {

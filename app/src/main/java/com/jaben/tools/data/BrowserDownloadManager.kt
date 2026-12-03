@@ -344,7 +344,7 @@ class BrowserDownloadManager(
                     url.substringBefore('?').lowercase().endsWith(".m3u8")
                 val isMimeM3u8 = resolvedMime.lowercase().contains("mpegurl")
 
-                val buf = ByteArray(32 * 1024)
+                val buf = ByteArray(128 * 1024)
                 val input = baseConn.inputStream
                 val firstLen = input.read(buf)
                 val firstChunk = if (firstLen > 0) buf.copyOf(firstLen) else ByteArray(0)
@@ -397,15 +397,12 @@ class BrowserDownloadManager(
                         } else if (hlsResult.isFmp4) {
                             rawTsFile.copyTo(tempFile, overwrite = true)
                         } else {
-                            val remuxOk = runCatching {
-                                remuxTsToMp4(rawTsFile, tempFile)
-                            }.isSuccess && tempFile.exists() && tempFile.length() > 1024L
-                            if (!remuxOk) {
-                                rawTsFile.copyTo(tempFile, overwrite = true)
-                                finalMime = "video/mp2t"
-                                if (finalFileName.lowercase().endsWith(".mp4") || finalFileName.lowercase().endsWith(".m3u8")) {
-                                    finalFileName = finalFileName.substringBeforeLast('.') + ".ts"
-                                }
+                            rawTsFile.copyTo(tempFile, overwrite = true)
+                            finalMime = "video/mp2t"
+                            if (finalFileName.lowercase().endsWith(".mp4") || finalFileName.lowercase().endsWith(".m3u8")) {
+                                finalFileName = finalFileName.substringBeforeLast('.') + ".ts"
+                            } else if (!finalFileName.lowercase().endsWith(".ts")) {
+                                finalFileName = "$finalFileName.ts"
                             }
                         }
                     } finally {
@@ -576,8 +573,10 @@ class BrowserDownloadManager(
         while (redirects < 6) {
             val u = URL(currentUrl)
             val c = (if (proxy != null) u.openConnection(proxy) else u.openConnection()) as HttpURLConnection
-            c.connectTimeout = 20_000
-            c.readTimeout = 30_000
+            c.connectTimeout = 12_000
+            c.readTimeout = 20_000
+            c.setRequestProperty("Connection", "keep-alive")
+            c.setRequestProperty("Accept-Encoding", "identity")
             c.instanceFollowRedirects = false
             if (!userAgent.isNullOrBlank()) c.setRequestProperty("User-Agent", userAgent)
             if (rangeStart > 0L) {
@@ -854,7 +853,7 @@ class BrowserDownloadManager(
         }.awaitAll()
 
         if (!isActiveCheck()) throw CancellationException("Cancelled")
-        BufferedOutputStream(FileOutputStream(outFile), 65536).use { out ->
+        BufferedOutputStream(FileOutputStream(outFile), 262144).use { out ->
             if (mapUri != null && initFile.exists()) {
                 initFile.inputStream().use { it.copyTo(out) }
             }

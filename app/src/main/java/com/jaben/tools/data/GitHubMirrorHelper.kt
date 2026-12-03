@@ -9,14 +9,14 @@ object GitHubMirrorHelper {
 
     // Stable public GitHub file/release acceleration mirrors (not exposed in UI)
     private val MIRROR_PREFIXES = listOf(
-        "https://gh-proxy.com/",
         "https://ghfast.top/",
+        "https://gh-proxy.org/",
         "https://ghproxy.net/",
-        "https://mirror.ghproxy.com/",
-        "https://gh.ddlc.top/",
         "https://gh.llkk.cc/",
-        "https://ghproxy.1888866.xyz/",
-        "https://github.akams.cn/"
+        "https://gh-proxy.com/",
+        "https://gh.ddlc.top/",
+        "https://github.akams.cn/",
+        "https://ghproxy.1888866.xyz/"
     )
 
     fun isEnabled(context: Context): Boolean {
@@ -39,8 +39,7 @@ object GitHubMirrorHelper {
             host == "gist.githubusercontent.com" ||
             host == "objects.githubusercontent.com" ||
             host == "release-assets.githubusercontent.com" ||
-            host == "codeload.github.com" ||
-            host.endsWith(".github.com") && host != "api.github.com"
+            host == "codeload.github.com"
     }
 
     fun accelerateUrl(context: Context, originalUrl: String): String {

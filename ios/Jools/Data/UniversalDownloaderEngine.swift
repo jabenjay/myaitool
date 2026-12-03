@@ -506,11 +506,11 @@ final class UniversalDownloaderEngine: ObservableObject {
                     try handle.seekToEnd()
 
                     var buf = Data()
-                    buf.reserveCapacity(256 * 1024)
+                    buf.reserveCapacity(512 * 1024)
                     for try await chunk in byteChunks {
                         if Task.isCancelled { throw CancellationError() }
                         buf.append(chunk)
-                        if buf.count >= 128 * 1024 {
+                        if buf.count >= 256 * 1024 {
                             try handle.write(contentsOf: buf)
                             await counter.add(Int64(buf.count))
                             buf.removeAll(keepingCapacity: true)
@@ -558,7 +558,7 @@ final class UniversalDownloaderEngine: ObservableObject {
 
         let finalReceived: Int64 = try await Task.detached(priority: .userInitiated) {
             var buf = Data()
-            buf.reserveCapacity(256 * 1024)
+            buf.reserveCapacity(512 * 1024)
             var received: Int64 = 0
             var lastBytes: Int64 = 0
             var lastTime = Date()
@@ -567,7 +567,7 @@ final class UniversalDownloaderEngine: ObservableObject {
                 if Task.isCancelled { throw CancellationError() }
                 buf.append(chunk)
                 received += Int64(chunk.count)
-                if buf.count >= 128 * 1024 {
+                if buf.count >= 256 * 1024 {
                     try handle.write(contentsOf: buf)
                     buf.removeAll(keepingCapacity: true)
                     let now = Date()

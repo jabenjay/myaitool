@@ -123,9 +123,12 @@ final class ProxyManager: ObservableObject {
         }
     }
 
-    nonisolated static func makeDownloadSession(proxyDict: [AnyHashable: Any]? = nil, timeoutSec: TimeInterval = 30) -> URLSession {
+    nonisolated static func makeDownloadSession(proxyDict: [AnyHashable: Any]? = nil, timeoutSec: TimeInterval = 20) -> URLSession {
         let cfg = URLSessionConfiguration.default
-        cfg.httpMaximumConnectionsPerHost = 16
+        cfg.httpMaximumConnectionsPerHost = 24
+        cfg.httpShouldUsePipelining = true
+        cfg.networkServiceType = .responsiveData
+        cfg.urlCache = nil
         cfg.waitsForConnectivity = true
         cfg.allowsCellularAccess = true
         cfg.allowsExpensiveNetworkAccess = true
@@ -140,34 +143,90 @@ final class ProxyManager: ObservableObject {
     }
 }
 
-final class BackgroundChunkStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+private final class SharedStreamSessionPool: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let shared = SharedStreamSessionPool()
+    private let lock = NSLock()
     private let queue: OperationQueue = {
         let q = OperationQueue()
-        q.name = "com.jaben.jools.bgchunkstream"
-        q.maxConcurrentOperationCount = 1
+        q.name = "com.jaben.jools.sharedstream"
+        q.maxConcurrentOperationCount = 8
         return q
     }()
+    private var currentProxyKey: String = "__init__"
     private var session: URLSession?
+    private var handlers: [Int: BackgroundChunkStream] = [:]
+
+    private func proxyKey(_ dict: [AnyHashable: Any]?) -> String {
+        guard let dict, !dict.isEmpty else { return "" }
+        return dict.keys.map { "\($0)" }.sorted().map { "\($0)=\(dict[$0] ?? "")" }.joined(separator: "&")
+    }
+
+    func sessionFor(proxyDict: [AnyHashable: Any]?) -> URLSession {
+        let key = proxyKey(proxyDict)
+        return lock.withLock {
+            if let existing = session, currentProxyKey == key {
+                return existing
+            }
+            session?.finishTasksAndInvalidate()
+            let cfg = URLSessionConfiguration.default
+            cfg.httpMaximumConnectionsPerHost = 24
+            cfg.httpShouldUsePipelining = true
+            cfg.networkServiceType = .responsiveData
+            cfg.urlCache = nil
+            cfg.waitsForConnectivity = true
+            cfg.allowsCellularAccess = true
+            cfg.allowsExpensiveNetworkAccess = true
+            cfg.allowsConstrainedNetworkAccess = true
+            cfg.timeoutIntervalForRequest = 25
+            cfg.timeoutIntervalForResource = 3600
+            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            if let proxyDict, !proxyDict.isEmpty {
+                cfg.connectionProxyDictionary = proxyDict
+            }
+            let s = URLSession(configuration: cfg, delegate: self, delegateQueue: queue)
+            session = s
+            currentProxyKey = key
+            return s
+        }
+    }
+
+    func register(taskId: Int, handler: BackgroundChunkStream) {
+        lock.withLock { handlers[taskId] = handler }
+    }
+
+    func unregister(taskId: Int) {
+        lock.withLock { _ = handlers.removeValue(forKey: taskId) }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let h = lock.withLock { handlers[dataTask.taskIdentifier] }
+        if let h {
+            h.handleResponse(response, completionHandler: completionHandler)
+        } else {
+            completionHandler(.allow)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let h = lock.withLock { handlers[dataTask.taskIdentifier] }
+        h?.handleData(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let h = lock.withLock { handlers.removeValue(forKey: task.taskIdentifier) }
+        h?.handleComplete(error: error)
+    }
+}
+
+final class BackgroundChunkStream: NSObject, @unchecked Sendable {
     private var task: URLSessionDataTask?
+    private var taskId: Int = -1
     private var responseCont: CheckedContinuation<URLResponse, Error>?
     private var streamCont: AsyncThrowingStream<Data, Error>.Continuation?
     private var finished = false
 
     func start(request: URLRequest, proxyDict: [AnyHashable: Any]? = nil) async throws -> (URLResponse, AsyncThrowingStream<Data, Error>) {
-        let cfg = URLSessionConfiguration.default
-        cfg.httpMaximumConnectionsPerHost = 16
-        cfg.waitsForConnectivity = true
-        cfg.allowsCellularAccess = true
-        cfg.allowsExpensiveNetworkAccess = true
-        cfg.allowsConstrainedNetworkAccess = true
-        cfg.timeoutIntervalForRequest = max(30, request.timeoutInterval)
-        cfg.timeoutIntervalForResource = 3600
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        if let proxyDict, !proxyDict.isEmpty {
-            cfg.connectionProxyDictionary = proxyDict
-        }
-        let s = URLSession(configuration: cfg, delegate: self, delegateQueue: queue)
-        self.session = s
+        let s = SharedStreamSessionPool.shared.sessionFor(proxyDict: proxyDict)
 
         var continuationRef: AsyncThrowingStream<Data, Error>.Continuation?
         let stream = AsyncThrowingStream<Data, Error> { cont in
@@ -180,6 +239,8 @@ final class BackgroundChunkStream: NSObject, URLSessionDataDelegate, @unchecked 
 
         let dataTask = s.dataTask(with: request)
         self.task = dataTask
+        self.taskId = dataTask.taskIdentifier
+        SharedStreamSessionPool.shared.register(taskId: dataTask.taskIdentifier, handler: self)
 
         let response: URLResponse = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
@@ -193,12 +254,14 @@ final class BackgroundChunkStream: NSObject, URLSessionDataDelegate, @unchecked 
     }
 
     func cancel() {
+        if taskId >= 0 {
+            SharedStreamSessionPool.shared.unregister(taskId: taskId)
+        }
         task?.cancel()
-        session?.invalidateAndCancel()
-        session = nil
+        task = nil
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+    fileprivate func handleResponse(_ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         if let cont = responseCont {
             responseCont = nil
             cont.resume(returning: response)
@@ -206,13 +269,13 @@ final class BackgroundChunkStream: NSObject, URLSessionDataDelegate, @unchecked 
         completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    fileprivate func handleData(_ data: Data) {
         if !data.isEmpty {
             streamCont?.yield(data)
         }
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    fileprivate func handleComplete(error: Error?) {
         if let err = error {
             if let cont = responseCont {
                 responseCont = nil
@@ -228,7 +291,6 @@ final class BackgroundChunkStream: NSObject, URLSessionDataDelegate, @unchecked 
                 streamCont?.finish()
             }
         }
-        session.finishTasksAndInvalidate()
-        self.session = nil
+        task = nil
     }
 }

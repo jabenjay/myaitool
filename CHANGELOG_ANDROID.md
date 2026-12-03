@@ -1,4 +1,4 @@
 # Android 更新日志
 
-- 修复影视本地播放 MP4 视频出现默认三倍速播放与无声音的问题：在加载新视频时强制重置 `playbackSpeed = 1.0f`、`longPressSeekMode = 0` 与 `volume = 1.0f`，并为长按倍速手势增加 `finally` 释放保护防止倍速状态残留，同时统一使用 Media3 ExoPlayer 播放本地 MP4/TS 视频。
-- 保留全能下载器“同时最大下载数量”设置（1~8，默认 3）及并发队列调度修复。
+- 全面优化全应用网络连接与下载性能：启动时设置全局 `http.keepAlive=true` 与 `http.maxConnections=64`（突破系统默认 5 连接限制），下载引擎读写缓冲区提升至 `128KB`/`256KB` 并显式启用 `keep-alive` 与 `Accept-Encoding: identity`，影视默认下载线程数提升至 `8` 线程，在线播放器起播缓冲阈值缩减为 `800ms` 加快起播。
+- 保留此前影视右上角下载按钮、剧集文件夹长按批量删除、GitHub 加速优化及本地 TS/MP4 播放修复。

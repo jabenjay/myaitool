@@ -154,6 +154,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        System.setProperty("http.keepAlive", "true")
+        System.setProperty("http.maxConnections", "64")
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         RootHelper.cleanupPendingApkIfNeeded(applicationContext)

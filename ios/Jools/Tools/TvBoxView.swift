@@ -310,6 +310,16 @@ struct TvBoxView: View {
                     Image(systemName: "arrow.clockwise")
                 }
             }
+            Button {
+                if selectedDetail != nil {
+                    stopLongPressSeek()
+                    player.pause()
+                    selectedDetail = nil
+                }
+                homeTab = 1
+            } label: {
+                Image(systemName: "arrow.down.circle")
+            }
             Button { showHistorySheet = true } label: {
                 Image(systemName: "clock.arrow.circlepath")
             }
@@ -4396,6 +4406,7 @@ private struct TvBoxDownloadedTabView: View {
     @State private var pendingDeleteDanmaku: (epTitle: String, epItem: BrowserDownloadItem)? = nil
     @State private var deleteLocalFile: Bool = true
     @State private var expandedFolders: Set<String> = []
+    @State private var pendingDeleteFolder: (name: String, items: [BrowserDownloadItem])? = nil
 
     var body: some View {
         let pendingItems = items.filter { $0.status != .completed || downloadMgr.localFileURL(for: $0) == nil }
@@ -4539,6 +4550,13 @@ private struct TvBoxDownloadedTabView: View {
                                         }
                                     }
                                     .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button(role: .destructive) {
+                                            pendingDeleteFolder = (folder.name, folder.list)
+                                        } label: {
+                                            Label("删除整部影片", systemImage: "trash")
+                                        }
+                                    }
 
                                     if isExpanded {
                                         ForEach(Array(folder.list.enumerated()), id: \.element.id) { idx, epItem in
@@ -4658,6 +4676,33 @@ private struct TvBoxDownloadedTabView: View {
                     onDanmakuSaved()
                 }
                 manualDanmakuTarget = nil
+            }
+        }
+        .alert("确认删除整部影片", isPresented: Binding(get: { pendingDeleteFolder != nil }, set: { if !$0 { pendingDeleteFolder = nil } })) {
+            Button("仅删记录") {
+                if let target = pendingDeleteFolder {
+                    for ep in target.items {
+                        onDeleteDownloaded(ep, false)
+                    }
+                    expandedFolders.remove(target.name)
+                }
+                pendingDeleteFolder = nil
+            }
+            Button("删除记录与本地文件", role: .destructive) {
+                if let target = pendingDeleteFolder {
+                    for ep in target.items {
+                        danmakuMgr.deleteLocalDanmaku(for: ep.fileName)
+                        onDeleteDownloaded(ep, true)
+                    }
+                    expandedFolders.remove(target.name)
+                    onDanmakuSaved()
+                }
+                pendingDeleteFolder = nil
+            }
+            Button("取消", role: .cancel) { pendingDeleteFolder = nil }
+        } message: {
+            if let target = pendingDeleteFolder {
+                Text("确定要批量删除「\(target.name)」的全部 \(target.items.count) 集吗？")
             }
         }
         .alert("删除弹幕", isPresented: Binding(get: { pendingDeleteDanmaku != nil }, set: { if !$0 { pendingDeleteDanmaku = nil } })) {

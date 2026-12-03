@@ -563,14 +563,16 @@ class UniversalDownloaderEngine(
                     if (reqStart > end) return@async
 
                     val c = (if (proxy != null) URL(urlStr).openConnection(proxy) else URL(urlStr).openConnection()) as HttpURLConnection
-                    c.connectTimeout = 20_000
-                    c.readTimeout = 30_000
+                    c.connectTimeout = 12_000
+                    c.readTimeout = 20_000
+                    c.setRequestProperty("Connection", "keep-alive")
+                    c.setRequestProperty("Accept-Encoding", "identity")
                     c.setRequestProperty("User-Agent", DEFAULT_UA)
                     c.setRequestProperty("Range", "bytes=$reqStart-$end")
                     try {
                         val code = c.responseCode
                         if (code !in 200..299) throw IllegalStateException("分片 #$idx HTTP $code")
-                        val buf = ByteArray(16 * 1024)
+                        val buf = ByteArray(128 * 1024)
                         c.inputStream.use { inp ->
                             FileOutputStream(partFile, existing > 0L).use { fos ->
                                 while (isActive && isActiveCheck()) {
@@ -593,8 +595,8 @@ class UniversalDownloaderEngine(
 
         if (!isActiveCheck()) throw CancellationException("Paused")
 
-        BufferedOutputStream(FileOutputStream(mergedFile), 65536).use { out ->
-            val buf = ByteArray(32 * 1024)
+        BufferedOutputStream(FileOutputStream(mergedFile), 262144).use { out ->
+            val buf = ByteArray(128 * 1024)
             ranges.forEach { (_, _, partFile) ->
                 FileInputStream(partFile).use { inp ->
                     while (true) {
@@ -617,14 +619,16 @@ class UniversalDownloaderEngine(
         isActiveCheck: () -> Boolean
     ) {
         val c = (if (proxy != null) URL(urlStr).openConnection(proxy) else URL(urlStr).openConnection()) as HttpURLConnection
-        c.connectTimeout = 20_000
-        c.readTimeout = 30_000
+        c.connectTimeout = 12_000
+        c.readTimeout = 20_000
+        c.setRequestProperty("Connection", "keep-alive")
+        c.setRequestProperty("Accept-Encoding", "identity")
         c.setRequestProperty("User-Agent", DEFAULT_UA)
         try {
             val code = c.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
             val total = c.contentLengthLong.takeIf { it > 0L } ?: knownTotal
-            val buf = ByteArray(16 * 1024)
+            val buf = ByteArray(128 * 1024)
             var downloaded = 0L
             var lastBytes = 0L
             var lastTime = System.currentTimeMillis()

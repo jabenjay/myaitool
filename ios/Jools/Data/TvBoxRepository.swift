@@ -165,7 +165,7 @@ final class TvBoxRepository: ObservableObject {
     @Published var activeSubscriptionId: String = TvBoxRepository.presetFanTaiYingId
     @Published private(set) var watchHistory: [TvBoxWatchHistory] = []
     @Published var searchThreads: Int = 16
-    @Published var downloadThreads: Int = 4
+    @Published var downloadThreads: Int = 8
 
     private let defaults = UserDefaults.standard
     private let subKey = "jools_tvbox_subscriptions"
@@ -831,6 +831,10 @@ final class TvBoxRepository: ObservableObject {
     private lazy var tvBoxTrustDelegate = TvBoxTrustSessionDelegate()
     private lazy var tvBoxSession: URLSession = {
         let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 32
+        cfg.httpShouldUsePipelining = true
+        cfg.timeoutIntervalForRequest = 15
+        cfg.waitsForConnectivity = true
         cfg.tlsMinimumSupportedProtocolVersion = .TLSv10
         cfg.timeoutIntervalForRequest = 15
         cfg.timeoutIntervalForResource = 30

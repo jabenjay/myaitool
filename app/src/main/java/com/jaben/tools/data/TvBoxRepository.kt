@@ -954,7 +954,7 @@ class TvBoxRepository(context: Context) {
     }
 
     fun getDownloadThreads(): Int =
-        prefs.getInt("tvbox_download_threads", 4).coerceIn(1, 16)
+        prefs.getInt("tvbox_download_threads", 8).coerceIn(1, 16)
 
     fun setDownloadThreads(threads: Int) {
         prefs.edit().putInt("tvbox_download_threads", threads.coerceIn(1, 16)).apply()
