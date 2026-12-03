@@ -1832,3 +1832,247 @@ private final class TvBoxXMLParser: NSObject, XMLParserDelegate {
         }
     }
 }
+
+enum CloudDriveType: String, CaseIterable, Identifiable {
+    case ali = "ali"
+    case quark = "quark"
+    case uc = "uc"
+    case baidu = "baidu"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .ali: return "阿里网盘"
+        case .quark: return "夸克网盘"
+        case .uc: return "UC网盘"
+        case .baidu: return "百度网盘"
+        }
+    }
+
+    var appHint: String {
+        switch self {
+        case .ali: return "请使用「阿里云盘」App 扫码确认"
+        case .quark: return "请使用「夸克」App 扫码确认"
+        case .uc: return "请使用「UC浏览器」App 扫码确认"
+        case .baidu: return "请使用「百度网盘」App 扫码确认"
+        }
+    }
+}
+
+struct CloudDriveQrSession {
+    let drive: CloudDriveType
+    let qrContent: String
+    let tokenOrSign: String
+    let extraParam: String
+}
+
+enum CloudDrivePollResult {
+    case waiting
+    case scanned
+    case expired
+    case success(String)
+    case error(String)
+}
+
+@MainActor
+final class TvBoxCloudDriveAuthManager {
+    static let shared = TvBoxCloudDriveAuthManager()
+    private let defaults = UserDefaults.standard
+    private let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+    func getCredential(_ drive: CloudDriveType) -> String {
+        (defaults.string(forKey: "tvbox_cloud_cred_\(drive.rawValue)") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func isLoggedIn(_ drive: CloudDriveType) -> Bool {
+        !getCredential(drive).isEmpty
+    }
+
+    func saveCredential(_ drive: CloudDriveType, credential: String) {
+        defaults.set(credential.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "tvbox_cloud_cred_\(drive.rawValue)")
+    }
+
+    func clearCredential(_ drive: CloudDriveType) {
+        defaults.removeObject(forKey: "tvbox_cloud_cred_\(drive.rawValue)")
+    }
+
+    func loggedInCount() -> Int {
+        CloudDriveType.allCases.filter { isLoggedIn($0) }.count
+    }
+
+    func generateQrSession(for drive: CloudDriveType) async throws -> CloudDriveQrSession {
+        switch drive {
+        case .ali:
+            let url = URL(string: "https://passport.aliyundrive.com/newlogin/qrcode/generate.do?appName=aliyun_drive&fromSite=52&appEntrance=web&_bx-v=2.0.31")!
+            let (data, _) = try await request(url: url, method: "GET")
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let content = obj["content"] as? [String: Any],
+                  let d = content["data"] as? [String: Any],
+                  let qr = d["codeContent"] as? String,
+                  let ck = d["ck"] as? String else {
+                throw NSError(domain: "CloudDrive", code: -1, userInfo: [NSLocalizedDescriptionKey: "解析阿里网盘二维码失败"])
+            }
+            let t = "\(d["t"] ?? "")"
+            return CloudDriveQrSession(drive: drive, qrContent: qr, tokenOrSign: ck, extraParam: t)
+
+        case .quark:
+            let reqId = UUID().uuidString
+            let url = URL(string: "https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin?client_id=532&v=1.2&request_id=\(reqId)")!
+            let (data, _) = try await request(url: url, method: "GET")
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let d = obj["data"] as? [String: Any],
+                  let members = d["members"] as? [String: Any],
+                  let token = members["token"] as? String else {
+                throw NSError(domain: "CloudDrive", code: -1, userInfo: [NSLocalizedDescriptionKey: "解析夸克网盘二维码失败"])
+            }
+            let enc = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
+            let qr = "https://su.quark.cn/4_eMHBJ?token=\(enc)&client_id=532&ssb=weblogin&uc_param_str=&uc_biz_str=S%3Acustom%7COPT%3ASAREA%400%7COPT%3AIMMERSIVE%401%7COPT%3ABACK_BTN_STYLE%400"
+            return CloudDriveQrSession(drive: drive, qrContent: qr, tokenOrSign: token, extraParam: reqId)
+
+        case .uc:
+            let reqId = UUID().uuidString
+            let url = URL(string: "https://api.open.uc.cn/cas/ajax/getTokenForQrcodeLogin?client_id=381&v=1.2&request_id=\(reqId)")!
+            let (data, _) = try await request(url: url, method: "GET")
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let d = obj["data"] as? [String: Any],
+                  let members = d["members"] as? [String: Any],
+                  let token = members["token"] as? String else {
+                throw NSError(domain: "CloudDrive", code: -1, userInfo: [NSLocalizedDescriptionKey: "解析UC网盘二维码失败"])
+            }
+            let enc = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
+            let qr = "https://su.uc.cn/1_n0ZGm?token=\(enc)&client_id=381&ssb=weblogin&uc_param_str=&uc_biz_str=S%3Acustom%7COPT%3ASAREA%400%7COPT%3AIMMERSIVE%401%7COPT%3ABACK_BTN_STYLE%400"
+            return CloudDriveQrSession(drive: drive, qrContent: qr, tokenOrSign: token, extraParam: reqId)
+
+        case .baidu:
+            let tt = Int(Date().timeIntervalSince1970 * 1000)
+            let url = URL(string: "https://passport.baidu.com/v2/api/getqrcode?lp=pc&qrloginfrom=pc&apiver=v3&tt=\(tt)&tpl=netdisk")!
+            let (data, _) = try await request(url: url, method: "GET")
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let sign = obj["sign"] as? String else {
+                throw NSError(domain: "CloudDrive", code: -1, userInfo: [NSLocalizedDescriptionKey: "解析百度网盘二维码失败"])
+            }
+            let enc = sign.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sign
+            let qr = "https://wappass.baidu.com/wp/?qrlogin=&sign=\(enc)&lp=pc&qrloginfrom=pc&tpl=netdisk"
+            return CloudDriveQrSession(drive: drive, qrContent: qr, tokenOrSign: sign, extraParam: "\(tt)")
+        }
+    }
+
+    func pollQrStatus(_ session: CloudDriveQrSession) async -> CloudDrivePollResult {
+        do {
+            switch session.drive {
+            case .ali:
+                let url = URL(string: "https://passport.aliyundrive.com/newlogin/qrcode/query.do?appName=aliyun_drive&fromSite=52")!
+                let tEnc = session.extraParam.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? session.extraParam
+                let ckEnc = session.tokenOrSign.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? session.tokenOrSign
+                let body = "t=\(tEnc)&ck=\(ckEnc)&appName=aliyun_drive&fromSite=52"
+                let (data, _) = try await request(url: url, method: "POST", formBody: body)
+                guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let content = obj["content"] as? [String: Any],
+                      let d = content["data"] as? [String: Any] else { return .waiting }
+                switch d["qrCodeStatus"] as? String ?? "" {
+                case "CONFIRMED":
+                    if let b64 = d["bizExt"] as? String,
+                       let rawData = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
+                       let bizObj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any],
+                       let pds = bizObj["pds_login_result"] as? [String: Any],
+                       let refresh = pds["refreshToken"] as? String, !refresh.isEmpty {
+                        return .success(refresh)
+                    }
+                    return .error("解析阿里网盘凭证失败")
+                case "SCANED": return .scanned
+                case "EXPIRED", "CANCELED": return .expired
+                default: return .waiting
+                }
+
+            case .quark:
+                let reqId = UUID().uuidString
+                let enc = session.tokenOrSign.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? session.tokenOrSign
+                let url = URL(string: "https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken?client_id=532&v=1.2&token=\(enc)&request_id=\(reqId)")!
+                let (data, _) = try await request(url: url, method: "GET")
+                guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return .waiting }
+                let status = obj["status"] as? Int ?? -1
+                if status == 2000000,
+                   let d = obj["data"] as? [String: Any],
+                   let members = d["members"] as? [String: Any],
+                   let st = members["service_ticket"] as? String {
+                    let stEnc = st.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? st
+                    let infoUrl = URL(string: "https://pan.quark.cn/account/info?st=\(stEnc)&fr=pc&platform=pc")!
+                    let (_, cookie) = try await request(url: infoUrl, method: "GET")
+                    return cookie.isEmpty ? .error("已确认但未获取到 Cookie") : .success(cookie)
+                } else if status == 50004002 || status == 50004001 {
+                    return .expired
+                }
+                return .waiting
+
+            case .uc:
+                let reqId = UUID().uuidString
+                let enc = session.tokenOrSign.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? session.tokenOrSign
+                let url = URL(string: "https://api.open.uc.cn/cas/ajax/getServiceTicketByQrcodeToken?client_id=381&v=1.2&token=\(enc)&request_id=\(reqId)")!
+                let (data, _) = try await request(url: url, method: "GET")
+                guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return .waiting }
+                let status = obj["status"] as? Int ?? -1
+                if status == 2000000,
+                   let d = obj["data"] as? [String: Any],
+                   let members = d["members"] as? [String: Any],
+                   let st = members["service_ticket"] as? String {
+                    let stEnc = st.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? st
+                    let infoUrl = URL(string: "https://drive.uc.cn/account/info?st=\(stEnc)&fr=pc&platform=pc")!
+                    let (_, cookie) = try await request(url: infoUrl, method: "GET")
+                    return cookie.isEmpty ? .error("已确认但未获取到 Cookie") : .success(cookie)
+                } else if status == 50004002 || status == 50004001 {
+                    return .expired
+                }
+                return .waiting
+
+            case .baidu:
+                let tt = Int(Date().timeIntervalSince1970 * 1000)
+                let enc = session.tokenOrSign.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? session.tokenOrSign
+                let url = URL(string: "https://passport.baidu.com/channel/unicast?channel_id=\(enc)&tpl=netdisk&apiver=v3&tt=\(tt)&callback=tangram_guid")!
+                let (data, _) = try await request(url: url, method: "GET")
+                let raw = String(data: data, encoding: .utf8) ?? ""
+                guard let start = raw.firstIndex(of: "{"), let end = raw.lastIndex(of: "}"), start < end else { return .waiting }
+                let jsonStr = String(raw[start...end])
+                guard let jd = jsonStr.data(using: .utf8),
+                      let obj = (try? JSONSerialization.jsonObject(with: jd)) as? [String: Any],
+                      (obj["errno"] as? Int ?? -1) == 0,
+                      let cvStr = obj["channel_v"] as? String,
+                      let cvData = cvStr.data(using: .utf8),
+                      let cv = (try? JSONSerialization.jsonObject(with: cvData)) as? [String: Any] else { return .waiting }
+                let st = cv["status"] as? Int ?? -1
+                if st == 0, let v = cv["v"] as? String {
+                    let vEnc = v.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? v
+                    let loginUrl = URL(string: "https://passport.baidu.com/v3/login/main/qrbdusslogin?v=\(tt)&bduss=\(vEnc)&u=https%3A%2F%2Fpan.baidu.com%2Fdisk%2Fmain&loginVersion=v4&tpl=netdisk")!
+                    let (_, cookie) = try await request(url: loginUrl, method: "GET")
+                    let finalCookie = cookie.lowercased().contains("bduss=") ? cookie : (cookie.isEmpty ? "BDUSS=\(v)" : "BDUSS=\(v); \(cookie)")
+                    return .success(finalCookie)
+                } else if st == 1 {
+                    return .scanned
+                } else if st == 2 {
+                    return .expired
+                }
+                return .waiting
+            }
+        } catch {
+            return .error(error.localizedDescription)
+        }
+    }
+
+    private func request(url: URL, method: String, formBody: String? = nil) async throws -> (Data, String) {
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.httpMethod = method
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        if let formBody {
+            req.httpBody = formBody.data(using: .utf8)
+            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        var cookieStr = ""
+        if let http = resp as? HTTPURLResponse,
+           let headerFields = http.allHeaderFields as? [String: String] {
+            let cookies = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: url)
+            cookieStr = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        }
+        return (data, cookieStr)
+    }
+}

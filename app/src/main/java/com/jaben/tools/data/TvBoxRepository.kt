@@ -42,6 +42,10 @@ class TvBoxRepository(context: Context) {
     private val searchLogBuffer = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val searchLogTimeFmt = java.text.SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT)
 
+    fun clearSpiderInstances() {
+        spiderManager.clearInstances()
+    }
+
     fun clearSearchLogs() {
         searchLogBuffer.clear()
     }

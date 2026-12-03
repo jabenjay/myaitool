@@ -3044,6 +3044,7 @@ fun TvBoxScreen(
 
     if (showSettingsDialog) {
         TvBoxSettingsDialog(
+            onCloudDriveAuthUpdated = { repo.clearSpiderInstances() },
             subscriptions = subscriptions,
             activeSubId = activeSubId,
             danmakuSources = danmakuSources,
@@ -4638,6 +4639,7 @@ private fun TvBoxEpisodeRows(
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TvBoxSettingsDialog(
+    onCloudDriveAuthUpdated: () -> Unit = {},
     subscriptions: List<TvBoxSubscription>,
     activeSubId: String,
     danmakuSources: List<com.jaben.tools.data.DanmakuSource>,
@@ -4665,6 +4667,9 @@ private fun TvBoxSettingsDialog(
     var editingId by remember { mutableStateOf<String?>(null) }
     var draftName by remember { mutableStateOf("") }
     var draftUrl by remember { mutableStateOf("") }
+    var showCloudDriveLoginDialog by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    var cloudLoggedCount by remember { mutableIntStateOf(com.jaben.tools.data.TvBoxCloudDriveAuthManager.loggedInCount(ctx)) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -4712,6 +4717,35 @@ private fun TvBoxSettingsDialog(
                             .padding(vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Surface(
+                            onClick = { showCloudDriveLoginDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text("网盘扫码登录", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                                    Text(
+                                        text = "已登录 $cloudLoggedCount/4 个网盘（阿里 · 夸克 · UC · 百度）",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -5334,6 +5368,228 @@ private fun TvBoxSettingsDialog(
             }
         )
     }
+
+    if (showCloudDriveLoginDialog) {
+        TvBoxCloudDriveLoginDialog(
+            onDismiss = {
+                cloudLoggedCount = com.jaben.tools.data.TvBoxCloudDriveAuthManager.loggedInCount(ctx)
+                showCloudDriveLoginDialog = false
+            },
+            onCredentialChanged = {
+                cloudLoggedCount = com.jaben.tools.data.TvBoxCloudDriveAuthManager.loggedInCount(ctx)
+                onCloudDriveAuthUpdated()
+            }
+        )
+    }
+}
+
+@Composable
+private fun TvBoxCloudDriveLoginDialog(
+    onDismiss: () -> Unit,
+    onCredentialChanged: () -> Unit
+) {
+    val context = LocalContext.current
+    var selectedDrive by remember { mutableStateOf(com.jaben.tools.data.CloudDriveType.ALI) }
+    var session by remember { mutableStateOf<com.jaben.tools.data.CloudDriveQrSession?>(null) }
+    var qrBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var statusText by remember { mutableStateOf("正在获取登录二维码...") }
+    var isLoadingQr by remember { mutableStateOf(false) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
+    var isLoggedIn by remember { mutableStateOf(com.jaben.tools.data.TvBoxCloudDriveAuthManager.isLoggedIn(context, selectedDrive)) }
+    var showManualInput by remember { mutableStateOf(false) }
+    var manualDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(selectedDrive, refreshTrigger) {
+        isLoggedIn = com.jaben.tools.data.TvBoxCloudDriveAuthManager.isLoggedIn(context, selectedDrive)
+        manualDraft = com.jaben.tools.data.TvBoxCloudDriveAuthManager.getCredential(context, selectedDrive)
+        isLoadingQr = true
+        qrBitmap = null
+        session = null
+        statusText = "正在获取${selectedDrive.displayName}二维码..."
+        val res = com.jaben.tools.data.TvBoxCloudDriveAuthManager.generateQrSession(selectedDrive)
+        isLoadingQr = false
+        if (res.isSuccess) {
+            val s = res.getOrThrow()
+            session = s
+            qrBitmap = com.jaben.tools.tools.qr.QrCodeHelper.generateQrBitmap(s.qrContent, sizePx = 560)
+            statusText = selectedDrive.appHint
+        } else {
+            statusText = "获取二维码失败：${res.exceptionOrNull()?.message ?: "请检查网络"}"
+        }
+    }
+
+    LaunchedEffect(session) {
+        val activeSession = session ?: return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(2000L)
+            when (val poll = com.jaben.tools.data.TvBoxCloudDriveAuthManager.pollQrStatus(activeSession)) {
+                is com.jaben.tools.data.CloudDrivePollResult.Waiting -> Unit
+                is com.jaben.tools.data.CloudDrivePollResult.Scanned -> {
+                    statusText = "已扫码，请在手机上点击确认登录"
+                }
+                is com.jaben.tools.data.CloudDrivePollResult.Expired -> {
+                    statusText = "二维码已过期，请点击下方「刷新二维码」"
+                    break
+                }
+                is com.jaben.tools.data.CloudDrivePollResult.Success -> {
+                    com.jaben.tools.data.TvBoxCloudDriveAuthManager.saveCredential(context, activeSession.drive, poll.credential)
+                    isLoggedIn = true
+                    manualDraft = poll.credential
+                    statusText = "${activeSession.drive.displayName}登录成功！已自动保存凭证"
+                    onCredentialChanged()
+                    Toast.makeText(context, "${activeSession.drive.displayName}登录成功", Toast.LENGTH_SHORT).show()
+                    break
+                }
+                is com.jaben.tools.data.CloudDrivePollResult.Error -> {
+                    statusText = poll.message
+                }
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("网盘扫码登录", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                if (isLoggedIn) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFF22C55E).copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "已登录",
+                            fontSize = 11.sp,
+                            color = Color(0xFF16A34A),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    com.jaben.tools.data.CloudDriveType.entries.forEach { drive ->
+                        val active = selectedDrive == drive
+                        val logged = com.jaben.tools.data.TvBoxCloudDriveAuthManager.isLoggedIn(context, drive)
+                        FilterChip(
+                            selected = active,
+                            onClick = { selectedDrive = drive },
+                            label = {
+                                Text(
+                                    text = if (logged) "✓ ${drive.displayName}" else drive.displayName,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.size(210.dp)
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (isLoadingQr) {
+                            CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                        } else if (qrBitmap != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = qrBitmap!!.asImageBitmap(),
+                                contentDescription = selectedDrive.displayName,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(12.dp)
+                            )
+                        } else {
+                            Text("暂无二维码", color = Color.Gray, fontSize = 13.sp)
+                        }
+                    }
+                }
+
+                Text(
+                    text = statusText,
+                    fontSize = 12.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { refreshTrigger++ },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("刷新二维码", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                    }
+                    if (isLoggedIn) {
+                        OutlinedButton(
+                            onClick = {
+                                com.jaben.tools.data.TvBoxCloudDriveAuthManager.clearCredential(context, selectedDrive)
+                                isLoggedIn = false
+                                manualDraft = ""
+                                onCredentialChanged()
+                                Toast.makeText(context, "已清除${selectedDrive.displayName}登录凭证", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("清除凭证", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+
+                TextButton(onClick = { showManualInput = !showManualInput }) {
+                    Text(if (showManualInput) "收起手动输入" else "手动粘贴 Token / Cookie", fontSize = 12.sp)
+                }
+
+                if (showManualInput) {
+                    OutlinedTextField(
+                        value = manualDraft,
+                        onValueChange = { manualDraft = it },
+                        label = { Text("${selectedDrive.displayName} Token / Cookie") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            com.jaben.tools.data.TvBoxCloudDriveAuthManager.saveCredential(context, selectedDrive, manualDraft)
+                            isLoggedIn = manualDraft.isNotBlank()
+                            onCredentialChanged()
+                            Toast.makeText(context, "已保存${selectedDrive.displayName}凭证", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("保存凭证", maxLines = 1)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        }
+    )
 }
 
 @Composable

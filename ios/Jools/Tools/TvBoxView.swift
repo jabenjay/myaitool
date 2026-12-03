@@ -3365,6 +3365,8 @@ private struct TvBoxSettingsSheet: View {
     @State private var editingId: String? = nil
     @State private var draftName = ""
     @State private var draftURL = ""
+    @State private var showCloudDriveLogin = false
+    @State private var cloudLoggedCount = TvBoxCloudDriveAuthManager.shared.loggedInCount()
 
     var body: some View {
         NavigationStack {
@@ -3432,6 +3434,29 @@ private struct TvBoxSettingsSheet: View {
                     .listStyle(.insetGrouped)
                 } else if tab == 2 {
                     Form {
+                        Section {
+                            Button {
+                                showCloudDriveLogin = true
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("网盘扫码登录")
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundColor(.primary)
+                                        Text("已登录 \(cloudLoggedCount)/4 个网盘（阿里 · 夸克 · UC · 百度）")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        } header: {
+                            Text("网盘账号")
+                        }
+
                         Section {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
@@ -3582,6 +3607,11 @@ private struct TvBoxSettingsSheet: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showCloudDriveLogin) {
+                TvBoxCloudDriveLoginSheet {
+                    cloudLoggedCount = TvBoxCloudDriveAuthManager.shared.loggedInCount()
                 }
             }
             .sheet(isPresented: $showEditor) {
@@ -5004,6 +5034,161 @@ private struct TvBoxCollapsibleEpisodeGrid: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+private struct TvBoxCloudDriveLoginSheet: View {
+    var onChanged: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedDrive: CloudDriveType = .ali
+    @State private var qrSession: CloudDriveQrSession? = nil
+    @State private var qrImage: UIImage? = nil
+    @State private var statusText = "正在获取登录二维码..."
+    @State private var isLoadingQr = false
+    @State private var refreshTrigger = 0
+    @State private var isLoggedIn = false
+    @State private var showManualInput = false
+    @State private var manualDraft = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Picker("网盘", selection: $selectedDrive) {
+                        ForEach(CloudDriveType.allCases) { drive in
+                            Text(TvBoxCloudDriveAuthManager.shared.isLoggedIn(drive) ? "✓ \(drive.displayName)" : drive.displayName)
+                                .tag(drive)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.white)
+                            .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+                        if isLoadingQr {
+                            ProgressView()
+                        } else if let qrImage {
+                            Image(uiImage: qrImage)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .padding(14)
+                        } else {
+                            Text("暂无二维码")
+                                .font(.system(size: 13))
+                                .foregroundColor(.gray)
+                        }
+                    }
+                    .frame(width: 210, height: 210)
+
+                    HStack(spacing: 6) {
+                        if isLoggedIn {
+                            Text("已登录")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.green)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.green.opacity(0.15))
+                                .clipShape(Capsule())
+                        }
+                        Text(statusText)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    HStack(spacing: 12) {
+                        Button("刷新二维码") {
+                            refreshTrigger += 1
+                        }
+                        .buttonStyle(.bordered)
+                        if isLoggedIn {
+                            Button("清除凭证", role: .destructive) {
+                                TvBoxCloudDriveAuthManager.shared.clearCredential(selectedDrive)
+                                isLoggedIn = false
+                                manualDraft = ""
+                                onChanged()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
+                    Button(showManualInput ? "收起手动输入" : "手动粘贴 Token / Cookie") {
+                        showManualInput.toggle()
+                    }
+                    .font(.system(size: 12.5))
+
+                    if showManualInput {
+                        VStack(spacing: 8) {
+                            TextField("\(selectedDrive.displayName) Token / Cookie", text: $manualDraft, axis: .vertical)
+                                .lineLimit(2...4)
+                                .textFieldStyle(.roundedBorder)
+                            Button("保存凭证") {
+                                TvBoxCloudDriveAuthManager.shared.saveCredential(selectedDrive, credential: manualDraft)
+                                isLoggedIn = !manualDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                onChanged()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("网盘扫码登录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task(id: "\(selectedDrive.rawValue)_\(refreshTrigger)") {
+                isLoggedIn = TvBoxCloudDriveAuthManager.shared.isLoggedIn(selectedDrive)
+                manualDraft = TvBoxCloudDriveAuthManager.shared.getCredential(selectedDrive)
+                isLoadingQr = true
+                qrImage = nil
+                qrSession = nil
+                statusText = "正在获取\(selectedDrive.displayName)二维码..."
+                do {
+                    let s = try await TvBoxCloudDriveAuthManager.shared.generateQrSession(for: selectedDrive)
+                    isLoadingQr = false
+                    qrSession = s
+                    qrImage = JoolsQRGenerator.makeQRImage(from: s.qrContent, size: 520)
+                    statusText = selectedDrive.appHint
+                } catch {
+                    isLoadingQr = false
+                    statusText = "获取二维码失败：\(error.localizedDescription)"
+                }
+            }
+            .task(id: qrSession?.tokenOrSign) {
+                guard let activeSession = qrSession else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled else { break }
+                    let poll = await TvBoxCloudDriveAuthManager.shared.pollQrStatus(activeSession)
+                    switch poll {
+                    case .waiting:
+                        break
+                    case .scanned:
+                        statusText = "已扫码，请在手机上点击确认登录"
+                    case .expired:
+                        statusText = "二维码已过期，请点击「刷新二维码」"
+                        return
+                    case .success(let cred):
+                        TvBoxCloudDriveAuthManager.shared.saveCredential(activeSession.drive, credential: cred)
+                        isLoggedIn = true
+                        manualDraft = cred
+                        statusText = "\(activeSession.drive.displayName)登录成功！已自动保存凭证"
+                        onChanged()
+                        return
+                    case .error(let msg):
+                        statusText = msg
+                    }
+                }
             }
         }
     }

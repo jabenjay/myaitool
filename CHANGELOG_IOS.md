@@ -1,3 +1,3 @@
 # iOS 更新日志
 
-- **修复 iOS 编译错误**：修复 `LegadoReaderView.swift` 中 `@MainActor` 隔离方法 `getOrderedSubscriptions()` 在 `Task.detached` 中未标记 `await` 导致的 Swift 编译报错。
+- **影视通用设置新增「网盘扫码登录」**：支持阿里网盘、夸克网盘、UC网盘、百度网盘四大网盘实时生成登录二维码并自动轮询登录状态（亦支持手动粘贴 Token/Cookie），登录成功后自动保存凭证。

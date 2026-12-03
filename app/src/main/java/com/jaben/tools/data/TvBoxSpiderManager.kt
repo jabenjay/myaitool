@@ -38,6 +38,10 @@ class TvBoxSpiderManager(
     private val loaderMutex = Mutex()
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
     private val failedJarUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    fun clearInstances() {
+        spiderInstances.clear()
+    }
     private val spiderInstances = ConcurrentHashMap<String, Any>()
     private val spiderSearchSem = Semaphore(2)
 
@@ -159,6 +163,7 @@ class TvBoxSpiderManager(
                 return@withLock null
             }
             val (loader, sizeBytes) = loaded.getOrThrow()
+            TvBoxCloudDriveAuthManager.syncToSpiderStorage(appContext)
             // Init.init 必须在主线程执行（避免插件内部创建 Handler/WebView 时因无 Looper 崩溃）
             withContext(Dispatchers.Main) {
                 runCatching {
@@ -199,6 +204,53 @@ class TvBoxSpiderManager(
         return t
     }
 
+
+    private fun injectCloudDriveAuthIntoExt(site: TvBoxSite, rawExt: String): String {
+        val ali = TvBoxCloudDriveAuthManager.getCredential(appContext, CloudDriveType.ALI)
+        val quark = TvBoxCloudDriveAuthManager.getCredential(appContext, CloudDriveType.QUARK)
+        val uc = TvBoxCloudDriveAuthManager.getCredential(appContext, CloudDriveType.UC)
+        val baidu = TvBoxCloudDriveAuthManager.getCredential(appContext, CloudDriveType.BAIDU)
+        if (ali.isBlank() && quark.isBlank() && uc.isBlank() && baidu.isBlank()) return rawExt
+        val t = rawExt.trim()
+        if (t.startsWith("{")) {
+            return runCatching {
+                val obj = org.json.JSONObject(t)
+                if (ali.isNotBlank()) {
+                    if (obj.optString("token").isBlank()) obj.put("token", ali)
+                    if (obj.optString("aliToken").isBlank()) obj.put("aliToken", ali)
+                }
+                if (quark.isNotBlank() && obj.optString("quarkCookie").isBlank()) {
+                    obj.put("quarkCookie", quark)
+                }
+                if (uc.isNotBlank() && obj.optString("ucCookie").isBlank()) {
+                    obj.put("ucCookie", uc)
+                }
+                if (baidu.isNotBlank() && obj.optString("baiduCookie").isBlank()) {
+                    obj.put("baiduCookie", baidu)
+                }
+                obj.toString()
+            }.getOrDefault(rawExt)
+        }
+        val keyHint = "${site.api} ${site.name}".lowercase()
+        if (t.isBlank()) {
+            val obj = org.json.JSONObject()
+            if (ali.isNotBlank() && (keyHint.contains("ali") || keyHint.contains("阿里") || keyHint.contains("玩偶") || keyHint.contains("wogg"))) {
+                obj.put("token", ali)
+            }
+            if (quark.isNotBlank() && (keyHint.contains("quark") || keyHint.contains("夸克"))) {
+                obj.put("cookie", quark)
+            }
+            if (uc.isNotBlank() && keyHint.contains("uc")) {
+                obj.put("cookie", uc)
+            }
+            if (baidu.isNotBlank() && (keyHint.contains("baidu") || keyHint.contains("百度"))) {
+                obj.put("cookie", baidu)
+            }
+            if (obj.length() > 0) return obj.toString()
+        }
+        return rawExt
+    }
+
     private suspend fun getSpiderInstance(site: TvBoxSite, configSpiderUrl: String): Any? = withContext(Dispatchers.IO) {
         val jarSpec = site.jar.ifBlank { configSpiderUrl }
         val cleanJar = cleanJarUrl(jarSpec)
@@ -215,7 +267,8 @@ class TvBoxSpiderManager(
                 ?: runCatching { loader.loadClass(clsName) }.getOrNull()
                 ?: return@runCatching null
             val instance = clazz.getDeclaredConstructor().newInstance()
-            val extText = resolveExtString(site.ext, forceDownloadJson = false)
+            val rawExtText = resolveExtString(site.ext, forceDownloadJson = false)
+            val extText = injectCloudDriveAuthIntoExt(site, rawExtText)
             val init2 = runCatching { clazz.getMethod("init", Context::class.java, String::class.java) }.getOrNull()
             if (init2 != null) {
                 init2.invoke(instance, appContext, extText)
