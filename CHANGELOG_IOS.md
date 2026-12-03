@@ -1,4 +1,4 @@
 ### 本次更新内容（iOS）
 - **修复 iOS 构建错误并完善文件导入路由**：修复已合并模块残留的 `.fileCompressor` 枚举引用，外部导入弹窗选择「文件压缩」或「格式工厂」时直达「文件处理」对应标签页并精准传递文件。
 - **新增自动缓存清理与手动清理**：启动时自动清理过期 `JoolsInbox`、`Jools_*` 临时输出、下载器残留分片及超限缓存，并在「保存路径」页面新增应用缓存大小显示与一键清理按钮。
-- **新增系统定位权限与精准定位天气**：配置 `NSLocationWhenInUseUsageDescription`，主页优先通过 `CLLocationManager` 与 `CLGeocoder` 获取当前「市 区」实时天气及未来 7 天预报，未授权时自动回退 IP 定位。
+- **新增系统定位权限与精准定位天气**：配置 `NSLocationWhenInUseUsageDescription`，主页优先通过 `CLLocationManager` 与 `CLGeocoder` 获取当前「市 区」实时天气及最近 15 天预报，未授权时自动回退 IP 定位。

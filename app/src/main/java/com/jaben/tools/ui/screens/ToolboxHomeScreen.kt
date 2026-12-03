@@ -86,7 +86,10 @@ import androidx.compose.material.icons.rounded.Flight
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
@@ -172,6 +175,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -276,6 +280,7 @@ fun ToolboxHomeScreen(
     val headerState = rememberSmoothHeaderScrollState()
     val gridState = rememberLazyGridState()
     val visuals = LocalAppThemeVisuals.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val columns = homeColumns.coerceIn(1, 4)
 
@@ -2070,12 +2075,109 @@ private fun reverseGeocodeCityDistrict(context: Context, lat: Double, lon: Doubl
     }.getOrDefault("")
 }
 
+private data class WeatherLocationCandidate(
+    val displayName: String,
+    val subtitle: String,
+    val lat: Double,
+    val lon: Double
+)
+
+private fun saveCustomWeatherLocation(context: Context, name: String?, lat: Double?, lon: Double?) {
+    val prefs = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE).edit()
+    if (name.isNullOrBlank() || lat == null || lon == null) {
+        prefs.remove("custom_weather_name")
+            .remove("custom_weather_lat")
+            .remove("custom_weather_lon")
+            .apply()
+    } else {
+        prefs.putString("custom_weather_name", name)
+            .putString("custom_weather_lat", lat.toString())
+            .putString("custom_weather_lon", lon.toString())
+            .apply()
+    }
+}
+
+private fun loadCustomWeatherLocation(context: Context): Triple<String, Double, Double>? {
+    val prefs = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
+    val name = prefs.getString("custom_weather_name", null)?.trim().orEmpty()
+    val lat = prefs.getString("custom_weather_lat", null)?.toDoubleOrNull()
+    val lon = prefs.getString("custom_weather_lon", null)?.toDoubleOrNull()
+    return if (name.isNotBlank() && lat != null && lon != null) Triple(name, lat, lon) else null
+}
+
+@Suppress("DEPRECATION")
+private fun searchWeatherDistricts(context: Context, query: String): List<WeatherLocationCandidate> {
+    val q = query.trim()
+    if (q.isBlank()) return emptyList()
+    val results = mutableListOf<WeatherLocationCandidate>()
+    val seen = mutableSetOf<String>()
+
+    val encoded = java.net.URLEncoder.encode(q, "UTF-8")
+    val raw = httpGetTextQuick("https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=15&language=zh&format=json")
+    if (!raw.isNullOrBlank()) {
+        runCatching {
+            val root = org.json.JSONObject(raw)
+            val arr = root.optJSONArray("results") ?: org.json.JSONArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                val name = item.optString("name").trim()
+                val admin1 = item.optString("admin1").trim()
+                val admin2 = item.optString("admin2").trim()
+                val admin3 = item.optString("admin3").trim()
+                val country = item.optString("country").trim()
+                val la = item.optDouble("latitude", Double.NaN)
+                val lo = item.optDouble("longitude", Double.NaN)
+                if (name.isBlank() || la.isNaN() || lo.isNaN()) continue
+                val parentCity = admin2.ifBlank { admin1 }
+                val display = if (parentCity.isNotBlank() && parentCity != name) "$parentCity $name" else name
+                val subParts = listOf(country, admin1, admin2, admin3).filter { it.isNotBlank() && it != name }.distinct()
+                val subtitle = subParts.joinToString(" · ")
+                val key = "$display|${String.format(java.util.Locale.US, "%.2f,%.2f", la, lo)}"
+                if (seen.add(key)) {
+                    results.add(WeatherLocationCandidate(displayName = display, subtitle = subtitle, lat = la, lon = lo))
+                }
+            }
+        }
+    }
+
+    if (results.isEmpty() && Geocoder.isPresent()) {
+        runCatching {
+            val geocoder = Geocoder(context, java.util.Locale.CHINA)
+            val list = geocoder.getFromLocationName(q, 8).orEmpty()
+            for (addr in list) {
+                val city = (addr.locality ?: addr.adminArea ?: "").trim()
+                val dist = (addr.subLocality ?: addr.featureName ?: "").trim()
+                val display = when {
+                    city.isNotBlank() && dist.isNotBlank() && city != dist -> "$city $dist"
+                    dist.isNotBlank() -> dist
+                    city.isNotBlank() -> city
+                    else -> q
+                }
+                val sub = listOfNotNull(addr.countryName, addr.adminArea, addr.locality)
+                    .map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                val key = "$display|${String.format(java.util.Locale.US, "%.2f,%.2f", addr.latitude, addr.longitude)}"
+                if (seen.add(key)) {
+                    results.add(WeatherLocationCandidate(displayName = display, subtitle = sub, lat = addr.latitude, lon = addr.longitude))
+                }
+            }
+        }
+    }
+    return results
+}
+
 private fun fetchHomeWeatherSnapshot(context: Context): HomeWeatherSnapshot? {
     var lat: Double? = null
     var lon: Double? = null
     var city = "本地"
 
-    val deviceLoc = resolveDeviceLocation(context)
+    val custom = loadCustomWeatherLocation(context)
+    if (custom != null) {
+        city = custom.first
+        lat = custom.second
+        lon = custom.third
+    }
+
+    val deviceLoc = if (lat == null || lon == null) resolveDeviceLocation(context) else null
     if (deviceLoc != null) {
         lat = deviceLoc.latitude
         lon = deviceLoc.longitude
@@ -2181,7 +2283,14 @@ private fun HomeWeatherForecastDialog(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showLocationPicker by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var isSearching by remember { mutableStateOf(false) }
+    var searchResults by remember { mutableStateOf<List<WeatherLocationCandidate>>(emptyList()) }
+    var hasSearched by remember { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -2201,7 +2310,11 @@ private fun HomeWeatherForecastDialog(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showLocationPicker = !showLocationPicker }
+                        .padding(vertical = 4.dp, horizontal = 2.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.LocationOn,
@@ -2214,11 +2327,126 @@ private fun HomeWeatherForecastDialog(
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "切换地区",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 TextButton(onClick = onRefresh, enabled = !isLoading) {
                     Text(if (isLoading) "刷新中..." else "刷新", fontSize = 13.sp)
+                }
+            }
+
+            if (showLocationPicker) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("输入城市或区县（如 玄武区、朝阳区）", fontSize = 13.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = {
+                                    if (searchQuery.isNotBlank() && !isSearching) {
+                                        scope.launch {
+                                            isSearching = true
+                                            hasSearched = true
+                                            searchResults = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                searchWeatherDistricts(context, searchQuery)
+                                            }
+                                            isSearching = false
+                                        }
+                                    }
+                                })
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    if (searchQuery.isNotBlank() && !isSearching) {
+                                        scope.launch {
+                                            isSearching = true
+                                            hasSearched = true
+                                            searchResults = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                searchWeatherDistricts(context, searchQuery)
+                                            }
+                                            isSearching = false
+                                        }
+                                    }
+                                },
+                                enabled = !isSearching && searchQuery.isNotBlank()
+                            ) {
+                                Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("搜索", maxLines = 1)
+                            }
+                        }
+
+                        TextButton(
+                            onClick = {
+                                saveCustomWeatherLocation(context, null, null, null)
+                                showLocationPicker = false
+                                onRefresh()
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("恢复当前自动定位", fontSize = 13.sp)
+                        }
+
+                        if (isSearching) {
+                            Text("正在搜索区县...", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else if (hasSearched && searchResults.isEmpty()) {
+                            Text("未找到匹配地区，请尝试输入完整城市或区县名称", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else if (searchResults.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                searchResults.forEach { cand ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                saveCustomWeatherLocation(context, cand.displayName, cand.lat, cand.lon)
+                                                showLocationPicker = false
+                                                onRefresh()
+                                            }
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                            Text(cand.displayName, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                            if (cand.subtitle.isNotBlank()) {
+                                                Text(cand.subtitle, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

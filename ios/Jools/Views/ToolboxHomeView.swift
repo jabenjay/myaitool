@@ -1465,12 +1465,112 @@ private enum HomeWeatherFetcher {
         return dist
     }
 
+    struct WeatherLocationCandidate: Identifiable {
+        let id: String
+        let displayName: String
+        let subtitle: String
+        let lat: Double
+        let lon: Double
+    }
+
+    static func saveCustomLocation(name: String?, lat: Double?, lon: Double?) {
+        let ud = UserDefaults.standard
+        if let name = name, !name.isEmpty, let lat = lat, let lon = lon {
+            ud.set(name, forKey: "custom_weather_name")
+            ud.set(lat, forKey: "custom_weather_lat")
+            ud.set(lon, forKey: "custom_weather_lon")
+        } else {
+            ud.removeObject(forKey: "custom_weather_name")
+            ud.removeObject(forKey: "custom_weather_lat")
+            ud.removeObject(forKey: "custom_weather_lon")
+        }
+    }
+
+    static func loadCustomLocation() -> (String, Double, Double)? {
+        let ud = UserDefaults.standard
+        guard let name = ud.string(forKey: "custom_weather_name"), !name.isEmpty,
+              ud.object(forKey: "custom_weather_lat") != nil,
+              ud.object(forKey: "custom_weather_lon") != nil else {
+            return nil
+        }
+        return (name, ud.double(forKey: "custom_weather_lat"), ud.double(forKey: "custom_weather_lon"))
+    }
+
+    static func searchDistricts(_ query: String) async -> [WeatherLocationCandidate] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        var results: [WeatherLocationCandidate] = []
+        var seen = Set<String>()
+
+        if let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let root = await getJSON("https://geocoding-api.open-meteo.com/v1/search?name=\(encoded)&count=15&language=zh&format=json"),
+           let arr = root["results"] as? [[String: Any]] {
+            for item in arr {
+                let name = ((item["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let admin1 = ((item["admin1"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let admin2 = ((item["admin2"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let admin3 = ((item["admin3"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let country = ((item["country"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty,
+                      let la = item["latitude"] as? Double,
+                      let lo = item["longitude"] as? Double else { continue }
+                let parentCity = !admin2.isEmpty ? admin2 : admin1
+                let display = (!parentCity.isEmpty && parentCity != name) ? "\(parentCity) \(name)" : name
+                var subParts: [String] = []
+                for p in [country, admin1, admin2, admin3] {
+                    if !p.isEmpty && p != name && !subParts.contains(p) { subParts.append(p) }
+                }
+                let subtitle = subParts.joined(separator: " · ")
+                let key = "\(display)|\(String(format: "%.2f,%.2f", la, lo))"
+                if seen.insert(key).inserted {
+                    results.append(WeatherLocationCandidate(id: key, displayName: display, subtitle: subtitle, lat: la, lon: lo))
+                }
+            }
+        }
+
+        if results.isEmpty {
+            let geocoder = CLGeocoder()
+            if let placemarks = try? await geocoder.geocodeAddressString(q, in: nil, preferredLocale: Locale(identifier: "zh_CN")) {
+                for p in placemarks {
+                    guard let loc = p.location else { continue }
+                    let city = (p.locality ?? p.administrativeArea ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let dist = (p.subLocality ?? p.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let display: String
+                    if !city.isEmpty && !dist.isEmpty && city != dist {
+                        display = "\(city) \(dist)"
+                    } else if !dist.isEmpty {
+                        display = dist
+                    } else if !city.isEmpty {
+                        display = city
+                    } else {
+                        display = q
+                    }
+                    var subParts: [String] = []
+                    for s in [p.country, p.administrativeArea, p.locality].compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) }) {
+                        if !s.isEmpty && !subParts.contains(s) { subParts.append(s) }
+                    }
+                    let key = "\(display)|\(String(format: "%.2f,%.2f", loc.coordinate.latitude, loc.coordinate.longitude))"
+                    if seen.insert(key).inserted {
+                        results.append(WeatherLocationCandidate(id: key, displayName: display, subtitle: subParts.joined(separator: " · "), lat: loc.coordinate.latitude, lon: loc.coordinate.longitude))
+                    }
+                }
+            }
+        }
+        return results
+    }
+
     static func fetch() async -> HomeWeatherSnapshot? {
         var lat: Double?
         var lon: Double?
         var city = "本地"
 
-        if let loc = await LocationFixHelper.shared.requestLocation() {
+        if let custom = loadCustomLocation() {
+            city = custom.0
+            lat = custom.1
+            lon = custom.2
+        }
+
+        if lat == nil || lon == nil, let loc = await LocationFixHelper.shared.requestLocation() {
             lat = loc.coordinate.latitude
             lon = loc.coordinate.longitude
             let geo = await reverseGeocode(loc)
@@ -1554,10 +1654,96 @@ private struct HomeWeatherForecastSheet: View {
     let onRefresh: () -> Void
     @Environment(\.dismiss) private var dismiss
 
+    @State private var showLocationPicker = false
+    @State private var searchQuery = ""
+    @State private var isSearching = false
+    @State private var hasSearched = false
+    @State private var searchResults: [HomeWeatherFetcher.WeatherLocationCandidate] = []
+
+    private func runDistrictSearch() {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !isSearching else { return }
+        isSearching = true
+        hasSearched = true
+        Task {
+            let found = await HomeWeatherFetcher.searchDistricts(q)
+            await MainActor.run {
+                searchResults = found
+                isSearching = false
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if showLocationPicker {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 8) {
+                                TextField("输入城市或区县（如 玄武区、朝阳区）", text: $searchQuery)
+                                    .textFieldStyle(.roundedBorder)
+                                    .submitLabel(.search)
+                                    .onSubmit { runDistrictSearch() }
+                                Button("搜索") {
+                                    runDistrictSearch()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(isSearching || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+
+                            Button {
+                                HomeWeatherFetcher.saveCustomLocation(name: nil, lat: nil, lon: nil)
+                                showLocationPicker = false
+                                onRefresh()
+                            } label: {
+                                Label("恢复当前自动定位", systemImage: "location.fill")
+                                    .font(.system(size: 13, weight: .medium))
+                            }
+
+                            if isSearching {
+                                Text("正在搜索区县...")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(.secondary)
+                            } else if hasSearched && searchResults.isEmpty {
+                                Text("未找到匹配地区，请尝试输入完整城市或区县名称")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(.secondary)
+                            } else if !searchResults.isEmpty {
+                                VStack(spacing: 6) {
+                                    ForEach(searchResults) { cand in
+                                        Button {
+                                            HomeWeatherFetcher.saveCustomLocation(name: cand.displayName, lat: cand.lat, lon: cand.lon)
+                                            showLocationPicker = false
+                                            onRefresh()
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(cand.displayName)
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                    .foregroundColor(.primary)
+                                                if !cand.subtitle.isEmpty {
+                                                    Text(cand.subtitle)
+                                                        .font(.system(size: 11.5))
+                                                        .foregroundColor(.secondary)
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 8)
+                                            .background(Color(.tertiarySystemGroupedBackground))
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+
                     if let w = weather {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 10) {
@@ -1634,11 +1820,31 @@ private struct HomeWeatherForecastSheet: View {
                 }
                 .padding(16)
             }
-            .navigationTitle(weather != nil ? "\(weather!.city)" : "当地天气")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .principal) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showLocationPicker.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "location.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(.accentColor)
+                            Text(weather != nil ? weather!.city : "当地天气")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(isLoading ? "刷新中..." : "刷新") { onRefresh() }
