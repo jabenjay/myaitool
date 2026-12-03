@@ -4,6 +4,8 @@ import android.content.Context
 import dalvik.system.DexClassLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -37,6 +39,7 @@ class TvBoxSpiderManager(
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
     private val failedJarUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val spiderInstances = ConcurrentHashMap<String, Any>()
+    private val spiderSearchSem = Semaphore(2)
 
     private val sslFactory by lazy {
         runCatching {
@@ -170,7 +173,7 @@ class TvBoxSpiderManager(
     }
 
     private fun findZipMagic(bytes: ByteArray): Int {
-        val limit = (bytes.size - 4).coerceAtMost(4096)
+        val limit = (bytes.size - 4).coerceAtMost(262144)
         for (i in 0..limit) {
             if (bytes[i] == 0x50.toByte() && bytes[i + 1] == 0x4B.toByte() &&
                 bytes[i + 2] == 0x03.toByte() && bytes[i + 3] == 0x04.toByte()
@@ -269,6 +272,12 @@ class TvBoxSpiderManager(
 
     suspend fun searchContent(site: TvBoxSite, configSpiderUrl: String, keyword: String): List<VodItem> =
         withContext(Dispatchers.IO) {
+            spiderSearchSem.withPermit {
+                runCatching { searchContentInternal(site, configSpiderUrl, keyword) }.getOrDefault(emptyList())
+            }
+        }
+
+    private suspend fun searchContentInternal(site: TvBoxSite, configSpiderUrl: String, keyword: String): List<VodItem> {
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
                 val res = runCatching {
@@ -293,10 +302,10 @@ class TvBoxSpiderManager(
                 onLog?.invoke("[SKIP-JAR] ${site.name} (${site.api}) jar=${jarSpec.take(50)}")
             }
             if (site.isXbpqOrXyq) {
-                return@withContext xbpqSearch(site, keyword)
+                return xbpqSearch(site, keyword)
             }
-            emptyList()
-        }
+        return emptyList()
+    }
 
     suspend fun detailContent(site: TvBoxSite, configSpiderUrl: String, vodId: String): VodDetail? =
         withContext(Dispatchers.IO) {

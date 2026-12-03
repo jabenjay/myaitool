@@ -794,22 +794,33 @@ final class TvBoxRepository: ObservableObject {
             }
         }
 
-        if rawStr.lowercased().hasPrefix("2423"),
-           let endRange = rawStr.range(of: "2324", options: .caseInsensitive, range: rawStr.index(rawStr.startIndex, offsetBy: 4)..<rawStr.endIndex) {
-            let keyHex = String(rawStr[rawStr.index(rawStr.startIndex, offsetBy: 4)..<endRange.lowerBound])
-            let bodyHex = String(rawStr[endRange.upperBound...])
-            if bodyHex.count > 32,
-               let keyBytes = hexToData(keyHex),
-               let keyStr = String(data: keyBytes, encoding: .utf8),
-               let ivBytes = hexToData(String(bodyHex.suffix(32))),
-               let ivStr = String(data: ivBytes, encoding: .utf8),
-               let cipherData = hexToData(String(bodyHex.dropLast(32))) {
-                let paddedKey = Data(keyStr.padding(toLength: 16, withPad: "0", startingAt: 0).prefix(16).utf8)
-                let paddedIV = Data(ivStr.padding(toLength: 16, withPad: "0", startingAt: 0).prefix(16).utf8)
-                if let dec = aesCBCDecrypt(data: cipherData, key: paddedKey, iv: paddedIV),
-                   let decStr = String(data: dec, encoding: .utf8) {
-                    let inner = stripJSONComments(decStr).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if inner.hasPrefix("{") { return inner }
+        let cleanHexStr = rawStr.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
+        if cleanHexStr.lowercased().hasPrefix("2423"),
+           let endRange = cleanHexStr.range(of: "2324", options: .caseInsensitive, range: cleanHexStr.index(cleanHexStr.startIndex, offsetBy: 4)..<cleanHexStr.endIndex) {
+            let keyHex = String(cleanHexStr[cleanHexStr.index(cleanHexStr.startIndex, offsetBy: 4)..<endRange.lowerBound])
+            let bodyHex = String(cleanHexStr[endRange.upperBound...])
+            let mod32 = bodyHex.count % 32
+            var ivHexLens: [Int] = []
+            for l in [mod32 == 0 ? 32 : mod32, 32, 26] {
+                if l >= 2 && l < bodyHex.count && !ivHexLens.contains(l) { ivHexLens.append(l) }
+            }
+            if let keyBytes = hexToData(keyHex), let keyStr = String(data: keyBytes, encoding: .utf8) {
+                for ivLen in ivHexLens {
+                    let cipherHex = String(bodyHex.dropLast(ivLen))
+                    if cipherHex.count % 32 != 0 { continue }
+                    let ivHex = String(bodyHex.suffix(ivLen))
+                    guard let ivBytes = hexToData(ivHex),
+                          let ivStr = String(data: ivBytes, encoding: .utf8),
+                          let cipherData = hexToData(cipherHex) else { continue }
+                    for padChar in ["0", "\u{0000}"] {
+                        let paddedKey = Data(keyStr.padding(toLength: 16, withPad: padChar, startingAt: 0).prefix(16).utf8)
+                        let paddedIV = Data(ivStr.padding(toLength: 16, withPad: padChar, startingAt: 0).prefix(16).utf8)
+                        if let dec = aesCBCDecrypt(data: cipherData, key: paddedKey, iv: paddedIV),
+                           let decStr = String(data: dec, encoding: .utf8) {
+                            let inner = stripJSONComments(decStr).replacingOccurrences(of: "\u{FEFF}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            if inner.hasPrefix("{") { return inner }
+                        }
+                    }
                 }
             }
         }

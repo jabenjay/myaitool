@@ -696,6 +696,21 @@ fun TvBoxScreen(
                 }
             }
 
+            if (!matched && repo.getEnableJarSpider()) {
+                val pluginCandidates = cfg.sites.filter { !it.isHttpDirectSupported && it.isAnySupported }.take(3)
+                for (candidate in pluginCandidates) {
+                    val pair = runCatching { repo.fetchHomeAndCategories(candidate, fastTimeout = true) }.getOrNull()
+                    if (pair != null && (pair.first.isNotEmpty() || pair.second.isNotEmpty())) {
+                        activeSite = candidate
+                        repo.saveActiveSiteKey(candidate.key)
+                        categories = pair.first
+                        vodItems = pair.second
+                        vodMessage = null
+                        matched = true
+                        break
+                    }
+                }
+            }
             if (!matched) {
                 val fallback = preferred ?: cfg.sites.firstOrNull()
                 if (fallback != null && !fallback.isHttpDirectSupported) {
@@ -780,7 +795,14 @@ fun TvBoxScreen(
                     applyLoadedConfig(cfg.copy(repos = preservedRepos), preferFirstSite = preferFirstSite)
                 }
             } else {
-                configError = res.exceptionOrNull()?.message ?: "配置加载失败"
+                val errMsg = res.exceptionOrNull()?.message ?: "配置加载失败"
+                if (parsedConfig == null) {
+                    val fallbackCfg = TvBoxParsedConfig(sites = TvBoxRepository.BUILTIN_DIRECT_CMS_SITES)
+                    applyLoadedConfig(fallbackCfg, preferFirstSite = true)
+                    configError = "$errMsg（已自动切换内置直连片源）"
+                } else {
+                    configError = errMsg
+                }
             }
             isLoadingConfig = false
         }

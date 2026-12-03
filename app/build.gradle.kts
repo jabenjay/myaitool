@@ -113,6 +113,9 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.documentfile)
     implementation(libs.mwiede.jsch)
+    implementation(libs.okhttp)
+    implementation(libs.gson)
+    implementation(libs.jsoup)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

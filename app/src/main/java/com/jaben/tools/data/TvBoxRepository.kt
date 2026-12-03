@@ -95,6 +95,16 @@ class TvBoxRepository(context: Context) {
             "https://www.饭太硬.com/tv"
         )
 
+        private val FEIMAO_FALLBACK_URLS = listOf(
+            "http://肥猫.com",
+            "https://肥猫.com",
+            "http://www.xn--z7x900a.com",
+            "http://肥猫.live/tv",
+            "https://肥猫.live/tv",
+            "http://我不是.摸鱼儿.top",
+            "http://cdn.qiaoji8.com/tvbox.json"
+        )
+
         private const val KEY_SUBSCRIPTIONS = "tvbox_subscriptions"
         private const val KEY_SEEDED_V2 = "tvbox_seeded_v3"
         private const val KEY_ACTIVE_SUB_ID = "tvbox_active_sub_id"
@@ -358,10 +368,10 @@ class TvBoxRepository(context: Context) {
         if (targetUrl == "builtin://cms_direct" || (overrideUrl == null && sub.id == BUILTIN_CMS_DIRECT_ID && sub.url == "builtin://cms_direct")) {
             return TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
         }
-        val candidates = if (overrideUrl == null && sub.id == PRESET_FANTAIYING_ID && sub.url == PRESET_FANTAIYING_URL) {
-            FANTAIYING_FALLBACK_URLS
-        } else {
-            GitHubMirrorHelper.buildFallbackMirrorUrls(targetUrl) + targetUrl
+        val candidates = when {
+            overrideUrl == null && sub.id == PRESET_FANTAIYING_ID && sub.url == PRESET_FANTAIYING_URL -> FANTAIYING_FALLBACK_URLS
+            overrideUrl == null && (sub.id == "builtin_feimao" || targetUrl.contains("肥猫") || targetUrl.contains("xn--z7x900a")) -> FEIMAO_FALLBACK_URLS
+            else -> GitHubMirrorHelper.buildFallbackMirrorUrls(targetUrl) + targetUrl
         }
 
         var lastError: Throwable? = null
@@ -407,9 +417,11 @@ class TvBoxRepository(context: Context) {
         val primary = normalizeIdnUrl(rawUrl)
         if (GitHubMirrorHelper.isGitHubResourceUrl(primary) && GitHubMirrorHelper.isEnabled(appContext)) {
             var lastErr: Exception? = null
+            val fastConnect = connectTimeoutMs.coerceAtMost(3_500)
+            val fastRead = readTimeoutMs.coerceAtMost(5_500)
             for (cand in GitHubMirrorHelper.buildCandidateUrls(appContext, primary)) {
                 try {
-                    return@withContext httpGetBytesOnce(cand, connectTimeoutMs, readTimeoutMs)
+                    return@withContext httpGetBytesOnce(cand, fastConnect, fastRead)
                 } catch (e: Exception) {
                     lastErr = e
                 }
@@ -538,28 +550,34 @@ class TvBoxRepository(context: Context) {
             }
         }
 
-        // 3. 2423...2324 TVBox AES-CBC Hex 加密
-        if (rawStr.startsWith("2423", ignoreCase = true)) {
-            val endKeyIdx = rawStr.indexOf("2324", startIndex = 4, ignoreCase = true)
-            if (endKeyIdx > 4 && rawStr.length > endKeyIdx + 36) {
-                val decrypted = runCatching {
-                    val keyHex = rawStr.substring(4, endKeyIdx)
-                    val keyStr = String(hexToBytes(keyHex), Charsets.UTF_8).padEnd(16, '0').take(16)
-                    val bodyHex = rawStr.substring(endKeyIdx + 4)
-                    val ivHex = bodyHex.takeLast(32)
-                    val cipherHex = bodyHex.dropLast(32)
-                    val ivStr = String(hexToBytes(ivHex), Charsets.UTF_8).padEnd(16, '0').take(16)
-                    val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                    cipher.init(
-                        Cipher.DECRYPT_MODE,
-                        SecretKeySpec(keyStr.toByteArray(Charsets.UTF_8), "AES"),
-                        IvParameterSpec(ivStr.toByteArray(Charsets.UTF_8))
-                    )
-                    String(cipher.doFinal(hexToBytes(cipherHex)), Charsets.UTF_8)
-                }.getOrNull()
-                if (!decrypted.isNullOrBlank()) {
-                    val inner = stripJsonComments(decrypted).trim()
-                    if (inner.startsWith("{")) return inner
+        // 3. 2423...2324 TVBox AES-CBC Hex 加密 (支持 26/32 位等不同长度 IV 后缀)
+        val cleanHexStr = rawStr.replace(Regex("\\s+"), "")
+        if (cleanHexStr.startsWith("2423", ignoreCase = true)) {
+            val endKeyIdx = cleanHexStr.indexOf("2324", startIndex = 4, ignoreCase = true)
+            if (endKeyIdx > 4 && cleanHexStr.length > endKeyIdx + 36) {
+                val keyHex = cleanHexStr.substring(4, endKeyIdx)
+                val bodyHex = cleanHexStr.substring(endKeyIdx + 4)
+                val mod32 = bodyHex.length % 32
+                val ivHexLens = listOf(if (mod32 == 0) 32 else mod32, 32, 26).filter { it in 2 until bodyHex.length }.distinct()
+                val rawKeyStr = runCatching { String(hexToBytes(keyHex), Charsets.UTF_8) }.getOrNull().orEmpty()
+                for (ivHexLen in ivHexLens) {
+                    val ivHex = bodyHex.takeLast(ivHexLen)
+                    val cipherHex = bodyHex.dropLast(ivHexLen)
+                    if (cipherHex.length % 32 != 0) continue
+                    val rawIvStr = runCatching { String(hexToBytes(ivHex), Charsets.UTF_8) }.getOrNull().orEmpty()
+                    for (padChar in listOf('0', '\u0000')) {
+                        val decrypted = runCatching {
+                            val keyBytes = rawKeyStr.padEnd(16, padChar).take(16).toByteArray(Charsets.UTF_8)
+                            val ivBytes = rawIvStr.padEnd(16, padChar).take(16).toByteArray(Charsets.UTF_8)
+                            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
+                            String(cipher.doFinal(hexToBytes(cipherHex)), Charsets.UTF_8)
+                        }.getOrNull()
+                        if (!decrypted.isNullOrBlank()) {
+                            val inner = stripJsonComments(decrypted).trimStart('\uFEFF').trim()
+                            if (inner.startsWith("{")) return inner
+                        }
+                    }
                 }
             }
         }
@@ -896,14 +914,19 @@ class TvBoxRepository(context: Context) {
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
-        val targets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq || (allowJar && it.isSpiderPlugin)) && it.searchable }.take(240)
+        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq) && it.searchable }
+        val jarTargets = if (allowJar) {
+            sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }.take(15)
+        } else emptyList()
+        val targets = (httpAndRuleTargets + jarTargets).take(240)
         appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=${threads.coerceIn(32, 64)}")
         if (targets.isEmpty()) return@withContext emptyList()
         val effectiveThreads = threads.coerceIn(32, 64)
         val normKw = normalizeSearchText(keyword)
         val sem = Semaphore(effectiveThreads)
         val channel = Channel<List<VodItem>>(Channel.UNLIMITED)
-        val bgScope = kotlinx.coroutines.CoroutineScope(searchDispatcher)
+        val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+        val bgScope = kotlinx.coroutines.CoroutineScope(searchDispatcher + kotlinx.coroutines.SupervisorJob() + errHandler)
         val jobs = targets.map { site ->
             bgScope.launch {
                 val part = runCatching {
