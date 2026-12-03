@@ -155,7 +155,15 @@ struct ToolboxHomeView: View {
                                     } else {
                                         let label: String = {
                                             if let w = homeWeather {
-                                                return "\(w.icon) \(w.city) · \(w.tempC)°C \(w.desc)"
+                                                let today = w.days.first
+                                                let tempRange = today != nil ? "\(today!.minC)~\(today!.maxC)°C" : "\(w.tempC)°C"
+                                                let cond: String = {
+                                                    if let t = today, t.desc != w.desc, !t.desc.isEmpty, !w.desc.isEmpty {
+                                                        return "\(w.desc)到\(t.desc)"
+                                                    }
+                                                    return w.desc
+                                                }()
+                                                return "\(w.icon) \(w.city) · \(tempRange) \(cond)"
                                             }
                                             return "🌤️ 点击查看当地天气"
                                         }()
@@ -164,7 +172,7 @@ struct ToolboxHomeView: View {
                                             .foregroundColor(.secondary)
                                             .lineLimit(1)
                                             .truncationMode(.tail)
-                                            .frame(maxWidth: UIScreen.main.bounds.width * 0.72, alignment: .leading)
+                                            .frame(maxWidth: UIScreen.main.bounds.width * 0.85, alignment: .leading)
                                     }
                                 }
                                 .buttonStyle(.plain)
@@ -1297,6 +1305,13 @@ private struct HomeWeatherDay: Identifiable {
     let minC: Int
     let maxC: Int
     let precipProb: Int
+    var apparentMinC: Int = 0
+    var apparentMaxC: Int = 0
+    var precipMm: Double = 0.0
+    var windMaxKmh: Int = 0
+    var uvMax: Double = 0.0
+    var sunrise: String = "--:--"
+    var sunset: String = "--:--"
 }
 
 private struct HomeWeatherSnapshot {
@@ -1612,7 +1627,7 @@ private enum HomeWeatherFetcher {
                 city = revDist
             }
         }
-        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(la)&longitude=\(lo)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=15"
+        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(la)&longitude=\(lo)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
         guard let root = await getJSON(urlStr),
               let cur = root["current"] as? [String: Any],
               let daily = root["daily"] as? [String: Any],
@@ -1623,6 +1638,13 @@ private enum HomeWeatherFetcher {
             return nil
         }
         let probs = (daily["precipitation_probability_max"] as? [Int]) ?? []
+        let appMins = (daily["apparent_temperature_min"] as? [Double]) ?? []
+        let appMaxs = (daily["apparent_temperature_max"] as? [Double]) ?? []
+        let precipSums = (daily["precipitation_sum"] as? [Double]) ?? []
+        let windMaxs = (daily["wind_speed_10m_max"] as? [Double]) ?? []
+        let uvMaxs = (daily["uv_index_max"] as? [Double]) ?? []
+        let sunrises = (daily["sunrise"] as? [String]) ?? []
+        let sunsets = (daily["sunset"] as? [String]) ?? []
         let curCode = (cur["weather_code"] as? Int) ?? 0
         let (curIcon, curDesc) = mapWmo(curCode)
         var days: [HomeWeatherDay] = []
@@ -1633,7 +1655,31 @@ private enum HomeWeatherFetcher {
             let minV = i < mins.count ? Int(mins[i].rounded()) : 0
             let maxV = i < maxs.count ? Int(maxs[i].rounded()) : 0
             let prob = i < probs.count ? probs[i] : 0
-            days.append(HomeWeatherDay(id: dStr, dayLabel: dayLabel(dStr, index: i), icon: dIcon, desc: dDesc, minC: minV, maxC: maxV, precipProb: prob))
+            let aMin = i < appMins.count ? Int(appMins[i].rounded()) : minV
+            let aMax = i < appMaxs.count ? Int(appMaxs[i].rounded()) : maxV
+            let pMm = i < precipSums.count ? precipSums[i] : 0.0
+            let wMax = i < windMaxs.count ? Int(windMaxs[i].rounded()) : 0
+            let uv = i < uvMaxs.count ? uvMaxs[i] : 0.0
+            let srRaw = i < sunrises.count ? sunrises[i] : ""
+            let ssRaw = i < sunsets.count ? sunsets[i] : ""
+            let sr = srRaw.split(separator: "T").last.map { String($0.prefix(5)) } ?? "--:--"
+            let ss = ssRaw.split(separator: "T").last.map { String($0.prefix(5)) } ?? "--:--"
+            days.append(HomeWeatherDay(
+                id: dStr,
+                dayLabel: dayLabel(dStr, index: i),
+                icon: dIcon,
+                desc: dDesc,
+                minC: minV,
+                maxC: maxV,
+                precipProb: prob,
+                apparentMinC: aMin,
+                apparentMaxC: aMax,
+                precipMm: pMm,
+                windMaxKmh: wMax,
+                uvMax: uv,
+                sunrise: sr.isEmpty ? "--:--" : sr,
+                sunset: ss.isEmpty ? "--:--" : ss
+            ))
         }
         return HomeWeatherSnapshot(
             city: city,
@@ -1659,6 +1705,7 @@ private struct HomeWeatherForecastSheet: View {
     @State private var isSearching = false
     @State private var hasSearched = false
     @State private var searchResults: [HomeWeatherFetcher.WeatherLocationCandidate] = []
+    @State private var expandedDayId: String? = nil
 
     private func runDistrictSearch() {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1787,27 +1834,66 @@ private struct HomeWeatherForecastSheet: View {
 
                         VStack(spacing: 8) {
                             ForEach(w.days) { day in
-                                HStack {
-                                    Text(day.dayLabel)
-                                        .font(.system(size: 13, weight: .medium))
-                                        .frame(width: 72, alignment: .leading)
-                                    HStack(spacing: 6) {
-                                        Text(day.icon).font(.system(size: 16))
-                                        Text(day.desc).font(.system(size: 13)).lineLimit(1)
-                                        if day.precipProb >= 20 {
-                                            Text("\(day.precipProb)%")
-                                                .font(.system(size: 11.5))
-                                                .foregroundColor(.accentColor)
+                                let isExp = expandedDayId == day.id
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        expandedDayId = isExp ? nil : day.id
+                                    }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text(day.dayLabel)
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundColor(.primary)
+                                                .frame(width: 72, alignment: .leading)
+                                            HStack(spacing: 6) {
+                                                Text(day.icon).font(.system(size: 16))
+                                                Text(day.desc)
+                                                    .font(.system(size: 13))
+                                                    .foregroundColor(.primary)
+                                                    .lineLimit(1)
+                                                if day.precipProb >= 20 {
+                                                    Text("\(day.precipProb)%")
+                                                        .font(.system(size: 11.5))
+                                                        .foregroundColor(.accentColor)
+                                                }
+                                            }
+                                            Spacer()
+                                            HStack(spacing: 4) {
+                                                Text("\(day.minC)° ~ \(day.maxC)°C")
+                                                    .font(.system(size: 13, weight: .semibold))
+                                                    .foregroundColor(.primary)
+                                                Image(systemName: isExp ? "chevron.up" : "chevron.down")
+                                                    .font(.system(size: 10.5, weight: .semibold))
+                                                    .foregroundColor(.secondary)
+                                            }
+                                        }
+
+                                        if isExp {
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text("体感 \(day.apparentMinC)~\(day.apparentMaxC)°C · 紫外线 UV \(String(format: "%.1f", day.uvMax))")
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundColor(.secondary)
+                                                Text("最大风速 \(day.windMaxKmh) km/h · 降水 \(day.precipProb)% (\(String(format: "%.1f", day.precipMm)) mm)")
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundColor(.secondary)
+                                                Text("日出 \(day.sunrise) · 日落 \(day.sunset)")
+                                                    .font(.system(size: 11.5))
+                                                    .foregroundColor(.secondary)
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 7)
+                                            .background(Color(.tertiarySystemGroupedBackground))
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
                                         }
                                     }
-                                    Spacer()
-                                    Text("\(day.minC)° ~ \(day.maxC)°C")
-                                        .font(.system(size: 13, weight: .semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 9)
+                                    .background(Color(.secondarySystemGroupedBackground))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(Color(.secondarySystemGroupedBackground))
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .buttonStyle(.plain)
                             }
                         }
                     } else {

@@ -68,6 +68,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
@@ -488,7 +492,14 @@ fun ToolboxHomeScreen(
                             }
                         } else {
                             val label = if (w != null) {
-                                "${w.icon} ${w.city} · ${w.tempC}°C ${w.desc}"
+                                val today = w.days.firstOrNull()
+                                val tempRange = if (today != null) "${today.minC}~${today.maxC}°C" else "${w.tempC}°C"
+                                val cond = if (today != null && today.desc != w.desc && today.desc.isNotBlank() && w.desc.isNotBlank()) {
+                                    "${w.desc}到${today.desc}"
+                                } else {
+                                    w.desc
+                                }
+                                "${w.icon} ${w.city} · $tempRange $cond"
                             } else {
                                 "🌤️ 点击查看当地天气"
                             }
@@ -498,10 +509,12 @@ fun ToolboxHomeScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable {
-                                    showWeatherDialog = true
-                                    if (homeWeather == null) weatherRefreshTick++
-                                }
+                                modifier = Modifier
+                                    .fillMaxWidth(0.85f)
+                                    .clickable {
+                                        showWeatherDialog = true
+                                        if (homeWeather == null) weatherRefreshTick++
+                                    }
                             )
                         }
                     }
@@ -1928,7 +1941,14 @@ private data class HomeWeatherDay(
     val desc: String,
     val minC: Int,
     val maxC: Int,
-    val precipProb: Int
+    val precipProb: Int,
+    val apparentMinC: Int = 0,
+    val apparentMaxC: Int = 0,
+    val precipMm: Double = 0.0,
+    val windMaxKmh: Int = 0,
+    val uvMax: Double = 0.0,
+    val sunrise: String = "--:--",
+    val sunset: String = "--:--"
 )
 
 private data class HomeWeatherSnapshot(
@@ -2233,7 +2253,7 @@ private fun fetchHomeWeatherSnapshot(context: Context): HomeWeatherSnapshot? {
             if (formatted.isNotBlank()) city = formatted
         }
     }
-    val url = "https://api.open-meteo.com/v1/forecast?latitude=$la&longitude=$lo&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=15"
+    val url = "https://api.open-meteo.com/v1/forecast?latitude=$la&longitude=$lo&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
     val meteoRaw = httpGetTextQuick(url) ?: return null
     return runCatching {
         val root = org.json.JSONObject(meteoRaw)
@@ -2246,10 +2266,19 @@ private fun fetchHomeWeatherSnapshot(context: Context): HomeWeatherSnapshot? {
         val maxs = daily.getJSONArray("temperature_2m_max")
         val mins = daily.getJSONArray("temperature_2m_min")
         val probs = daily.optJSONArray("precipitation_probability_max")
+        val appMins = daily.optJSONArray("apparent_temperature_min")
+        val appMaxs = daily.optJSONArray("apparent_temperature_max")
+        val precipSums = daily.optJSONArray("precipitation_sum")
+        val windMaxs = daily.optJSONArray("wind_speed_10m_max")
+        val uvMaxs = daily.optJSONArray("uv_index_max")
+        val sunrises = daily.optJSONArray("sunrise")
+        val sunsets = daily.optJSONArray("sunset")
         val days = buildList {
             for (i in 0 until dates.length()) {
                 val dStr = dates.optString(i)
                 val (dIcon, dDesc) = mapWmoWeather(codes.optInt(i, 0))
+                val sr = sunrises?.optString(i).orEmpty().substringAfter('T', "--:--").take(5)
+                val ss = sunsets?.optString(i).orEmpty().substringAfter('T', "--:--").take(5)
                 add(
                     HomeWeatherDay(
                         date = dStr,
@@ -2258,7 +2287,14 @@ private fun fetchHomeWeatherSnapshot(context: Context): HomeWeatherSnapshot? {
                         desc = dDesc,
                         minC = kotlin.math.round(mins.optDouble(i, 0.0)).toInt(),
                         maxC = kotlin.math.round(maxs.optDouble(i, 0.0)).toInt(),
-                        precipProb = probs?.optInt(i, 0) ?: 0
+                        precipProb = probs?.optInt(i, 0) ?: 0,
+                        apparentMinC = kotlin.math.round(appMins?.optDouble(i, mins.optDouble(i, 0.0)) ?: 0.0).toInt(),
+                        apparentMaxC = kotlin.math.round(appMaxs?.optDouble(i, maxs.optDouble(i, 0.0)) ?: 0.0).toInt(),
+                        precipMm = precipSums?.optDouble(i, 0.0) ?: 0.0,
+                        windMaxKmh = kotlin.math.round(windMaxs?.optDouble(i, 0.0) ?: 0.0).toInt(),
+                        uvMax = uvMaxs?.optDouble(i, 0.0) ?: 0.0,
+                        sunrise = sr.ifBlank { "--:--" },
+                        sunset = ss.ifBlank { "--:--" }
                     )
                 )
             }
@@ -2487,36 +2523,104 @@ private fun HomeWeatherForecastDialog(
                         )
                     }
                 }
+                var expandedDayDate by remember { mutableStateOf<String?>(null) }
                 Text("最近 15 天预报", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val weatherListScrollState = rememberScrollState()
+                val antiSheetJitterConnection = remember {
+                    object : NestedScrollConnection {
+                        override fun onPostScroll(
+                            consumed: Offset,
+                            available: Offset,
+                            source: NestedScrollSource
+                        ): Offset {
+                            return if (available.y < 0f) Offset(0f, available.y) else Offset.Zero
+                        }
+
+                        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                            return if (available.y < 0f) Velocity(0f, available.y) else Velocity.Zero
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .nestedScroll(antiSheetJitterConnection)
+                        .verticalScroll(weatherListScrollState),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     weather.days.forEach { day ->
+                        val isDayExpanded = expandedDayDate == day.date
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    expandedDayDate = if (isDayExpanded) null else day.date
+                                }
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(day.dayLabel, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(72.dp))
+                            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp)) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.weight(1f)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(day.icon, fontSize = 15.sp)
-                                    Text(day.desc, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (day.precipProb >= 20) {
-                                        Text("${day.precipProb}%", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                    Text(day.dayLabel, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(72.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(day.icon, fontSize = 15.sp)
+                                        Text(day.desc, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (day.precipProb >= 20) {
+                                            Text("${day.precipProb}%", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "${day.minC}° ~ ${day.maxC}°C",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = if (isDayExpanded) "▴" else "▾",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
-                                Text(
-                                    text = "${day.minC}° ~ ${day.maxC}°C",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                if (isDayExpanded) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "体感 ${day.apparentMinC}~${day.apparentMaxC}°C · 紫外线 UV ${String.format(java.util.Locale.US, "%.1f", day.uvMax)}",
+                                            fontSize = 11.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "最大风速 ${day.windMaxKmh} km/h · 降水 ${day.precipProb}% (${String.format(java.util.Locale.US, "%.1f", day.precipMm)} mm)",
+                                            fontSize = 11.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "日出 ${day.sunrise} · 日落 ${day.sunset}",
+                                            fontSize = 11.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -301,22 +301,22 @@ struct MainTabView: View {
                 }
 
                 VStack(spacing: 8) {
-                    incomingModuleButton(tool: .pushGit, subtitle: "作为源代码/ZIP 导入到推送列表")
                     incomingModuleButton(
                         tool: .fileProcessor,
                         subtitle: "导入到文件压缩进行打包处理",
-                        titleOverride: "文件压缩",
+                        titleOverride: "文件处理 · 文件压缩",
                         iconOverride: "archivebox.fill",
                         action: { incomingRouter.selectFileProcessor(tab: 0) }
                     )
-                    incomingModuleButton(tool: .base64, subtitle: "读取文件内容进行 Base64 编码")
                     incomingModuleButton(
                         tool: .fileProcessor,
                         subtitle: "导入图片或音视频进行格式转换",
-                        titleOverride: "格式工厂",
+                        titleOverride: "文件处理 · 格式工厂",
                         iconOverride: "arrow.triangle.2.circlepath",
                         action: { incomingRouter.selectFileProcessor(tab: 1) }
                     )
+                    incomingModuleButton(tool: .pushGit, subtitle: "作为源代码/ZIP 导入到推送列表")
+                    incomingModuleButton(tool: .base64, subtitle: "读取文件内容进行 Base64 编码")
                 }
             }
             .padding(18)

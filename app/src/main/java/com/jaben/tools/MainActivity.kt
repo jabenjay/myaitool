@@ -770,10 +770,10 @@ fun PocketToolboxApp(
                             color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         listOf(
+                            "tool/compressor" to "文件处理 · 文件压缩",
+                            "tool/format_factory" to "文件处理 · 格式工厂",
                             "tool/pushgit" to "PushGit · 导入源代码 / ZIP 推送",
-                            "tool/compressor" to "文件处理 · 文件压缩（智能匹配格式）",
-                            "tool/base64" to "Base64 编码 · 读取文件编解码",
-                            "tool/format_factory" to "文件处理 · 格式工厂（自动识别转换）"
+                            "tool/base64" to "Base64 编码 · 读取文件编解码"
                         ).forEach { (route, label) ->
                             androidx.compose.material3.FilledTonalButton(
                                 onClick = {
