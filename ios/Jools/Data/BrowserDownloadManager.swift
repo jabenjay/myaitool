@@ -497,7 +497,31 @@ final class BrowserDownloadManager: ObservableObject {
                             destURL: destURL
                         )
                         received = (try? fm.attributesOfItem(atPath: destURL.path)[.size] as? NSNumber)?.int64Value ?? 0
-                        if !hlsInfo.isFmp4 {
+                        if let audioURL = hlsInfo.audioURL {
+                            let baseName = (resolvedName as NSString).deletingPathExtension
+                            let mp4Name = baseName + ".mp4"
+                            let tmpVid = fm.temporaryDirectory.appendingPathComponent("hls_vid_\(id).\(hlsInfo.isFmp4 ? "mp4" : "ts")")
+                            try? fm.removeItem(at: tmpVid)
+                            try? fm.moveItem(at: destURL, to: tmpVid)
+                            let mp4Dest = targetDir.appendingPathComponent(
+                                (customDirURL != nil || targetDir != downloadsDir)
+                                ? mp4Name
+                                : "\(Int(Date().timeIntervalSince1970))_\(mp4Name)"
+                            )
+                            try? fm.removeItem(at: mp4Dest)
+                            let muxed = await muxVideoAndAudioToMp4(videoURL: tmpVid, audioURL: audioURL, mp4URL: mp4Dest)
+                            try? fm.removeItem(at: audioURL)
+                            if muxed,
+                               let sz = (try? fm.attributesOfItem(atPath: mp4Dest.path)[.size] as? NSNumber)?.int64Value,
+                               sz > 1024 {
+                                try? fm.removeItem(at: tmpVid)
+                                received = sz
+                                resolvedName = mp4Name
+                                destURLToClean = mp4Dest
+                            } else {
+                                try? fm.moveItem(at: tmpVid, to: destURL)
+                            }
+                        } else if !hlsInfo.isFmp4 {
                             let baseName = (resolvedName as NSString).deletingPathExtension
                             let mp4Name = baseName + ".mp4"
                             let tmpTs = fm.temporaryDirectory.appendingPathComponent("hls_\(id).ts")
@@ -604,7 +628,7 @@ final class BrowserDownloadManager: ObservableObject {
     }
 
     private func parseHlsAttr(_ line: String, key: String) -> String? {
-        let pattern = "\(key)=(?:\"([^\"]*)\"|([^,]*))"
+        let pattern = "(?:^|,|\\s)\(key)=(?:\"([^\"]*)\"|([^,]*))"
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else {
             return nil
@@ -664,6 +688,28 @@ final class BrowserDownloadManager: ObservableObject {
         return Data(bytes: outBytes, count: numBytesDecrypted)
     }
 
+    private func resolveHlsAudioUri(masterText: String, audioGroupId: String?) -> String? {
+        let audioLines = masterText.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter {
+                $0.hasPrefix("#EXT-X-MEDIA:") &&
+                (parseHlsAttr($0, key: "TYPE")?.uppercased() == "AUDIO") &&
+                !(parseHlsAttr($0, key: "URI") ?? "").isEmpty
+            }
+        guard !audioLines.isEmpty else { return nil }
+        let groupMatched: [String]
+        if let gid = audioGroupId, !gid.isEmpty {
+            groupMatched = audioLines.filter { parseHlsAttr($0, key: "GROUP-ID") == gid }
+        } else {
+            groupMatched = []
+        }
+        let candidates = groupMatched.isEmpty ? audioLines : groupMatched
+        let chosen = candidates.first(where: { parseHlsAttr($0, key: "DEFAULT")?.uppercased() == "YES" })
+            ?? candidates.first(where: { parseHlsAttr($0, key: "AUTOSELECT")?.uppercased() == "YES" })
+            ?? candidates.first!
+        return parseHlsAttr(chosen, key: "URI")
+    }
+
     private func downloadHlsSegments(
         id: String,
         playlistUrl: URL,
@@ -672,14 +718,16 @@ final class BrowserDownloadManager: ObservableObject {
         segDir: URL,
         threads: Int,
         destURL: URL
-    ) async throws -> (isFmp4: Bool, Void) {
+    ) async throws -> (isFmp4: Bool, audioURL: URL?) {
         var mediaUrl = playlistUrl
         var mediaText = playlistText
+        var audioPlaylistURL: URL? = nil
 
         if mediaText.contains("#EXT-X-STREAM-INF") {
             let lines = mediaText.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             var bestBw: Int64 = -1
             var bestUri: String?
+            var bestInfLine: String?
             for i in 0..<lines.count {
                 let line = lines[i]
                 if line.hasPrefix("#EXT-X-STREAM-INF") {
@@ -687,16 +735,72 @@ final class BrowserDownloadManager: ObservableObject {
                     if let next = lines.dropFirst(i + 1).first(where: { !$0.isEmpty && !$0.hasPrefix("#") }), bw >= bestBw {
                         bestBw = bw
                         bestUri = next
+                        bestInfLine = line
                     }
                 }
             }
             guard let chosen = bestUri, let resolved = URL(string: chosen, relativeTo: mediaUrl)?.absoluteURL else {
                 throw NSError(domain: "JoolsDownload", code: -5, userInfo: [NSLocalizedDescriptionKey: "未找到可用视频流"])
             }
+            let audioGroupId = bestInfLine.flatMap { parseHlsAttr($0, key: "AUDIO") }
+            if let audioRel = resolveHlsAudioUri(masterText: mediaText, audioGroupId: audioGroupId),
+               let resolvedAudio = URL(string: audioRel, relativeTo: playlistUrl)?.absoluteURL {
+                audioPlaylistURL = resolvedAudio
+            }
             mediaUrl = resolved
             let subData = try await fetchHlsData(url: mediaUrl, refererUrl: refererUrl)
             mediaText = String(data: subData, encoding: .utf8) ?? ""
         }
+
+        let videoIsFmp4 = try await downloadSingleHlsMediaPlaylist(
+            id: id,
+            mediaUrl: mediaUrl,
+            mediaText: mediaText,
+            refererUrl: refererUrl,
+            segDir: segDir,
+            threads: threads,
+            destURL: destURL,
+            updateProgress: true
+        )
+
+        var downloadedAudioURL: URL? = nil
+        if let aUrl = audioPlaylistURL {
+            if let aData = try? await fetchHlsData(url: aUrl, refererUrl: refererUrl),
+               let aText = String(data: aData, encoding: .utf8), !aText.isEmpty {
+                let isAudioFmp4 = aText.contains("#EXT-X-MAP:")
+                let audioExt = isAudioFmp4 ? "m4a" : (aText.contains(".aac") ? "aac" : "ts")
+                let tmpAudio = fm.temporaryDirectory.appendingPathComponent("hls_aud_\(id).\(audioExt)")
+                try? fm.removeItem(at: tmpAudio)
+                let aSegDir = segDir.appendingPathComponent("audio", isDirectory: true)
+                _ = try? await downloadSingleHlsMediaPlaylist(
+                    id: id,
+                    mediaUrl: aUrl,
+                    mediaText: aText,
+                    refererUrl: refererUrl,
+                    segDir: aSegDir,
+                    threads: threads,
+                    destURL: tmpAudio,
+                    updateProgress: false
+                )
+                if let sz = (try? fm.attributesOfItem(atPath: tmpAudio.path)[.size] as? NSNumber)?.int64Value, sz > 0 {
+                    downloadedAudioURL = tmpAudio
+                }
+            }
+        }
+
+        return (isFmp4: videoIsFmp4, audioURL: downloadedAudioURL)
+    }
+
+    private func downloadSingleHlsMediaPlaylist(
+        id: String,
+        mediaUrl: URL,
+        mediaText: String,
+        refererUrl: String?,
+        segDir: URL,
+        threads: Int,
+        destURL: URL,
+        updateProgress: Bool
+    ) async throws -> Bool {
 
         var mediaSeq: UInt64 = 0
         var curKeyUri: URL?
@@ -794,8 +898,10 @@ final class BrowserDownloadManager: ObservableObject {
                 if Task.isCancelled { throw CancellationError() }
                 doneCount += 1
                 totalDownloaded += segSize
-                let estTotal = Int64((Double(totalDownloaded) / Double(max(1, doneCount))) * Double(totalCount))
-                updateProgress(id: id, downloaded: totalDownloaded, total: max(estTotal, totalDownloaded), fileName: destName)
+                if updateProgress {
+                    let estTotal = Int64((Double(totalDownloaded) / Double(max(1, doneCount))) * Double(totalCount))
+                    updateProgress(id: id, downloaded: totalDownloaded, total: max(estTotal, totalDownloaded), fileName: destName)
+                }
                 if nextIdx < segments.count {
                     enqueueOne(nextIdx)
                     nextIdx += 1
@@ -819,7 +925,7 @@ final class BrowserDownloadManager: ObservableObject {
             }
         }
 
-        return (mapUri != nil, ())
+        return mapUri != nil
     }
 
     private func updateProgress(id: String, downloaded: Int64, total: Int64, fileName: String) {
@@ -842,9 +948,59 @@ final class BrowserDownloadManager: ObservableObject {
 
     private func remuxTsToMp4(tsURL: URL, mp4URL: URL) async -> Bool {
         let asset = AVURLAsset(url: tsURL)
+        let srcAudioCount = (try? await asset.loadTracks(withMediaType: .audio).count) ?? 0
         let presets = [AVAssetExportPresetPassthrough, AVAssetExportPresetHighestQuality]
         for preset in presets {
             guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
+            guard exporter.supportedFileTypes.contains(.mp4) else { continue }
+            exporter.outputURL = mp4URL
+            exporter.outputFileType = .mp4
+            exporter.shouldOptimizeForNetworkUse = true
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                exporter.exportAsynchronously {
+                    cont.resume()
+                }
+            }
+            if exporter.status == .completed {
+                if srcAudioCount > 0 {
+                    let outAudioCount = (try? await AVURLAsset(url: mp4URL).loadTracks(withMediaType: .audio).count) ?? 0
+                    if outAudioCount == 0 {
+                        try? fm.removeItem(at: mp4URL)
+                        continue
+                    }
+                }
+                return true
+            }
+            try? fm.removeItem(at: mp4URL)
+        }
+        return false
+    }
+
+    private func muxVideoAndAudioToMp4(videoURL: URL, audioURL: URL, mp4URL: URL) async -> Bool {
+        let videoAsset = AVURLAsset(url: videoURL)
+        let audioAsset = AVURLAsset(url: audioURL)
+        let comp = AVMutableComposition()
+        guard let vTracks = try? await videoAsset.loadTracks(withMediaType: .video),
+              let vTrack = vTracks.first,
+              let vCompTrack = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            return false
+        }
+        let vDur = (try? await videoAsset.load(.duration)) ?? .zero
+        do {
+            try vCompTrack.insertTimeRange(CMTimeRange(start: .zero, duration: vDur), of: vTrack, at: .zero)
+        } catch {
+            return false
+        }
+        if let aTracks = try? await audioAsset.loadTracks(withMediaType: .audio),
+           let aTrack = aTracks.first,
+           let aCompTrack = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            let aDur = (try? await audioAsset.load(.duration)) ?? vDur
+            let targetDur = min(vDur, aDur)
+            try? aCompTrack.insertTimeRange(CMTimeRange(start: .zero, duration: targetDur), of: aTrack, at: .zero)
+        }
+        let presets = [AVAssetExportPresetPassthrough, AVAssetExportPresetHighestQuality]
+        for preset in presets {
+            guard let exporter = AVAssetExportSession(asset: comp, presetName: preset) else { continue }
             guard exporter.supportedFileTypes.contains(.mp4) else { continue }
             exporter.outputURL = mp4URL
             exporter.outputFileType = .mp4

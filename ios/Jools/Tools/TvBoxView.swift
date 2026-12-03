@@ -2,6 +2,7 @@ import SwiftUI
 import AVKit
 import WebKit
 import Network
+import MediaPlayer
 
 struct TvBoxView: View {
     @ObservedObject var prefs: AppPreferences
@@ -66,6 +67,9 @@ struct TvBoxView: View {
     @State private var playbackRate: Float = 1.0
     @State private var showPlayerControls = true
     @State private var isFullscreen = false
+    @State private var isVerticalDragging = false
+    @State private var dragStartBrightness: CGFloat = UIScreen.main.brightness
+    @State private var dragStartVolume: Float = AVAudioSession.sharedInstance().outputVolume
 
     @State private var danmakuComments: [DanmakuComment] = []
     @State private var danmakuCacheVersion: Int = 0
@@ -1228,6 +1232,25 @@ struct TvBoxView: View {
                         currentTimeSec = dragSeekTargetSec
                         isHorizontalDragging = false
                     }
+                },
+                onVerticalDragChanged: { isLeft, ratioDelta in
+                    if !isVerticalDragging {
+                        isVerticalDragging = true
+                        dragStartBrightness = UIScreen.main.brightness
+                        dragStartVolume = TvBoxSystemVolumeHelper.shared.currentVolume()
+                    }
+                    if isLeft {
+                        let newBri = min(max(0.02, dragStartBrightness + ratioDelta), 1.0)
+                        UIScreen.main.brightness = newBri
+                        showCenterToast("亮度 \(Int((newBri * 100).rounded()))%")
+                    } else {
+                        let newVol = min(max(0.0, dragStartVolume + Float(ratioDelta)), 1.0)
+                        TvBoxSystemVolumeHelper.shared.setVolume(newVol)
+                        showCenterToast("音量 \(Int((newVol * 100).rounded()))%")
+                    }
+                },
+                onVerticalDragEnded: {
+                    isVerticalDragging = false
                 }
             )
 
@@ -2907,6 +2930,10 @@ struct TvBoxView: View {
     }
 
     private func loadStreamInPlayer(urlStr: String, seekSec: Double) {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        player.isMuted = false
+        player.volume = 1.0
         let trimmed = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
         resolvedStreamURL = trimmed
         let parsedUrl: URL? = trimmed.hasPrefix("/") ? URL(fileURLWithPath: trimmed) : URL(string: trimmed)
@@ -4034,6 +4061,8 @@ private struct TvBoxPlayerGestureOverlay: UIViewRepresentable {
     let onLongPressEnd: () -> Void
     let onHorizontalDragChanged: (CGFloat) -> Void
     let onHorizontalDragEnded: () -> Void
+    var onVerticalDragChanged: ((Bool, CGFloat) -> Void)? = nil
+    var onVerticalDragEnded: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -4069,15 +4098,13 @@ private struct TvBoxPlayerGestureOverlay: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: TvBoxPlayerGestureOverlay
+        private var panAxis: Int = 0 // 0: undecided, 1: horizontal, 2: vertical
+        private var panIsLeft: Bool = true
         init(_ parent: TvBoxPlayerGestureOverlay) {
             self.parent = parent
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            if let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view {
-                let vel = pan.velocity(in: view)
-                return abs(vel.x) > abs(vel.y)
-            }
             return true
         }
 
@@ -4111,16 +4138,35 @@ private struct TvBoxPlayerGestureOverlay: UIViewRepresentable {
         @objc func handlePan(_ gr: UIPanGestureRecognizer) {
             guard let view = gr.view else { return }
             let w = max(1, view.bounds.width)
+            let h = max(1, view.bounds.height)
+            let trans = gr.translation(in: view)
             switch gr.state {
+            case .began:
+                panAxis = 0
+                panIsLeft = gr.location(in: view).x < w / 2.0
             case .changed:
-                let tx = gr.translation(in: view).x
-                parent.onHorizontalDragChanged(tx / w)
+                if panAxis == 0 {
+                    if abs(trans.x) > 10 || abs(trans.y) > 10 {
+                        panAxis = abs(trans.x) > abs(trans.y) ? 1 : 2
+                    } else {
+                        return
+                    }
+                }
+                if panAxis == 1 {
+                    parent.onHorizontalDragChanged(trans.x / w)
+                } else {
+                    parent.onVerticalDragChanged?(panIsLeft, -trans.y / (h * 0.65))
+                }
             case .ended, .cancelled, .failed:
-                parent.onHorizontalDragEnded()
+                if panAxis == 1 {
+                    parent.onHorizontalDragEnded()
+                } else if panAxis == 2 {
+                    parent.onVerticalDragEnded?()
+                }
+                panAxis = 0
             default:
                 break
-            }
-        }
+            }        }
     }
 }
 
@@ -5270,6 +5316,40 @@ private struct TvBoxCloudDriveLoginSheet: View {
                     }
                 }
             }
+        }
+    }
+}
+
+@MainActor
+private final class TvBoxSystemVolumeHelper {
+    static let shared = TvBoxSystemVolumeHelper()
+    private lazy var volumeView: MPVolumeView = {
+        let v = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
+        v.isHidden = true
+        return v
+    }()
+
+    private func slider() -> UISlider? {
+        if volumeView.superview == nil,
+           let win = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap({ $0.windows })
+            .first(where: { $0.isKeyWindow }) ?? UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap({ $0.windows }).first {
+            win.addSubview(volumeView)
+        }
+        return volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider
+    }
+
+    func currentVolume() -> Float {
+        slider()?.value ?? AVAudioSession.sharedInstance().outputVolume
+    }
+
+    func setVolume(_ value: Float) {
+        let clamped = min(max(0.0, value), 1.0)
+        if let s = slider() {
+            s.value = clamped
         }
     }
 }

@@ -370,6 +370,7 @@ class BrowserDownloadManager(
 
                     val playlistText = baos.toString("UTF-8")
                     val rawTsFile = File(cacheDir, "${item.id}_raw.ts")
+                    val rawAudioFile = File(cacheDir, "${item.id}_raw_audio.bin")
                     try {
                         val hlsResult = downloadHlsStream(
                             taskId = item.id,
@@ -380,12 +381,20 @@ class BrowserDownloadManager(
                             proxy = proxy,
                             segDir = segDir,
                             outFile = rawTsFile,
+                            outAudioFile = rawAudioFile,
                             threads = threads,
                             isActiveCheck = { isActive }
                         )
                         finalMime = "video/mp4"
                         finalSub = OutputStorageHelper.SUB_VIDEOS
-                        if (hlsResult.isFmp4) {
+                        if (hlsResult.hasAudio && rawAudioFile.exists() && rawAudioFile.length() > 0L) {
+                            val muxOk = runCatching {
+                                muxVideoAndAudioToMp4(rawTsFile, rawAudioFile, tempFile)
+                            }.isSuccess && tempFile.exists() && tempFile.length() > 1024L
+                            if (!muxOk) {
+                                rawTsFile.copyTo(tempFile, overwrite = true)
+                            }
+                        } else if (hlsResult.isFmp4) {
                             rawTsFile.copyTo(tempFile, overwrite = true)
                         } else {
                             val remuxOk = runCatching {
@@ -401,6 +410,7 @@ class BrowserDownloadManager(
                         }
                     } finally {
                         runCatching { rawTsFile.delete() }
+                        runCatching { rawAudioFile.delete() }
                     }
                 } else {
                     val isVideoWanted = cleanMime.lowercase().startsWith("video/") ||
@@ -546,7 +556,7 @@ class BrowserDownloadManager(
         persistHistory(next)
     }
 
-    private data class HlsDownloadResult(val isFmp4: Boolean)
+    private data class HlsDownloadResult(val isFmp4: Boolean, val hasAudio: Boolean = false)
     private data class HlsSegment(
         val url: String,
         val seq: Long,
@@ -613,9 +623,25 @@ class BrowserDownloadManager(
     }
 
     private fun parseAttrValue(line: String, key: String): String? {
-        val regex = Regex("$key=(?:\"([^\"]*)\"|([^,]*))")
+        val regex = Regex("(?:^|,|\\s)$key=(?:\"([^\"]*)\"|([^,]*))")
         val m = regex.find(line) ?: return null
         return m.groupValues[1].ifEmpty { m.groupValues[2] }.trim()
+    }
+
+    private fun resolveAudioPlaylistUri(masterText: String, audioGroupId: String?): String? {
+        val audioLines = masterText.lines()
+            .map { it.trim() }
+            .filter { it.startsWith("#EXT-X-MEDIA:") && parseAttrValue(it, "TYPE")?.equals("AUDIO", ignoreCase = true) == true }
+            .filter { !parseAttrValue(it, "URI").isNullOrBlank() }
+        if (audioLines.isEmpty()) return null
+        val groupMatched = if (!audioGroupId.isNullOrBlank()) {
+            audioLines.filter { parseAttrValue(it, "GROUP-ID") == audioGroupId }
+        } else emptyList()
+        val candidates = groupMatched.ifEmpty { audioLines }
+        val chosen = candidates.firstOrNull { parseAttrValue(it, "DEFAULT")?.equals("YES", ignoreCase = true) == true }
+            ?: candidates.firstOrNull { parseAttrValue(it, "AUTOSELECT")?.equals("YES", ignoreCase = true) == true }
+            ?: candidates.first()
+        return parseAttrValue(chosen, "URI")
     }
 
     private suspend fun downloadHlsStream(
@@ -627,16 +653,19 @@ class BrowserDownloadManager(
         proxy: Proxy?,
         segDir: File,
         outFile: File,
+        outAudioFile: File,
         threads: Int,
         isActiveCheck: () -> Boolean
     ): HlsDownloadResult = coroutineScope {
         var mediaUrl = playlistUrl
         var mediaText = playlistText
+        var audioMediaUrl: String? = null
 
         if (mediaText.contains("#EXT-X-STREAM-INF")) {
             val lines = mediaText.lines().map { it.trim() }
             var bestBw = -1L
             var bestUri: String? = null
+            var bestInfLine: String? = null
             for (i in lines.indices) {
                 val line = lines[i]
                 if (line.startsWith("#EXT-X-STREAM-INF")) {
@@ -645,13 +674,72 @@ class BrowserDownloadManager(
                     if (nextUri != null && bw >= bestBw) {
                         bestBw = bw
                         bestUri = nextUri
+                        bestInfLine = line
                     }
                 }
             }
             val chosen = bestUri ?: throw IllegalStateException("未找到可用的视频清晰度流")
+            val audioGroupId = bestInfLine?.let { parseAttrValue(it, "AUDIO") }
+            val audioRelUri = resolveAudioPlaylistUri(mediaText, audioGroupId)
+            if (!audioRelUri.isNullOrBlank()) {
+                audioMediaUrl = URL(URL(playlistUrl), audioRelUri).toString()
+            }
             mediaUrl = URL(URL(mediaUrl), chosen).toString()
             mediaText = String(fetchBytes(mediaUrl, userAgent, refererUrl, proxy), Charsets.UTF_8)
         }
+
+        val videoIsFmp4 = downloadSingleHlsMediaPlaylist(
+            taskId = taskId,
+            mediaUrl = mediaUrl,
+            mediaText = mediaText,
+            userAgent = userAgent,
+            refererUrl = refererUrl,
+            proxy = proxy,
+            segDir = segDir,
+            outFile = outFile,
+            threads = threads,
+            updateProgress = true,
+            isActiveCheck = isActiveCheck
+        )
+
+        var hasAudio = false
+        if (!audioMediaUrl.isNullOrBlank()) {
+            val audioResult = runCatching {
+                val audioText = String(fetchBytes(audioMediaUrl, userAgent, refererUrl, proxy), Charsets.UTF_8)
+                val audioSegDir = File(segDir, "audio")
+                downloadSingleHlsMediaPlaylist(
+                    taskId = taskId,
+                    mediaUrl = audioMediaUrl,
+                    mediaText = audioText,
+                    userAgent = userAgent,
+                    refererUrl = refererUrl,
+                    proxy = proxy,
+                    segDir = audioSegDir,
+                    outFile = outAudioFile,
+                    threads = threads,
+                    updateProgress = false,
+                    isActiveCheck = isActiveCheck
+                )
+            }
+            hasAudio = audioResult.isSuccess && outAudioFile.exists() && outAudioFile.length() > 0L
+        }
+
+        HlsDownloadResult(isFmp4 = videoIsFmp4, hasAudio = hasAudio)
+    }
+
+    private suspend fun downloadSingleHlsMediaPlaylist(
+        taskId: String,
+        mediaUrl: String,
+        mediaText: String,
+        userAgent: String?,
+        refererUrl: String?,
+        proxy: Proxy?,
+        segDir: File,
+        outFile: File,
+        threads: Int,
+        updateProgress: Boolean,
+        isActiveCheck: () -> Boolean
+    ): Boolean = coroutineScope {
 
         val base = URL(mediaUrl)
         var mediaSeq = 0L
@@ -709,8 +797,10 @@ class BrowserDownloadManager(
         val downloadedBytes = AtomicLong(0L)
         val doneCount = AtomicInteger(0)
         val totalSegs = segments.size
-        updateItem(taskId) {
-            it.copy(mimeType = "video/mp4", subFolder = OutputStorageHelper.SUB_VIDEOS, totalBytes = -1L)
+        if (updateProgress) {
+            updateItem(taskId) {
+                it.copy(mimeType = "video/mp4", subFolder = OutputStorageHelper.SUB_VIDEOS, totalBytes = -1L)
+            }
         }
 
         val initFile = File(segDir, "init.bin")
@@ -749,13 +839,15 @@ class BrowserDownloadManager(
                     }
                     val curBytes = downloadedBytes.addAndGet(segSize)
                     val curDone = doneCount.incrementAndGet()
-                    val estTotal = ((curBytes.toDouble() / curDone.toDouble()) * totalSegs).toLong()
-                    updateItem(taskId) {
-                        it.copy(
-                            downloadedBytes = curBytes,
-                            totalBytes = maxOf(estTotal, curBytes),
-                            speedBytesPerSec = computeSpeed(taskId, curBytes, it.speedBytesPerSec)
-                        )
+                    if (updateProgress) {
+                        val estTotal = ((curBytes.toDouble() / curDone.toDouble()) * totalSegs).toLong()
+                        updateItem(taskId) {
+                            it.copy(
+                                downloadedBytes = curBytes,
+                                totalBytes = maxOf(estTotal, curBytes),
+                                speedBytesPerSec = computeSpeed(taskId, curBytes, it.speedBytesPerSec)
+                            )
+                        }
                     }
                 }
             }
@@ -774,7 +866,7 @@ class BrowserDownloadManager(
                 }
             }
         }
-        HlsDownloadResult(isFmp4 = mapUri != null)
+        mapUri != null
     }
 
     private fun buildHlsIv(ivHex: String?, seq: Long): ByteArray {
@@ -813,17 +905,22 @@ class BrowserDownloadManager(
             muxer.start()
             val buf = ByteBuffer.allocate(1024 * 1024)
             val info = MediaCodec.BufferInfo()
+            val lastPtsByTrack = HashMap<Int, Long>()
             while (true) {
                 val trackIdx = extractor.sampleTrackIndex
                 if (trackIdx < 0) break
                 val size = extractor.readSampleData(buf, 0)
                 if (size < 0) break
-                info.offset = 0
-                info.size = size
-                info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
-                info.flags = extractor.sampleFlags
                 val dstTrack = trackMap[trackIdx]
                 if (dstTrack != null) {
+                    val rawPts = extractor.sampleTime.coerceAtLeast(0L)
+                    val prevPts = lastPtsByTrack[dstTrack] ?: -1L
+                    val safePts = if (rawPts < prevPts) prevPts else rawPts
+                    lastPtsByTrack[dstTrack] = safePts
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = safePts
+                    info.flags = extractor.sampleFlags
                     muxer.writeSampleData(dstTrack, buf, info)
                 }
                 extractor.advance()
@@ -832,6 +929,95 @@ class BrowserDownloadManager(
         } finally {
             runCatching { muxer?.release() }
             runCatching { extractor.release() }
+        }
+    }
+
+
+    private fun muxVideoAndAudioToMp4(videoFile: File, audioFile: File, mp4File: File) {
+        val vExtractor = MediaExtractor()
+        val aExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            vExtractor.setDataSource(videoFile.absolutePath)
+            aExtractor.setDataSource(audioFile.absolutePath)
+            muxer = MediaMuxer(mp4File.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+            var vSrcTrack = -1
+            var vDstTrack = -1
+            for (i in 0 until vExtractor.trackCount) {
+                val fmt = vExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    vExtractor.selectTrack(i)
+                    vSrcTrack = i
+                    vDstTrack = muxer.addTrack(fmt)
+                    break
+                }
+            }
+            var aSrcTrack = -1
+            var aDstTrack = -1
+            for (i in 0 until aExtractor.trackCount) {
+                val fmt = aExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) {
+                    aExtractor.selectTrack(i)
+                    aSrcTrack = i
+                    aDstTrack = muxer.addTrack(fmt)
+                    break
+                }
+            }
+            if (vDstTrack < 0) throw IllegalStateException("未找到视频轨道")
+            muxer.start()
+
+            val buf = ByteBuffer.allocate(1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            var lastVPts = -1L
+            var lastAPts = -1L
+
+            while (true) {
+                val vIdx = vExtractor.sampleTrackIndex
+                val aIdx = if (aDstTrack >= 0) aExtractor.sampleTrackIndex else -1
+                if (vIdx < 0 && aIdx < 0) break
+
+                val takeVideo = when {
+                    vIdx < 0 -> false
+                    aIdx < 0 -> true
+                    else -> vExtractor.sampleTime <= aExtractor.sampleTime
+                }
+
+                if (takeVideo) {
+                    val size = vExtractor.readSampleData(buf, 0)
+                    if (size >= 0 && vIdx == vSrcTrack) {
+                        val rawPts = vExtractor.sampleTime.coerceAtLeast(0L)
+                        val safePts = if (rawPts < lastVPts) lastVPts else rawPts
+                        lastVPts = safePts
+                        info.offset = 0
+                        info.size = size
+                        info.presentationTimeUs = safePts
+                        info.flags = vExtractor.sampleFlags
+                        muxer.writeSampleData(vDstTrack, buf, info)
+                    }
+                    vExtractor.advance()
+                } else {
+                    val size = aExtractor.readSampleData(buf, 0)
+                    if (size >= 0 && aIdx == aSrcTrack) {
+                        val rawPts = aExtractor.sampleTime.coerceAtLeast(0L)
+                        val safePts = if (rawPts < lastAPts) lastAPts else rawPts
+                        lastAPts = safePts
+                        info.offset = 0
+                        info.size = size
+                        info.presentationTimeUs = safePts
+                        info.flags = aExtractor.sampleFlags
+                        muxer.writeSampleData(aDstTrack, buf, info)
+                    }
+                    aExtractor.advance()
+                }
+            }
+            muxer.stop()
+        } finally {
+            runCatching { muxer?.release() }
+            runCatching { vExtractor.release() }
+            runCatching { aExtractor.release() }
         }
     }
 
