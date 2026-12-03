@@ -122,7 +122,10 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -307,6 +310,21 @@ fun ToolboxHomeScreen(
     var folderExitedToHome by remember { mutableStateOf(false) }
     var homeGridRootOrigin by remember { mutableStateOf(Offset.Zero) }
     var showStashedSheet by remember { mutableStateOf(false) }
+    var homeWeather by remember { mutableStateOf<HomeWeatherSnapshot?>(null) }
+    var isLoadingWeather by remember { mutableStateOf(false) }
+    var showWeatherDialog by remember { mutableStateOf(false) }
+    var weatherRefreshTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(weatherRefreshTick) {
+        isLoadingWeather = true
+        val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            fetchHomeWeatherSnapshot()
+        }
+        if (fetched != null) {
+            homeWeather = fetched
+        }
+        isLoadingWeather = false
+    }
     var editingItemKey by remember { mutableStateOf<String?>(null) }
     var editNameDraft by remember { mutableStateOf("") }
     var editIconType by remember { mutableStateOf("default") }
@@ -382,8 +400,71 @@ fun ToolboxHomeScreen(
                 .nestedScroll(headerState.nestedScrollConnection)
         ) {
             SmoothCollapsingHeader(
-                title = if (isEditMode) "编辑主页" else "主页",
+                title = if (isEditMode) "编辑主页" else "Jools",
                 collapseProgress = headerState.progress,
+                subtitleContent = {
+                    if (isEditMode) {
+                        Text(
+                            text = "拖动重排或叠放合并，点击改名换图标",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        val w = homeWeather
+                        if (w == null && isLoadingWeather) {
+                            val pulseTransition = rememberInfiniteTransition(label = "weatherLocPulse")
+                            val pulseAlpha by pulseTransition.animateFloat(
+                                initialValue = 0.38f,
+                                targetValue = 1.0f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "weatherLocAlpha"
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier
+                                    .graphicsLayer { alpha = pulseAlpha }
+                                    .clickable { showWeatherDialog = true }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LocationOn,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "正在获取当前位置",
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            val label = if (w != null) {
+                                "${w.icon} ${w.city} · ${w.tempC}°C ${w.desc}"
+                            } else {
+                                "🌤️ 点击查看当地天气"
+                            }
+                            Text(
+                                text = label,
+                                fontSize = 12.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable {
+                                    showWeatherDialog = true
+                                    if (homeWeather == null) weatherRefreshTick++
+                                }
+                            )
+                        }
+                    }
+                },
                 trailingAction = {
                     if (isEditMode) {
                         FilledTonalButton(
@@ -1504,6 +1585,15 @@ fun ToolboxHomeScreen(
     }
 
     // 编辑模式下点击图标：重命名 & 更改图标（图片 / 符号 / Emoji / 默认）
+    if (showWeatherDialog) {
+        HomeWeatherForecastDialog(
+            weather = homeWeather,
+            isLoading = isLoadingWeather,
+            onRefresh = { weatherRefreshTick++ },
+            onDismiss = { showWeatherDialog = false }
+        )
+    }
+
     editingItemKey?.let { key ->
         AlertDialog(
             onDismissRequest = { editingItemKey = null },
@@ -1786,6 +1876,310 @@ private fun SingleLineAutoScaleMarqueeText(
                     Modifier
                 }
             )
+        }
+    }
+}
+
+private data class HomeWeatherDay(
+    val date: String,
+    val dayLabel: String,
+    val icon: String,
+    val desc: String,
+    val minC: Int,
+    val maxC: Int,
+    val precipProb: Int
+)
+
+private data class HomeWeatherSnapshot(
+    val city: String,
+    val tempC: Int,
+    val feelsLikeC: Int,
+    val humidity: Int,
+    val windKmh: Int,
+    val icon: String,
+    val desc: String,
+    val days: List<HomeWeatherDay>
+)
+
+private fun mapWmoWeather(code: Int): Pair<String, String> = when (code) {
+    0 -> "☀️" to "晴"
+    1 -> "🌤️" to "大部晴朗"
+    2 -> "⛅️" to "多云"
+    3 -> "☁️" to "阴"
+    45 -> "🌫️" to "大雾"
+    48 -> "🌫️" to "冻雾"
+    51, 53, 55 -> "🌦️" to "毛毛雨"
+    56, 57 -> "🌧️" to "冻毛毛雨"
+    61 -> "🌧️" to "小雨"
+    63 -> "🌧️" to "中雨"
+    65 -> "🌧️" to "大雨"
+    66, 67 -> "🌧️" to "冻雨"
+    71 -> "🌨️" to "小雪"
+    73 -> "🌨️" to "中雪"
+    75 -> "❄️" to "大雪"
+    77 -> "🌨️" to "冰粒"
+    80, 81, 82 -> "🌦️" to "阵雨"
+    85, 86 -> "🌨️" to "阵雪"
+    95 -> "⛈️" to "雷阵雨"
+    96, 99 -> "⛈️" to "雷暴冰雹"
+    else -> "🌤️" to "晴间多云"
+}
+
+private fun formatWeatherDayLabel(dateStr: String, index: Int): String {
+    if (index == 0) return "今天"
+    if (index == 1) return "明天"
+    return runCatching {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val dt = sdf.parse(dateStr) ?: return dateStr
+        val cal = java.util.Calendar.getInstance().apply { time = dt }
+        val w = when (cal.get(java.util.Calendar.DAY_OF_WEEK)) {
+            java.util.Calendar.SUNDAY -> "周日"
+            java.util.Calendar.MONDAY -> "周一"
+            java.util.Calendar.TUESDAY -> "周二"
+            java.util.Calendar.WEDNESDAY -> "周三"
+            java.util.Calendar.THURSDAY -> "周四"
+            java.util.Calendar.FRIDAY -> "周五"
+            java.util.Calendar.SATURDAY -> "周六"
+            else -> ""
+        }
+        val shortDate = dateStr.substring(5)
+        "$w $shortDate"
+    }.getOrDefault(dateStr)
+}
+
+private fun httpGetTextQuick(urlStr: String): String? {
+    return runCatching {
+        val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            setRequestProperty("User-Agent", "Jools-Weather/1.0")
+        }
+        try {
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else null
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+}
+
+private fun fetchHomeWeatherSnapshot(): HomeWeatherSnapshot? {
+    var lat: Double? = null
+    var lon: Double? = null
+    var city = "本地"
+
+    val ipWhoRaw = httpGetTextQuick("https://ipwho.is/?lang=zh-CN")
+    if (!ipWhoRaw.isNullOrBlank()) {
+        runCatching {
+            val obj = org.json.JSONObject(ipWhoRaw)
+            if (obj.optBoolean("success", true)) {
+                val la = obj.optDouble("latitude", Double.NaN)
+                val lo = obj.optDouble("longitude", Double.NaN)
+                if (!la.isNaN() && !lo.isNaN()) {
+                    lat = la
+                    lon = lo
+                    city = obj.optString("city").ifBlank { obj.optString("region") }.ifBlank { "本地" }
+                }
+            }
+        }
+    }
+    if (lat == null || lon == null) {
+        val ipApiRaw = httpGetTextQuick("https://ipapi.co/json/")
+        if (!ipApiRaw.isNullOrBlank()) {
+            runCatching {
+                val obj = org.json.JSONObject(ipApiRaw)
+                val la = obj.optDouble("latitude", Double.NaN)
+                val lo = obj.optDouble("longitude", Double.NaN)
+                if (!la.isNaN() && !lo.isNaN()) {
+                    lat = la
+                    lon = lo
+                    city = obj.optString("city").ifBlank { obj.optString("region") }.ifBlank { "本地" }
+                }
+            }
+        }
+    }
+    val la = lat ?: return null
+    val lo = lon ?: return null
+    val revRaw = httpGetTextQuick("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=$la&longitude=$lo&localityLanguage=zh")
+    if (!revRaw.isNullOrBlank()) {
+        runCatching {
+            val rev = org.json.JSONObject(revRaw)
+            val revCity = rev.optString("city").trim()
+            val revDist = rev.optString("locality").trim()
+            val formatted = when {
+                revCity.isNotBlank() && revDist.isNotBlank() && revCity != revDist -> "$revCity $revDist"
+                revCity.isNotBlank() -> revCity
+                revDist.isNotBlank() -> revDist
+                else -> ""
+            }
+            if (formatted.isNotBlank()) city = formatted
+        }
+    }
+    val url = "https://api.open-meteo.com/v1/forecast?latitude=$la&longitude=$lo&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=7"
+    val meteoRaw = httpGetTextQuick(url) ?: return null
+    return runCatching {
+        val root = org.json.JSONObject(meteoRaw)
+        val cur = root.getJSONObject("current")
+        val curCode = cur.optInt("weather_code", 0)
+        val (curIcon, curDesc) = mapWmoWeather(curCode)
+        val daily = root.getJSONObject("daily")
+        val dates = daily.getJSONArray("time")
+        val codes = daily.getJSONArray("weather_code")
+        val maxs = daily.getJSONArray("temperature_2m_max")
+        val mins = daily.getJSONArray("temperature_2m_min")
+        val probs = daily.optJSONArray("precipitation_probability_max")
+        val days = buildList {
+            for (i in 0 until dates.length()) {
+                val dStr = dates.optString(i)
+                val (dIcon, dDesc) = mapWmoWeather(codes.optInt(i, 0))
+                add(
+                    HomeWeatherDay(
+                        date = dStr,
+                        dayLabel = formatWeatherDayLabel(dStr, i),
+                        icon = dIcon,
+                        desc = dDesc,
+                        minC = kotlin.math.round(mins.optDouble(i, 0.0)).toInt(),
+                        maxC = kotlin.math.round(maxs.optDouble(i, 0.0)).toInt(),
+                        precipProb = probs?.optInt(i, 0) ?: 0
+                    )
+                )
+            }
+        }
+        HomeWeatherSnapshot(
+            city = city,
+            tempC = kotlin.math.round(cur.optDouble("temperature_2m", 0.0)).toInt(),
+            feelsLikeC = kotlin.math.round(cur.optDouble("apparent_temperature", 0.0)).toInt(),
+            humidity = cur.optInt("relative_humidity_2m", 0),
+            windKmh = kotlin.math.round(cur.optDouble("wind_speed_10m", 0.0)).toInt(),
+            icon = curIcon,
+            desc = curDesc,
+            days = days
+        )
+    }.getOrNull()
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeWeatherForecastDialog(
+    weather: HomeWeatherSnapshot?,
+    isLoading: Boolean,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 18.dp, end = 18.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LocationOn,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (weather != null) weather.city else "正在定位...",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(onClick = onRefresh, enabled = !isLoading) {
+                    Text(if (isLoading) "刷新中..." else "刷新", fontSize = 13.sp)
+                }
+            }
+
+            if (weather == null) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isLoading) "正在获取当前位置与天气..." else "暂未获取到天气信息，请点击右上角刷新重试",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(weather.icon, fontSize = 30.sp)
+                            Text("${weather.tempC}°C", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                            Text(weather.desc, fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(
+                            text = "体感 ${weather.feelsLikeC}°C · 湿度 ${weather.humidity}% · 风速 ${weather.windKmh} km/h",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text("最近 7 天预报", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    weather.days.forEach { day ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(day.dayLabel, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(72.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(day.icon, fontSize = 15.sp)
+                                    Text(day.desc, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (day.precipProb >= 20) {
+                                        Text("${day.precipProb}%", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                                Text(
+                                    text = "${day.minC}° ~ ${day.maxC}°C",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

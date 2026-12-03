@@ -394,7 +394,7 @@ struct TvBoxView: View {
             }
         }
         isPlaying = player.timeControlStatus == .playing
-        isBuffering = !userPaused && !showEpisodeDownloadSheet && (
+        isBuffering = !userPaused && !showEpisodeDownloadSheet && longPressSeekMode == 0 && (
             player.timeControlStatus == .waitingToPlayAtSpecifiedRate ||
             (player.timeControlStatus != .playing && !resolvedStreamURL.isEmpty && sniffingURL == nil) ||
             (player.currentItem?.isPlaybackBufferEmpty == true && player.timeControlStatus != .playing)
@@ -1595,9 +1595,26 @@ struct TvBoxView: View {
         wasPlayingBeforeLongPress = player.timeControlStatus == .playing
         longPressSeekMode = side
         if side > 0 {
-            player.automaticallyWaitsToMinimizeStalling = false
-            player.playImmediately(atRate: 3.0)
-            isPlaying = true
+            let isLocalHls = resolvedStreamURL.contains("127.0.0.1")
+            if !isLocalHls && player.currentItem?.canPlayFastForward == true {
+                player.automaticallyWaitsToMinimizeStalling = false
+                player.playImmediately(atRate: 3.0)
+                isPlaying = true
+            } else {
+                player.pause()
+                rewindTimer?.invalidate()
+                rewindTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { _ in
+                    Task { @MainActor in
+                        let cur = self.player.currentTime().seconds.isFinite ? self.player.currentTime().seconds : self.currentTimeSec
+                        let maxDur = self.durationSec > 0 ? self.durationSec : (cur + 30.0)
+                        let target = min(maxDur, cur + 0.45)
+                        let tol = CMTime(seconds: 0.25, preferredTimescale: 600)
+                        self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
+                        self.currentTimeSec = target
+                        if self.durationSec > 0 { self.barSliderRatio = target / self.durationSec }
+                    }
+                }
+            }
         } else {
             if player.currentItem?.canPlayFastReverse == true {
                 player.automaticallyWaitsToMinimizeStalling = false
@@ -3963,10 +3980,9 @@ private struct TvBoxDownloadedTabView: View {
     let onOpenDownloader: () -> Void
 
     @State private var pendingDelete: BrowserDownloadItem? = nil
-    @State private var fetchingDanmakuItemId: String? = nil
+    @State private var fetchingDanmakuItemIds: Set<String> = []
     @State private var manualDanmakuTarget: (folderName: String, epItem: BrowserDownloadItem)? = nil
     @State private var pendingDeleteDanmaku: (epTitle: String, epItem: BrowserDownloadItem)? = nil
-    @State private var spinDanmakuRing: Bool = false
     @State private var deleteLocalFile: Bool = true
     @State private var expandedFolders: Set<String> = []
 
@@ -4139,15 +4155,6 @@ private struct TvBoxDownloadedTabView: View {
                                                                         .font(.system(size: 11))
                                                                         .foregroundColor(.secondary)
                                                                 }
-                                                                if hasDm {
-                                                                    Text("含弹幕")
-                                                                        .font(.system(size: 10, weight: .medium))
-                                                                        .padding(.horizontal, 5)
-                                                                        .padding(.vertical, 1)
-                                                                        .background(Color.accentColor.opacity(0.15))
-                                                                        .foregroundColor(.accentColor)
-                                                                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                                                                }
                                                             }
                                                         }
                                                         Spacer()
@@ -4155,16 +4162,12 @@ private struct TvBoxDownloadedTabView: View {
                                                 }
                                                 .buttonStyle(.plain)
 
-                                                let isFetchingThis = fetchingDanmakuItemId == epItem.id
+                                                let isFetchingThis = fetchingDanmakuItemIds.contains(epItem.id)
                                                 Button {
                                                     if hasDm {
                                                         pendingDeleteDanmaku = (epTitle, epItem)
                                                     } else {
-                                                        fetchingDanmakuItemId = epItem.id
-                                                        spinDanmakuRing = false
-                                                        withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
-                                                            spinDanmakuRing = true
-                                                        }
+                                                        fetchingDanmakuItemIds.insert(epItem.id)
                                                         Task {
                                                             let (_, comments) = await danmakuMgr.autoFetchDanmaku(
                                                                 vodTitle: folder.name,
@@ -4178,20 +4181,21 @@ private struct TvBoxDownloadedTabView: View {
                                                                 } else {
                                                                     manualDanmakuTarget = (folder.name, epItem)
                                                                 }
-                                                                if fetchingDanmakuItemId == epItem.id {
-                                                                    fetchingDanmakuItemId = nil
-                                                                }
+                                                                fetchingDanmakuItemIds.remove(epItem.id)
                                                             }
                                                         }
                                                     }
                                                 } label: {
                                                     ZStack {
                                                         if isFetchingThis {
-                                                            Circle()
-                                                                .trim(from: 0, to: 0.72)
-                                                                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
-                                                                .frame(width: 22, height: 22)
-                                                                .rotationEffect(.degrees(spinDanmakuRing ? 360 : 0))
+                                                            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { tl in
+                                                                let deg = (tl.date.timeIntervalSinceReferenceDate * 420.0).truncatingRemainder(dividingBy: 360.0)
+                                                                Circle()
+                                                                    .trim(from: 0.14, to: 0.90)
+                                                                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                                                                    .frame(width: 22, height: 22)
+                                                                    .rotationEffect(.degrees(deg))
+                                                            }
                                                         } else if hasDm {
                                                             Circle()
                                                                 .fill(Color.accentColor)

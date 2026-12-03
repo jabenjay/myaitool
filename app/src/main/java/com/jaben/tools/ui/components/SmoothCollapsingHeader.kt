@@ -72,10 +72,13 @@ fun SmoothCollapsingHeader(
     title: String,
     collapseProgress: Float,
     modifier: Modifier = Modifier,
+    subtitleContent: (@Composable () -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null
 ) {
-    val headerHeight = lerp(82.dp, 48.dp, collapseProgress)
+    val hasSub = subtitleContent != null
+    val headerHeight = lerp(if (hasSub) 96.dp else 82.dp, if (hasSub) 52.dp else 48.dp, collapseProgress)
     val scale = 1f - (0.24f * collapseProgress) // 1.0 -> 0.76 smoothly
+    val subAlpha = (1f - collapseProgress * 1.8f).coerceIn(0f, 1f)
 
     Box(
         modifier = modifier
@@ -85,21 +88,34 @@ fun SmoothCollapsingHeader(
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.BottomStart
     ) {
-        Text(
-            text = title,
-            fontSize = 26.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+        androidx.compose.foundation.layout.Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(bottom = lerp(12.dp, 10.dp, collapseProgress))
-                .graphicsLayer {
+                .fillMaxWidth(0.75f)
+                .padding(bottom = lerp(10.dp, 8.dp, collapseProgress))
+        ) {
+            Text(
+                text = title,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                modifier = Modifier.graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                     transformOrigin = TransformOrigin(0f, 0.5f)
                 }
-        )
+            )
+            if (subtitleContent != null && subAlpha > 0.02f) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .graphicsLayer { alpha = subAlpha }
+                ) {
+                    subtitleContent()
+                }
+            }
+        }
         if (trailingAction != null) {
             Box(
                 modifier = Modifier

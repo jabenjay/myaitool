@@ -1328,6 +1328,7 @@ fun TvBoxScreen(
                     }
                 },
                 onPositionUpdate = { pos ->
+                    if (pos > 0L) initialSeekMs = pos
                     val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
                     if (ep != null && pos > 3000L) {
                         repo.saveWatchHistory(
@@ -1738,7 +1739,26 @@ fun TvBoxScreen(
                                             playEpisode(detail, currentLineIndex, currentEpisodeIndex + 1, 0L)
                                         }
                                     },
-                                    onPositionUpdate = {},
+                                    onPositionUpdate = { pos ->
+                                        if (pos > 0L) initialSeekMs = pos
+                                        val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+                                        if (ep != null && pos > 3000L) {
+                                            repo.saveWatchHistory(
+                                                TvBoxWatchHistory(
+                                                    siteKey = detail.item.siteKey,
+                                                    siteName = detail.item.siteName,
+                                                    vodId = detail.item.vodId,
+                                                    vodName = detail.item.vodName,
+                                                    vodPic = detail.item.vodPic,
+                                                    episodeName = ep.name,
+                                                    lineIndex = currentLineIndex,
+                                                    episodeIndex = currentEpisodeIndex,
+                                                    positionMs = pos,
+                                                    updatedAtMs = System.currentTimeMillis()
+                                                )
+                                            )
+                                        }
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(16f / 9f)
@@ -1803,7 +1823,26 @@ fun TvBoxScreen(
                                         playEpisode(detail, currentLineIndex, currentEpisodeIndex + 1, 0L)
                                     }
                                 },
-                                onPositionUpdate = {},
+                                onPositionUpdate = { pos ->
+                                    if (pos > 0L) initialSeekMs = pos
+                                    val ep = detail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+                                    if (ep != null && pos > 3000L) {
+                                        repo.saveWatchHistory(
+                                            TvBoxWatchHistory(
+                                                siteKey = detail.item.siteKey,
+                                                siteName = detail.item.siteName,
+                                                vodId = detail.item.vodId,
+                                                vodName = detail.item.vodName,
+                                                vodPic = detail.item.vodPic,
+                                                episodeName = ep.name,
+                                                lineIndex = currentLineIndex,
+                                                episodeIndex = currentEpisodeIndex,
+                                                positionMs = pos,
+                                                updatedAtMs = System.currentTimeMillis()
+                                            )
+                                        )
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(16f / 9f)
@@ -3093,6 +3132,8 @@ private fun TvBoxPlayerSection(
     }
 
     val latestUserPaused by rememberUpdatedState(userPaused)
+    val latestInitialSeekMs by rememberUpdatedState(initialSeekMs)
+    val latestOnPosForDispose by rememberUpdatedState(onPositionUpdate)
 
     if (isLocalMedia && nativeMediaPlayer != null) {
         DisposableEffect(nativeMediaPlayer, streamUrl) {
@@ -3112,9 +3153,20 @@ private fun TvBoxPlayerSection(
                 if (vw > 0 && vh > 0) {
                     nativeVideoRatio = vw.toFloat() / vh.toFloat()
                 }
-                durationMs = mp.duration.toLong().coerceAtLeast(0L)
-                if (initialSeekMs > 0L) {
-                    runCatching { mp.seekTo(initialSeekMs.toInt()) }
+                val dur = mp.duration.toLong().coerceAtLeast(0L)
+                durationMs = dur
+                val resumeMs = latestInitialSeekMs.let { if (dur > 0L) it.coerceIn(0L, dur) else it }
+                if (resumeMs > 0L) {
+                    nativeSeekingUntilMs = System.currentTimeMillis() + 800L
+                    currentPosMs = resumeMs
+                    if (dur > 0L) barSliderRatio = (resumeMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    runCatching {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                            mp.seekTo(resumeMs, android.media.MediaPlayer.SEEK_CLOSEST)
+                        } else {
+                            mp.seekTo(resumeMs.toInt())
+                        }
+                    }
                 }
                 if (!latestUserPaused) {
                     runCatching { mp.start() }
@@ -3139,6 +3191,8 @@ private fun TvBoxPlayerSection(
                 true
             }
             onDispose {
+                val pos = if (nativePrepared) runCatching { nativeMediaPlayer.currentPosition.toLong() }.getOrDefault(currentPosMs) else currentPosMs
+                if (pos > 0L) latestOnPosForDispose(pos)
                 runCatching {
                     if (nativeMediaPlayer.isPlaying) nativeMediaPlayer.stop()
                     nativeMediaPlayer.release()
@@ -5292,7 +5346,7 @@ private fun TvBoxDownloadedTab(
     val dlContext = LocalContext.current
     var pendingDeleteItem by remember { mutableStateOf<DownloadTaskItem?>(null) }
     var deleteLocalFile by remember { mutableStateOf(true) }
-    var fetchingDanmakuItemId by remember { mutableStateOf<String?>(null) }
+    var fetchingDanmakuItemIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var manualDanmakuTarget by remember { mutableStateOf<Triple<String, String, DownloadTaskItem>?>(null) }
     var pendingDeleteDanmaku by remember { mutableStateOf<Pair<String, DownloadTaskItem>?>(null) }
     var expandedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -5586,22 +5640,9 @@ private fun TvBoxDownloadedTab(
                                                             if (sz > 0L) {
                                                                 Text(fmtBytes(sz), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                             }
-                                                            if (hasDm) {
-                                                                Surface(
-                                                                    shape = RoundedCornerShape(5.dp),
-                                                                    color = MaterialTheme.colorScheme.primaryContainer
-                                                                ) {
-                                                                    Text(
-                                                                        text = "含弹幕",
-                                                                        fontSize = 10.sp,
-                                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                                    )
-                                                                }
-                                                            }
                                                         }
                                                     }
-                                                    val isFetchingThis = fetchingDanmakuItemId == epItem.id
+                                                    val isFetchingThis = epItem.id in fetchingDanmakuItemIds
                                                     Box(
                                                         contentAlignment = Alignment.Center,
                                                         modifier = Modifier
@@ -5622,7 +5663,7 @@ private fun TvBoxDownloadedTab(
                                                                 if (hasDm) {
                                                                     pendingDeleteDanmaku = epTitle to epItem
                                                                 } else {
-                                                                    fetchingDanmakuItemId = epItem.id
+                                                                    fetchingDanmakuItemIds = fetchingDanmakuItemIds + epItem.id
                                                                     dlScope.launch {
                                                                         val res = runCatching {
                                                                             danmakuMgr.autoFetchDanmaku(folderName, epTitle, idx)
@@ -5635,9 +5676,7 @@ private fun TvBoxDownloadedTab(
                                                                         } else {
                                                                             manualDanmakuTarget = Triple(folderName, epTitle, epItem)
                                                                         }
-                                                                        if (fetchingDanmakuItemId == epItem.id) {
-                                                                            fetchingDanmakuItemId = null
-                                                                        }
+                                                                        fetchingDanmakuItemIds = fetchingDanmakuItemIds - epItem.id
                                                                     }
                                                                 }
                                                             }

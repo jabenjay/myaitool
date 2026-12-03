@@ -109,6 +109,10 @@ struct ToolboxHomeView: View {
     @FocusState private var isFolderTitleFocused: Bool
 
     @State private var showStashedSheet: Bool = false
+    @State private var homeWeather: HomeWeatherSnapshot? = nil
+    @State private var isLoadingWeather: Bool = false
+    @State private var showWeatherSheet: Bool = false
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var editingItemKey: String? = nil
     @State private var editNameDraft: String = ""
@@ -131,10 +135,39 @@ struct ToolboxHomeView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Jools")
                                 .font(.system(size: 32, weight: .bold, design: .rounded))
-                            Text(isEditMode ? "拖动重排或叠放合并文件夹，点击可改名换图标" : "轻量、纯粹的个人工具箱")
-                                .font(.system(size: 12.5))
-                                .foregroundColor(isEditMode ? .accentColor : .secondary)
-                                .lineLimit(1)
+                            if isEditMode {
+                                Text("拖动重排或叠放合并文件夹，点击可改名换图标")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(.accentColor)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: UIScreen.main.bounds.width * 0.72, alignment: .leading)
+                            } else {
+                                Button {
+                                    showWeatherSheet = true
+                                    if homeWeather == nil {
+                                        Task { await refreshHomeWeather() }
+                                    }
+                                } label: {
+                                    if homeWeather == nil && isLoadingWeather {
+                                        HomeLocatingPulseLabel()
+                                            .frame(maxWidth: UIScreen.main.bounds.width * 0.72, alignment: .leading)
+                                    } else {
+                                        let label: String = {
+                                            if let w = homeWeather {
+                                                return "\(w.icon) \(w.city) · \(w.tempC)°C \(w.desc)"
+                                            }
+                                            return "🌤️ 点击查看当地天气"
+                                        }()
+                                        Text(label)
+                                            .font(.system(size: 12.5))
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                            .frame(maxWidth: UIScreen.main.bounds.width * 0.72, alignment: .leading)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
 
                         Spacer()
@@ -344,6 +377,23 @@ struct ToolboxHomeView: View {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
 
+        .task {
+            await refreshHomeWeather()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                Task { await refreshHomeWeather() }
+            }
+        }
+        .sheet(isPresented: $showWeatherSheet) {
+            HomeWeatherForecastSheet(
+                weather: homeWeather,
+                isLoading: isLoadingWeather,
+                onRefresh: { Task { await refreshHomeWeather() } }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showStashedSheet) {
             stashedToolsSheet
         }
@@ -686,6 +736,17 @@ struct ToolboxHomeView: View {
                     .foregroundColor(.white)
             }
         }
+    }
+
+    @MainActor
+    private func refreshHomeWeather() async {
+        guard !isLoadingWeather else { return }
+        isLoadingWeather = true
+        let fetched = await HomeWeatherFetcher.fetch()
+        if let fetched {
+            homeWeather = fetched
+        }
+        isLoadingWeather = false
     }
 
     private func openCustomize(key: String, defaultTitle: String) {
@@ -1220,6 +1281,255 @@ private struct HomeJiggleModifier: ViewModifier {
             }
         } else {
             content.rotationEffect(.degrees(0.0))
+        }
+    }
+}
+
+private struct HomeWeatherDay: Identifiable {
+    let id: String
+    let dayLabel: String
+    let icon: String
+    let desc: String
+    let minC: Int
+    let maxC: Int
+    let precipProb: Int
+}
+
+private struct HomeWeatherSnapshot {
+    let city: String
+    let tempC: Int
+    let feelsLikeC: Int
+    let humidity: Int
+    let windKmh: Int
+    let icon: String
+    let desc: String
+    let days: [HomeWeatherDay]
+}
+
+private enum HomeWeatherFetcher {
+    static func mapWmo(_ code: Int) -> (String, String) {
+        switch code {
+        case 0: return ("☀️", "晴")
+        case 1: return ("🌤️", "大部晴朗")
+        case 2: return ("⛅️", "多云")
+        case 3: return ("☁️", "阴")
+        case 45: return ("🌫️", "大雾")
+        case 48: return ("🌫️", "冻雾")
+        case 51, 53, 55: return ("🌦️", "毛毛雨")
+        case 56, 57: return ("🌧️", "冻毛毛雨")
+        case 61: return ("🌧️", "小雨")
+        case 63: return ("🌧️", "中雨")
+        case 65: return ("🌧️", "大雨")
+        case 66, 67: return ("🌧️", "冻雨")
+        case 71: return ("🌨️", "小雪")
+        case 73: return ("🌨️", "中雪")
+        case 75: return ("❄️", "大雪")
+        case 77: return ("🌨️", "冰粒")
+        case 80, 81, 82: return ("🌦️", "阵雨")
+        case 85, 86: return ("🌨️", "阵雪")
+        case 95: return ("⛈️", "雷阵雨")
+        case 96, 99: return ("⛈️", "雷暴冰雹")
+        default: return ("🌤️", "晴间多云")
+        }
+    }
+
+    static func dayLabel(_ dateStr: String, index: Int) -> String {
+        if index == 0 { return "今天" }
+        if index == 1 { return "明天" }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        guard let dt = df.date(from: dateStr) else { return dateStr }
+        let wd = Calendar.current.component(.weekday, from: dt)
+        let names = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+        let w = (wd >= 1 && wd <= 7) ? names[wd] : ""
+        let short = dateStr.count >= 10 ? String(dateStr.dropFirst(5)) : dateStr
+        return "\(w) \(short)"
+    }
+
+    static func getJSON(_ urlStr: String) async -> [String: Any]? {
+        guard let url = URL(string: urlStr) else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        req.setValue("Jools-Weather/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return obj
+    }
+
+    static func fetch() async -> HomeWeatherSnapshot? {
+        var lat: Double?
+        var lon: Double?
+        var city = "本地"
+
+        if let obj = await getJSON("https://ipwho.is/?lang=zh-CN"),
+           (obj["success"] as? Bool) ?? true,
+           let la = obj["latitude"] as? Double,
+           let lo = obj["longitude"] as? Double {
+            lat = la
+            lon = lo
+            let c = (obj["city"] as? String) ?? ""
+            let r = (obj["region"] as? String) ?? ""
+            city = !c.isEmpty ? c : (!r.isEmpty ? r : "本地")
+        }
+        if lat == nil || lon == nil,
+           let obj = await getJSON("https://ipapi.co/json/"),
+           let la = obj["latitude"] as? Double,
+           let lo = obj["longitude"] as? Double {
+            lat = la
+            lon = lo
+            let c = (obj["city"] as? String) ?? ""
+            let r = (obj["region"] as? String) ?? ""
+            city = !c.isEmpty ? c : (!r.isEmpty ? r : "本地")
+        }
+        guard let la = lat, let lo = lon else { return nil }
+        if let rev = await getJSON("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=\(la)&longitude=\(lo)&localityLanguage=zh") {
+            let revCity = ((rev["city"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let revDist = ((rev["locality"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !revCity.isEmpty && !revDist.isEmpty && revCity != revDist {
+                city = "\(revCity) \(revDist)"
+            } else if !revCity.isEmpty {
+                city = revCity
+            } else if !revDist.isEmpty {
+                city = revDist
+            }
+        }
+        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(la)&longitude=\(lo)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=7"
+        guard let root = await getJSON(urlStr),
+              let cur = root["current"] as? [String: Any],
+              let daily = root["daily"] as? [String: Any],
+              let dates = daily["time"] as? [String],
+              let codes = daily["weather_code"] as? [Int],
+              let maxs = daily["temperature_2m_max"] as? [Double],
+              let mins = daily["temperature_2m_min"] as? [Double] else {
+            return nil
+        }
+        let probs = (daily["precipitation_probability_max"] as? [Int]) ?? []
+        let curCode = (cur["weather_code"] as? Int) ?? 0
+        let (curIcon, curDesc) = mapWmo(curCode)
+        var days: [HomeWeatherDay] = []
+        for i in 0..<dates.count {
+            let dStr = dates[i]
+            let code = i < codes.count ? codes[i] : 0
+            let (dIcon, dDesc) = mapWmo(code)
+            let minV = i < mins.count ? Int(mins[i].rounded()) : 0
+            let maxV = i < maxs.count ? Int(maxs[i].rounded()) : 0
+            let prob = i < probs.count ? probs[i] : 0
+            days.append(HomeWeatherDay(id: dStr, dayLabel: dayLabel(dStr, index: i), icon: dIcon, desc: dDesc, minC: minV, maxC: maxV, precipProb: prob))
+        }
+        return HomeWeatherSnapshot(
+            city: city,
+            tempC: Int(((cur["temperature_2m"] as? Double) ?? 0).rounded()),
+            feelsLikeC: Int(((cur["apparent_temperature"] as? Double) ?? 0).rounded()),
+            humidity: (cur["relative_humidity_2m"] as? Int) ?? 0,
+            windKmh: Int(((cur["wind_speed_10m"] as? Double) ?? 0).rounded()),
+            icon: curIcon,
+            desc: curDesc,
+            days: days
+        )
+    }
+}
+
+private struct HomeWeatherForecastSheet: View {
+    let weather: HomeWeatherSnapshot?
+    let isLoading: Bool
+    let onRefresh: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let w = weather {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                Text(w.icon).font(.system(size: 36))
+                                Text("\(w.tempC)°C").font(.system(size: 30, weight: .bold))
+                                Text(w.desc).font(.system(size: 16)).foregroundColor(.secondary)
+                            }
+                            Text("体感 \(w.feelsLikeC)°C · 湿度 \(w.humidity)% · 风速 \(w.windKmh) km/h")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(Color.accentColor.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                        Text("最近 7 天预报")
+                            .font(.system(size: 14, weight: .semibold))
+
+                        VStack(spacing: 8) {
+                            ForEach(w.days) { day in
+                                HStack {
+                                    Text(day.dayLabel)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .frame(width: 72, alignment: .leading)
+                                    HStack(spacing: 6) {
+                                        Text(day.icon).font(.system(size: 16))
+                                        Text(day.desc).font(.system(size: 13)).lineLimit(1)
+                                        if day.precipProb >= 20 {
+                                            Text("\(day.precipProb)%")
+                                                .font(.system(size: 11.5))
+                                                .foregroundColor(.accentColor)
+                                        }
+                                    }
+                                    Spacer()
+                                    Text("\(day.minC)° ~ \(day.maxC)°C")
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(Color(.secondarySystemGroupedBackground))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                        }
+                    } else {
+                        Text(isLoading ? "正在获取当前位置天气..." : "暂未获取到天气信息，请点击右上角刷新重试")
+                            .font(.system(size: 14))
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 36)
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle(weather != nil ? "\(weather!.city)" : "当地天气")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(isLoading ? "刷新中..." : "刷新") { onRefresh() }
+                        .disabled(isLoading)
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct HomeLocatingPulseLabel: View {
+    @State private var pulse = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "location.fill")
+                .font(.system(size: 11))
+                .foregroundColor(.accentColor)
+            Text("正在获取当前位置")
+                .font(.system(size: 12.5))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        }
+        .opacity(pulse ? 0.38 : 1.0)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
         }
     }
 }
