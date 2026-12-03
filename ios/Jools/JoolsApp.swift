@@ -31,9 +31,16 @@ final class IncomingFileRouter: ObservableObject {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
-        let inboxDir = fm.temporaryDirectory
-            .appendingPathComponent("JoolsInbox", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let inboxRoot = fm.temporaryDirectory.appendingPathComponent("JoolsInbox", isDirectory: true)
+        if let subs = try? fm.contentsOfDirectory(at: inboxRoot, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles) {
+            let cutoff = Date().addingTimeInterval(-3600)
+            for sub in subs {
+                if let mdate = (try? sub.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate, mdate < cutoff {
+                    try? fm.removeItem(at: sub)
+                }
+            }
+        }
+        let inboxDir = inboxRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? fm.createDirectory(at: inboxDir, withIntermediateDirectories: true)
         let dest = inboxDir.appendingPathComponent(url.lastPathComponent)
         try? fm.removeItem(at: dest)
@@ -71,11 +78,27 @@ final class IncomingFileRouter: ObservableObject {
     }
 
     func dismissPending() {
+        let item = pendingFile
         pendingFile = nil
+        if let url = item?.url, url.path.contains("JoolsInbox") {
+            let fm = FileManager.default
+            try? fm.removeItem(at: url)
+            let parent = url.deletingLastPathComponent()
+            if parent.lastPathComponent != "JoolsInbox" {
+                try? fm.removeItem(at: parent)
+            }
+        }
     }
 
     func consumeFile(for tool: JoolsToolId) -> URL? {
         routedFiles.removeValue(forKey: tool)
+    }
+
+    func activeInboxPaths() -> Set<String> {
+        var set = Set<String>()
+        if let p = pendingFile?.url.path { set.insert(p) }
+        for u in routedFiles.values { set.insert(u.path) }
+        return set
     }
 }
 
@@ -184,6 +207,7 @@ final class JoolsAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        AppCacheCleaner.scheduleAutoCleanup()
         QuickActionManager.shared.syncShortcutItems(toolOrder: AppPreferences.shared.effectiveShortcutToolOrder)
         if let shortcutItem = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem {
             QuickActionManager.shared.handleShortcutItem(shortcutItem)
@@ -273,5 +297,128 @@ struct JoolsApp: App {
             MainTabView(prefs: prefs)
                 .environmentObject(logger)
         }
+    }
+}
+
+
+enum AppCacheCleaner {
+    private static let lastCleanKey = "jools_last_cache_clean_ts"
+    private static let autoInterval: TimeInterval = 6 * 3600
+    private static let maxCacheBytes: Int64 = 180 * 1024 * 1024
+    private static let targetCacheBytes: Int64 = 80 * 1024 * 1024
+
+    static func scheduleAutoCleanup() {
+        URLCache.shared.diskCapacity = 50 * 1024 * 1024
+        Task.detached(priority: .utility) {
+            let active = await MainActor.run { IncomingFileRouter.shared.activeInboxPaths() }
+            cleanupIfNeeded(activePaths: active)
+        }
+    }
+
+    static func cleanupIfNeeded(activePaths: Set<String>) {
+        let now = Date().timeIntervalSince1970
+        let last = UserDefaults.standard.double(forKey: lastCleanKey)
+        let currentSize = calculateCacheSizeBytes()
+        if now - last < autoInterval && currentSize < maxCacheBytes {
+            return
+        }
+
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory
+        let cutoff2h = Date().addingTimeInterval(-2 * 3600)
+        let cutoff24h = Date().addingTimeInterval(-24 * 3600)
+
+        let inboxRoot = tmp.appendingPathComponent("JoolsInbox", isDirectory: true)
+        if let subs = try? fm.contentsOfDirectory(at: inboxRoot, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles) {
+            for sub in subs {
+                if activePaths.contains(where: { $0 == sub.path || $0.hasPrefix(sub.path + "/") }) { continue }
+                if let mdate = (try? sub.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate, mdate < cutoff2h {
+                    try? fm.removeItem(at: sub)
+                }
+            }
+        }
+
+        if let items = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles) {
+            for item in items {
+                let name = item.lastPathComponent
+                if name == "JoolsInbox" { continue }
+                let mdate = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date.distantPast
+                if name.hasPrefix("Jools_") && mdate < cutoff2h {
+                    try? fm.removeItem(at: item)
+                } else if (name == "jools_dl_parts" || name.hasPrefix("hls_") || name.hasPrefix("udl_")) && mdate < cutoff24h {
+                    try? fm.removeItem(at: item)
+                }
+            }
+        }
+
+        let afterSize = calculateCacheSizeBytes()
+        if afterSize > maxCacheBytes {
+            pruneOldestCacheFiles(bytesToFree: afterSize - targetCacheBytes, activePaths: activePaths)
+        }
+        UserDefaults.standard.set(now, forKey: lastCleanKey)
+    }
+
+    static func calculateCacheSizeBytes() -> Int64 {
+        let fm = FileManager.default
+        var total: Int64 = dirSize(fm.temporaryDirectory)
+        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            total += dirSize(caches)
+        }
+        return total
+    }
+
+    static func clearAllCache(activePaths: Set<String>) -> Int64 {
+        let before = calculateCacheSizeBytes()
+        let fm = FileManager.default
+        for root in [fm.temporaryDirectory, fm.urls(for: .cachesDirectory, in: .userDomainMask).first].compactMap({ $0 }) {
+            if let children = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: []) {
+                for child in children {
+                    if activePaths.contains(where: { $0 == child.path || $0.hasPrefix(child.path + "/") }) { continue }
+                    try? fm.removeItem(at: child)
+                }
+            }
+        }
+        URLCache.shared.removeAllCachedResponses()
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastCleanKey)
+        let after = calculateCacheSizeBytes()
+        return max(0, before - after)
+    }
+
+    private static func pruneOldestCacheFiles(bytesToFree: Int64, activePaths: Set<String>) {
+        guard bytesToFree > 0 else { return }
+        let fm = FileManager.default
+        var candidates: [(url: URL, size: Int64, date: Date)] = []
+        for root in [fm.temporaryDirectory, fm.urls(for: .cachesDirectory, in: .userDomainMask).first].compactMap({ $0 }) {
+            if let en = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey], options: []) {
+                for case let url as URL in en {
+                    guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+                          vals.isRegularFile == true else { continue }
+                    if activePaths.contains(url.path) { continue }
+                    candidates.append((url, Int64(vals.fileSize ?? 0), vals.contentModificationDate ?? Date.distantPast))
+                }
+            }
+        }
+        candidates.sort { $0.date < $1.date }
+        var freed: Int64 = 0
+        for c in candidates {
+            if freed >= bytesToFree { break }
+            if (try? fm.removeItem(at: c.url)) != nil {
+                freed += c.size
+            }
+        }
+    }
+
+    private static func dirSize(_ url: URL) -> Int64 {
+        let fm = FileManager.default
+        var sum: Int64 = 0
+        if let en = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: []) {
+            for case let fileURL as URL in en {
+                if let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                   vals.isRegularFile == true {
+                    sum += Int64(vals.fileSize ?? 0)
+                }
+            }
+        }
+        return sum
     }
 }

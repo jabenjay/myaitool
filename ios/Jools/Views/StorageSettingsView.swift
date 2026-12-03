@@ -4,6 +4,9 @@ import UIKit
 struct StorageSettingsView: View {
     @ObservedObject var prefs: AppPreferences
     @State private var showBrowser = false
+    @State private var cacheSizeBytes: Int64 = 0
+    @State private var isCleaningCache = false
+    @State private var cleanToast: String? = nil
 
     private var docsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -58,12 +61,71 @@ struct StorageSettingsView: View {
                     .cornerRadius(18)
                 }
                 .buttonStyle(JoolsScaleButtonStyle())
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("应用缓存 · \(ByteCountFormatter.string(fromByteCount: cacheSizeBytes, countStyle: .file))")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("启动时自动清理过期临时文件与超限缓存")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        guard !isCleaningCache else { return }
+                        isCleaningCache = true
+                        Task {
+                            let active = IncomingFileRouter.shared.activeInboxPaths()
+                            let freed = await Task.detached(priority: .userInitiated) {
+                                AppCacheCleaner.clearAllCache(activePaths: active)
+                            }.value
+                            let remaining = await Task.detached(priority: .utility) {
+                                AppCacheCleaner.calculateCacheSizeBytes()
+                            }.value
+                            cacheSizeBytes = remaining
+                            isCleaningCache = false
+                            cleanToast = "已清理 \(ByteCountFormatter.string(fromByteCount: freed, countStyle: .file)) 缓存"
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isCleaningCache {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                Text("清理")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.accentColor.opacity(0.14))
+                        .foregroundColor(.accentColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isCleaningCache)
+                }
+                .padding(16)
+                .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 20)
+
+                if let toast = cleanToast {
+                    Text(toast)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 4)
+                }
             }
             .padding(16)
         }
         .joolsPageBackground(prefs)
         .navigationTitle("保存路径")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            cacheSizeBytes = await Task.detached(priority: .utility) {
+                AppCacheCleaner.calculateCacheSizeBytes()
+            }.value
+        }
         .sheet(isPresented: $showBrowser) {
             NavigationStack {
                 AppFolderBrowserView(rootURL: docsURL, prefs: prefs)

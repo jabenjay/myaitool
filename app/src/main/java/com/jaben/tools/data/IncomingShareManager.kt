@@ -54,7 +54,17 @@ object IncomingShareManager {
 
         if (rawUris.isEmpty()) return
 
-        val inboxRoot = File(context.cacheDir, "incoming_share/${UUID.randomUUID()}")
+        val shareBase = File(context.cacheDir, "incoming_share")
+        val now = System.currentTimeMillis()
+        val active = activeTempPaths()
+        shareBase.listFiles()?.forEach { sub ->
+            val subPath = sub.absolutePath
+            val isUsed = active.any { it == subPath || it.startsWith("$subPath/") }
+            if (!isUsed && now - sub.lastModified() > 60L * 60L * 1000L) {
+                runCatching { sub.deleteRecursively() }
+            }
+        }
+        val inboxRoot = File(shareBase, UUID.randomUUID().toString())
         inboxRoot.mkdirs()
 
         val copiedUris = mutableListOf<Uri>()
@@ -96,7 +106,34 @@ object IncomingShareManager {
     }
 
     fun dismiss() {
+        val current = pendingShare.value
         pendingShare.value = null
+        current?.uris?.forEach { uri ->
+            if (uri.scheme == "file") {
+                uri.path?.let { p ->
+                    val f = File(p)
+                    if (f.absolutePath.contains("incoming_share")) {
+                        runCatching { f.delete() }
+                        f.parentFile?.let { parent ->
+                            if (parent.name != "incoming_share" && (parent.listFiles()?.isEmpty() == true)) {
+                                runCatching { parent.delete() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun activeTempPaths(): Set<String> {
+        val out = mutableSetOf<String>()
+        pendingShare.value?.uris?.forEach { u ->
+            if (u.scheme == "file") u.path?.let { out.add(it) }
+        }
+        routedUris.values.flatten().forEach { u ->
+            if (u.scheme == "file") u.path?.let { out.add(it) }
+        }
+        return out
     }
 
     fun consumeUris(route: String): List<Uri>? = routedUris.remove(route)

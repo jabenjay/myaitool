@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreLocation
 import UIKit
 import UniformTypeIdentifiers
 
@@ -377,6 +378,9 @@ struct ToolboxHomeView: View {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
 
+        .onAppear {
+            HomeWeatherFetcher.ensureLocationAuthorization()
+        }
         .task {
             await refreshHomeWeather()
         }
@@ -1360,12 +1364,123 @@ private enum HomeWeatherFetcher {
         return obj
     }
 
+    @MainActor
+    static func ensureLocationAuthorization() {
+        LocationFixHelper.shared.ensureAuthorization()
+    }
+
+    @MainActor
+    private final class LocationFixHelper: NSObject, CLLocationManagerDelegate {
+        static let shared = LocationFixHelper()
+        private let manager = CLLocationManager()
+        private var continuation: CheckedContinuation<CLLocation?, Never>?
+        private var timeoutTask: Task<Void, Never>?
+
+        override private init() {
+            super.init()
+            manager.delegate = self
+            manager.desiredAccuracy = kCLLocationAccuracyKilometer
+        }
+
+        func ensureAuthorization() {
+            if manager.authorizationStatus == .notDetermined {
+                manager.requestWhenInUseAuthorization()
+            }
+        }
+
+        func requestLocation() async -> CLLocation? {
+            let status = manager.authorizationStatus
+            if status == .denied || status == .restricted {
+                return nil
+            }
+            if let existing = manager.location,
+               abs(existing.timestamp.timeIntervalSinceNow) < 1800 {
+                return existing
+            }
+            if continuation != nil {
+                return manager.location
+            }
+            return await withCheckedContinuation { cont in
+                self.continuation = cont
+                self.manager.delegate = self
+                let timeoutNs: UInt64 = (status == .notDetermined) ? 15_000_000_000 : 5_000_000_000
+                self.timeoutTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: timeoutNs)
+                    self.finish(with: self.manager.location)
+                }
+                if status == .notDetermined {
+                    self.manager.requestWhenInUseAuthorization()
+                } else {
+                    self.manager.requestLocation()
+                }
+            }
+        }
+
+        private func finish(with location: CLLocation?) {
+            timeoutTask?.cancel()
+            timeoutTask = nil
+            guard let cont = continuation else { return }
+            continuation = nil
+            cont.resume(returning: location)
+        }
+
+        nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+            Task { @MainActor in
+                let status = manager.authorizationStatus
+                if status == .authorizedWhenInUse || status == .authorizedAlways {
+                    manager.requestLocation()
+                } else if status == .denied || status == .restricted {
+                    self.finish(with: nil)
+                }
+            }
+        }
+
+        nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+            let loc = locations.last
+            Task { @MainActor in
+                self.finish(with: loc)
+            }
+        }
+
+        nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+            let fallback = manager.location
+            Task { @MainActor in
+                self.finish(with: fallback)
+            }
+        }
+    }
+
+    private static func reverseGeocode(_ location: CLLocation) async -> String {
+        let geocoder = CLGeocoder()
+        guard let placemarks = try? await geocoder.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "zh_CN")),
+              let p = placemarks.first else {
+            return ""
+        }
+        let city = (p.locality ?? p.administrativeArea ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let dist = (p.subLocality ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !city.isEmpty && !dist.isEmpty && city != dist {
+            return "\(city) \(dist)"
+        }
+        if !city.isEmpty { return city }
+        return dist
+    }
+
     static func fetch() async -> HomeWeatherSnapshot? {
         var lat: Double?
         var lon: Double?
         var city = "本地"
 
-        if let obj = await getJSON("https://ipwho.is/?lang=zh-CN"),
+        if let loc = await LocationFixHelper.shared.requestLocation() {
+            lat = loc.coordinate.latitude
+            lon = loc.coordinate.longitude
+            let geo = await reverseGeocode(loc)
+            if !geo.isEmpty {
+                city = geo
+            }
+        }
+
+        if (lat == nil || lon == nil),
+           let obj = await getJSON("https://ipwho.is/?lang=zh-CN"),
            (obj["success"] as? Bool) ?? true,
            let la = obj["latitude"] as? Double,
            let lo = obj["longitude"] as? Double {
@@ -1386,7 +1501,7 @@ private enum HomeWeatherFetcher {
             city = !c.isEmpty ? c : (!r.isEmpty ? r : "本地")
         }
         guard let la = lat, let lo = lon else { return nil }
-        if let rev = await getJSON("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=\(la)&longitude=\(lo)&localityLanguage=zh") {
+        if (city == "本地" || !city.contains(" ")), let rev = await getJSON("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=\(la)&longitude=\(lo)&localityLanguage=zh") {
             let revCity = ((rev["city"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let revDist = ((rev["locality"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !revCity.isEmpty && !revDist.isEmpty && revCity != revDist {
@@ -1397,7 +1512,7 @@ private enum HomeWeatherFetcher {
                 city = revDist
             }
         }
-        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(la)&longitude=\(lo)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=7"
+        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(la)&longitude=\(lo)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=15"
         guard let root = await getJSON(urlStr),
               let cur = root["current"] as? [String: Any],
               let daily = root["daily"] as? [String: Any],
@@ -1459,7 +1574,29 @@ private struct HomeWeatherForecastSheet: View {
                         .background(Color.accentColor.opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
 
-                        Text("最近 7 天预报")
+                        if CLLocationManager().authorizationStatus == .denied || CLLocationManager().authorizationStatus == .restricted {
+                            HStack(spacing: 8) {
+                                Image(systemName: "location.slash.fill")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(.orange)
+                                Text("未开启系统定位，当前为网络 IP 估算位置")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Button("去设置") {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                                        UIApplication.shared.open(url)
+                                    }
+                                }
+                                .font(.system(size: 12, weight: .semibold))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.orange.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+
+                        Text("最近 15 天预报")
                             .font(.system(size: 14, weight: .semibold))
 
                         VStack(spacing: 8) {
@@ -1501,11 +1638,11 @@ private struct HomeWeatherForecastSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button(isLoading ? "刷新中..." : "刷新") { onRefresh() }
-                        .disabled(isLoading)
+                    Button("关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("关闭") { dismiss() }
+                    Button(isLoading ? "刷新中..." : "刷新") { onRefresh() }
+                        .disabled(isLoading)
                 }
             }
         }

@@ -1,9 +1,21 @@
 package com.jaben.tools.ui.screens
 
 import com.jaben.tools.ui.components.isolatedVerticalBounce
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Looper
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +50,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -314,10 +327,33 @@ fun ToolboxHomeScreen(
     var showWeatherDialog by remember { mutableStateOf(false) }
     var weatherRefreshTick by remember { mutableIntStateOf(0) }
 
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        weatherRefreshTick++
+    }
+
+    LaunchedEffect(Unit) {
+        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasCoarse && !hasFine) {
+            val prefs = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("asked_location_perm", false)) {
+                prefs.edit().putBoolean("asked_location_perm", true).apply()
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            }
+        }
+    }
+
     LaunchedEffect(weatherRefreshTick) {
         isLoadingWeather = true
         val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            fetchHomeWeatherSnapshot()
+            fetchHomeWeatherSnapshot(context)
         }
         if (fetched != null) {
             homeWeather = fetched
@@ -1964,12 +2000,90 @@ private fun httpGetTextQuick(urlStr: String): String? {
     }.getOrNull()
 }
 
-private fun fetchHomeWeatherSnapshot(): HomeWeatherSnapshot? {
+@SuppressLint("MissingPermission")
+private fun resolveDeviceLocation(context: Context): Location? {
+    val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    if (!hasCoarse && !hasFine) return null
+
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+    val providers = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+        add(LocationManager.NETWORK_PROVIDER)
+        add(LocationManager.GPS_PROVIDER)
+        add(LocationManager.PASSIVE_PROVIDER)
+    }.filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
+
+    var bestLast: Location? = null
+    val now = System.currentTimeMillis()
+    for (p in providers) {
+        val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+        if (bestLast == null || loc.time > bestLast.time) {
+            bestLast = loc
+        }
+    }
+    if (bestLast != null && now - bestLast.time <= 30L * 60L * 1000L) {
+        return bestLast
+    }
+
+    val activeProvider = providers.firstOrNull { it != LocationManager.PASSIVE_PROVIDER } ?: return bestLast
+    val latch = java.util.concurrent.CountDownLatch(1)
+    var fresh: Location? = null
+    val listener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            fresh = location
+            latch.countDown()
+        }
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+    }
+    runCatching {
+        val mainHandler = android.os.Handler(Looper.getMainLooper())
+        mainHandler.post {
+            runCatching {
+                lm.requestLocationUpdates(activeProvider, 0L, 0f, listener, Looper.getMainLooper())
+            }.onFailure { latch.countDown() }
+        }
+        latch.await(4500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        mainHandler.post { runCatching { lm.removeUpdates(listener) } }
+    }
+    return fresh ?: bestLast
+}
+
+@Suppress("DEPRECATION")
+private fun reverseGeocodeCityDistrict(context: Context, lat: Double, lon: Double): String {
+    return runCatching {
+        if (!Geocoder.isPresent()) return@runCatching ""
+        val geocoder = Geocoder(context, java.util.Locale.CHINA)
+        val list = geocoder.getFromLocation(lat, lon, 1)
+        val addr = list?.firstOrNull() ?: return@runCatching ""
+        val city = (addr.locality ?: addr.adminArea ?: "").trim()
+        val dist = (addr.subLocality ?: "").trim()
+        when {
+            city.isNotBlank() && dist.isNotBlank() && city != dist -> "$city $dist"
+            city.isNotBlank() -> city
+            dist.isNotBlank() -> dist
+            else -> ""
+        }
+    }.getOrDefault("")
+}
+
+private fun fetchHomeWeatherSnapshot(context: Context): HomeWeatherSnapshot? {
     var lat: Double? = null
     var lon: Double? = null
     var city = "本地"
 
-    val ipWhoRaw = httpGetTextQuick("https://ipwho.is/?lang=zh-CN")
+    val deviceLoc = resolveDeviceLocation(context)
+    if (deviceLoc != null) {
+        lat = deviceLoc.latitude
+        lon = deviceLoc.longitude
+        val geoCity = reverseGeocodeCityDistrict(context, deviceLoc.latitude, deviceLoc.longitude)
+        if (geoCity.isNotBlank()) city = geoCity
+    }
+
+    val ipWhoRaw = if (lat == null || lon == null) httpGetTextQuick("https://ipwho.is/?lang=zh-CN") else null
     if (!ipWhoRaw.isNullOrBlank()) {
         runCatching {
             val obj = org.json.JSONObject(ipWhoRaw)
@@ -2001,7 +2115,7 @@ private fun fetchHomeWeatherSnapshot(): HomeWeatherSnapshot? {
     }
     val la = lat ?: return null
     val lo = lon ?: return null
-    val revRaw = httpGetTextQuick("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=$la&longitude=$lo&localityLanguage=zh")
+    val revRaw = if (city == "本地" || !city.contains(" ")) httpGetTextQuick("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=$la&longitude=$lo&localityLanguage=zh") else null
     if (!revRaw.isNullOrBlank()) {
         runCatching {
             val rev = org.json.JSONObject(revRaw)
@@ -2016,7 +2130,7 @@ private fun fetchHomeWeatherSnapshot(): HomeWeatherSnapshot? {
             if (formatted.isNotBlank()) city = formatted
         }
     }
-    val url = "https://api.open-meteo.com/v1/forecast?latitude=$la&longitude=$lo&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=7"
+    val url = "https://api.open-meteo.com/v1/forecast?latitude=$la&longitude=$lo&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=15"
     val meteoRaw = httpGetTextQuick(url) ?: return null
     return runCatching {
         val root = org.json.JSONObject(meteoRaw)
@@ -2144,8 +2258,8 @@ private fun HomeWeatherForecastDialog(
                         )
                     }
                 }
-                Text("最近 7 天预报", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("最近 15 天预报", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     weather.days.forEach { day ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),

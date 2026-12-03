@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import com.jaben.tools.data.AppCacheCleaner
 import com.jaben.tools.data.AppSettings
 import com.jaben.tools.ui.theme.LocalAppThemeVisuals
 import com.jaben.tools.ui.theme.liquidGlassSurface
@@ -117,6 +118,13 @@ fun StorageSettingsScreen(
     val visuals = LocalAppThemeVisuals.current
     val context = LocalContext.current
     var showFileBrowser by remember { mutableStateOf(false) }
+    var cacheSizeBytes by remember { mutableStateOf(0L) }
+    var isCleaningCache by remember { mutableStateOf(false) }
+    val storageScope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        cacheSizeBytes = withContext(Dispatchers.IO) { AppCacheCleaner.calculateCacheSizeBytes(context) }
+    }
 
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -262,6 +270,65 @@ fun StorageSettingsScreen(
                 Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("浏览当前文件", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = visuals.cardContainerColor,
+                contentColor = visuals.cardContentColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (visuals.isLiquidGlass) Modifier.liquidGlassSurface(22.dp) else Modifier)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "应用缓存 · ${Formatter.formatShortFileSize(context, cacheSizeBytes)}",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "启动时自动清理过期临时文件与超限缓存",
+                            fontSize = 12.sp,
+                            color = visuals.cardContentColor.copy(alpha = 0.65f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    FilledTonalButton(
+                        enabled = !isCleaningCache,
+                        onClick = {
+                            isCleaningCache = true
+                            storageScope.launch {
+                                val freed = AppCacheCleaner.clearAllCache(context)
+                                cacheSizeBytes = withContext(Dispatchers.IO) {
+                                    AppCacheCleaner.calculateCacheSizeBytes(context)
+                                }
+                                isCleaningCache = false
+                                Toast.makeText(
+                                    context,
+                                    "已清理 ${Formatter.formatShortFileSize(context, freed)} 缓存",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.liquidPress()
+                    ) {
+                        if (isCleaningCache) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("清理", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                }
             }
         }
     }
