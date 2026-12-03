@@ -268,10 +268,10 @@ class TvBoxDanmakuManager(context: Context) {
         val primary = runCatching { autoFetchDanmakuOnce(vodTitle, episodeName, episodeIndex) }.getOrNull()
         if (primary != null && primary.second.isNotEmpty()) return primary
         val stripped = vodTitle
-            .replace(Regex("[（(\[【].*?[）)\]】]"), "")
+            .replace(Regex("[（(\\[【].*?[）)\\]】]"), "")
             .trim()
         val fallbacks = buildList {
-            val colonPrefix = stripped.split(Regex("[：:·]|\s+-\s+"), limit = 2).firstOrNull()?.trim().orEmpty()
+            val colonPrefix = stripped.split(Regex("[：:·]|\\s+-\\s+"), limit = 2).firstOrNull()?.trim().orEmpty()
             if (colonPrefix.length >= 2 && colonPrefix != stripped) add(colonPrefix)
             val noSeason = stripped.replace(Regex("第[一二三四五六七八九十0-9]+季.*$"), "").trim()
             if (noSeason.length >= 2 && noSeason != stripped && !contains(noSeason)) add(noSeason)

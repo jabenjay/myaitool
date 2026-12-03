@@ -105,7 +105,7 @@ object BuildMonitorManager {
         if (iso.isBlank()) return null
         return runCatching {
             SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
             }.parse(iso)?.time
         }.getOrNull()
     }
