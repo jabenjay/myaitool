@@ -1491,8 +1491,20 @@ class TvBoxRepository(context: Context) {
         }
     }
 
+    private fun extractEpisodeSortKey(name: String): Int {
+        val trimmed = name.trim()
+        val m1 = Regex("(?:第\\s*0*(\\d+)\\s*[集话期部]|^0*(\\d+)(?:\\s*[集话期])?$|ep\\s*0*(\\d+))", RegexOption.IGNORE_CASE).find(trimmed)
+        if (m1 != null) {
+            val numStr = m1.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
+            numStr?.toIntOrNull()?.let { return it }
+        }
+        val cleaned = trimmed.replace(Regex("\\b(4k|2k|1080p|720p|480p|2160p)\\b", RegexOption.IGNORE_CASE), "")
+        val m2 = Regex("(\\d+)").find(cleaned)
+        return m2?.groupValues?.getOrNull(1)?.toIntOrNull() ?: Int.MAX_VALUE
+    }
+
     private fun parseEpisodeList(rawGroup: String): List<VodEpisode> {
-        return rawGroup.split('#').mapNotNull { entry ->
+        val list = rawGroup.split('#').mapNotNull { entry ->
             val trimmed = entry.trim()
             if (trimmed.isEmpty()) return@mapNotNull null
             val parts = trimmed.split('$', limit = 2)
@@ -1502,6 +1514,10 @@ class TvBoxRepository(context: Context) {
                 VodEpisode(name = "正片", url = trimmed)
             }
         }.filter { it.url.isNotBlank() }
+        if (list.size <= 1) return list
+        return list.withIndex()
+            .sortedWith(compareBy<IndexedValue<VodEpisode>>({ extractEpisodeSortKey(it.value.name) }, { it.index }))
+            .map { it.value }
     }
 
     // ==================== 观看历史 ====================

@@ -573,7 +573,7 @@ final class TvBoxRepository: ObservableObject {
         guard !clean.isEmpty else { return getSearchHistory() }
         var list = getSearchHistory().filter { $0.caseInsensitiveCompare(clean) != .orderedSame }
         list.insert(clean, at: 0)
-        if list.count > 20 { list = Array(list.prefix(20)) }
+        if list.count > 30 { list = Array(list.prefix(30)) }
         defaults.set(list, forKey: searchHistoryKey)
         return list
     }
@@ -1598,8 +1598,29 @@ private final class TvBoxXMLParser: NSObject, XMLParserDelegate {
         return delegate.details
     }
 
+    private static func extractEpisodeSortKey(_ name: String) -> Int {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rx1 = try? NSRegularExpression(pattern: "(?:第\\s*0*(\\d+)\\s*[集话期部]|^0*(\\d+)(?:\\s*[集话期])?$|ep\\s*0*(\\d+))", options: [.caseInsensitive]),
+           let m = rx1.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) {
+            for g in 1..<m.numberOfRanges {
+                let r = m.range(at: g)
+                if r.location != NSNotFound, let sr = Range(r, in: trimmed), let v = Int(trimmed[sr]) {
+                    return v
+                }
+            }
+        }
+        let cleaned = trimmed.replacingOccurrences(of: "\\b(4k|2k|1080p|720p|480p|2160p)\\b", with: "", options: [.regularExpression, .caseInsensitive])
+        if let rx2 = try? NSRegularExpression(pattern: "(\\d+)", options: []),
+           let m = rx2.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
+           let sr = Range(m.range(at: 1), in: cleaned),
+           let v = Int(cleaned[sr]) {
+            return v
+        }
+        return Int.max
+    }
+
     static func parseEpisodeList(rawGroup: String) -> [VodEpisode] {
-        rawGroup.split(separator: "#").compactMap { raw in
+        let list: [VodEpisode] = rawGroup.split(separator: "#").compactMap { raw in
             let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !s.isEmpty else { return nil }
             if let idx = s.firstIndex(of: "$") {
@@ -1609,6 +1630,13 @@ private final class TvBoxXMLParser: NSObject, XMLParserDelegate {
             }
             return VodEpisode(name: "正片", url: s)
         }
+        guard list.count > 1 else { return list }
+        return list.enumerated().sorted { a, b in
+            let ka = extractEpisodeSortKey(a.element.name)
+            let kb = extractEpisodeSortKey(b.element.name)
+            if ka != kb { return ka < kb }
+            return a.offset < b.offset
+        }.map { $0.element }
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
@@ -1629,6 +1657,12 @@ private final class TvBoxXMLParser: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         currentText += string
+    }
+
+    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+        if let str = String(data: CDATABlock, encoding: .utf8) {
+            currentText += str
+        }
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {

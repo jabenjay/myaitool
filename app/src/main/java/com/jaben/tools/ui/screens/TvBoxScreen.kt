@@ -461,6 +461,7 @@ fun TvBoxScreen(
     val triedSiteKeys = remember { mutableSetOf<String>() }
     val triedSubIds = remember { mutableSetOf<String>() }
     var showFullscreenSourcePicker by remember { mutableStateOf(false) }
+    var showFullscreenEpisodePicker by remember { mutableStateOf(false) }
     var fullscreenSourceCandidates by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var isLoadingFullscreenSources by remember { mutableStateOf(false) }
     var resolvedStreamUrl by remember { mutableStateOf("") }
@@ -489,6 +490,17 @@ fun TvBoxScreen(
     var tvShowInGallery by remember { mutableStateOf(repo.getShowDownloadedInGallery()) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showDanmakuSearchDialog by remember { mutableStateOf(false) }
+    var wasPlayingBeforeDanmakuSearch by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showDanmakuSearchDialog) {
+        if (showDanmakuSearchDialog) {
+            wasPlayingBeforeDanmakuSearch = !userPaused
+            userPaused = true
+        } else if (wasPlayingBeforeDanmakuSearch) {
+            wasPlayingBeforeDanmakuSearch = false
+            userPaused = false
+        }
+    }
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
     var watchHistory by remember { mutableStateOf(repo.getWatchHistory()) }
 
@@ -1318,7 +1330,14 @@ fun TvBoxScreen(
                 },
                 onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
                 onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
-                onOpenSourcePicker = { openFullscreenSourcePicker(detail) },
+                onOpenSourcePicker = {
+                    showFullscreenEpisodePicker = false
+                    openFullscreenSourcePicker(detail)
+                },
+                onOpenEpisodePicker = {
+                    showFullscreenSourcePicker = false
+                    showFullscreenEpisodePicker = !showFullscreenEpisodePicker
+                },
                 onOpenDownloadDialog = { showEpisodeDownloadDialog = true },
                 onOpenDownloader = onOpenDownloader,
                 onNextEpisode = {
@@ -1349,6 +1368,73 @@ fun TvBoxScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+            if (showFullscreenEpisodePicker) {
+                val fsEpisodes = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { showFullscreenEpisodePicker = false }
+                ) {
+                    Surface(
+                        color = Color(0xC2383A40),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 16.dp, top = 16.dp, bottom = 16.dp)
+                            .width(340.dp)
+                            .fillMaxHeight()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {}
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "选集（共 ${fsEpisodes.size} 集）",
+                                    color = Color.White,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { showFullscreenEpisodePicker = false },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TvBoxCollapsibleEpisodeGrid(
+                                    episodes = fsEpisodes,
+                                    currentEpisodeIndex = currentEpisodeIndex,
+                                    darkOverlay = true,
+                                    onSelectEpisode = { eIdx ->
+                                        showFullscreenEpisodePicker = false
+                                        playEpisode(detail, currentLineIndex, eIdx, 0L)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (showFullscreenSourcePicker) {
                 Box(
                     modifier = Modifier
@@ -2936,6 +3022,7 @@ private fun TvBoxPlayerSection(
     onOpenDanmakuSearch: () -> Unit,
     onOpenDanmakuStyle: () -> Unit,
     onOpenSourcePicker: () -> Unit = {},
+    onOpenEpisodePicker: (() -> Unit)? = null,
     onOpenDownloadDialog: () -> Unit = {},
     onOpenDownloader: () -> Unit = {},
     onNextEpisode: () -> Unit,
@@ -3196,6 +3283,29 @@ private fun TvBoxPlayerSection(
                 runCatching {
                     if (nativeMediaPlayer.isPlaying) nativeMediaPlayer.stop()
                     nativeMediaPlayer.release()
+                }
+            }
+        }
+    }
+
+    var prevUserPausedProp by remember { mutableStateOf(userPaused) }
+    LaunchedEffect(userPaused) {
+        if (prevUserPausedProp != userPaused) {
+            prevUserPausedProp = userPaused
+            if (isLocalMedia) {
+                nativeMediaPlayer?.let { mp ->
+                    runCatching {
+                        if (userPaused && mp.isPlaying) { mp.pause(); isPlaying = false }
+                        else if (!userPaused && !mp.isPlaying) { mp.start(); isPlaying = true }
+                    }
+                }
+            } else if (streamUrl.isNotBlank()) {
+                if (userPaused) {
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.pause()
+                } else {
+                    exoPlayer.playWhenReady = true
+                    exoPlayer.play()
                 }
             }
         }
@@ -3712,6 +3822,18 @@ private fun TvBoxPlayerSection(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (isFullscreen && onOpenEpisodePicker != null) {
+                                TextButton(
+                                    onClick = {
+                                        controlTick++
+                                        onOpenEpisodePicker()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("选集", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                            }
                             TextButton(
                                 onClick = {
                                     controlTick++
@@ -4120,40 +4242,139 @@ private fun TvBoxEpisodeSelectorPane(
             }
             val episodes = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
             Text("选集（共 ${episodes.size} 集）", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            TvBoxCollapsibleEpisodeGrid(
+                episodes = episodes,
+                currentEpisodeIndex = currentEpisodeIndex,
+                darkOverlay = false,
+                onSelectEpisode = onSelectEpisode
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvBoxCollapsibleEpisodeGrid(
+    episodes: List<VodEpisode>,
+    currentEpisodeIndex: Int,
+    darkOverlay: Boolean,
+    onSelectEpisode: (Int) -> Unit
+) {
+    val groupSize = 50
+    val activeGroup = (currentEpisodeIndex.coerceAtLeast(0)) / groupSize
+    var expandedGroups by remember(episodes.size, currentEpisodeIndex) {
+        mutableStateOf(setOf(activeGroup))
+    }
+
+    if (episodes.size <= groupSize) {
+        TvBoxEpisodeRows(
+            indexedEpisodes = episodes.withIndex().toList(),
+            currentEpisodeIndex = currentEpisodeIndex,
+            darkOverlay = darkOverlay,
+            onSelectEpisode = onSelectEpisode
+        )
+        return
+    }
+
+    val totalGroups = (episodes.size + groupSize - 1) / groupSize
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        for (g in 0 until totalGroups) {
+            val start = g * groupSize
+            val end = minOf(start + groupSize, episodes.size)
+            val isExpanded = expandedGroups.contains(g)
+            val hasActive = currentEpisodeIndex in start until end
+            Surface(
+                onClick = {
+                    expandedGroups = if (isExpanded) expandedGroups - g else expandedGroups + g
+                },
+                shape = RoundedCornerShape(10.dp),
+                color = when {
+                    darkOverlay && hasActive -> Color(0xFF2D6CE0).copy(alpha = 0.35f)
+                    darkOverlay -> Color.White.copy(alpha = 0.12f)
+                    hasActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                val chunked = episodes.withIndex().chunked(4)
-                chunked.forEach { rowEps ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "第 ${start + 1} - $end 集",
+                        fontSize = 12.5.sp,
+                        fontWeight = if (hasActive) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (darkOverlay) Color.White else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (isExpanded) "收起 ▲" else "展开 ▼",
+                        fontSize = 11.5.sp,
+                        color = if (darkOverlay) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (isExpanded) {
+                TvBoxEpisodeRows(
+                    indexedEpisodes = episodes.withIndex().toList().subList(start, end),
+                    currentEpisodeIndex = currentEpisodeIndex,
+                    darkOverlay = darkOverlay,
+                    onSelectEpisode = onSelectEpisode
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvBoxEpisodeRows(
+    indexedEpisodes: List<IndexedValue<VodEpisode>>,
+    currentEpisodeIndex: Int,
+    darkOverlay: Boolean,
+    onSelectEpisode: (Int) -> Unit
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        val chunked = indexedEpisodes.chunked(4)
+        chunked.forEach { rowEps ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                rowEps.forEach { (eIdx, ep) ->
+                    val selected = eIdx == currentEpisodeIndex
+                    Surface(
+                        onClick = { onSelectEpisode(eIdx) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = when {
+                            selected -> MaterialTheme.colorScheme.primary
+                            darkOverlay -> Color.White.copy(alpha = 0.12f)
+                            else -> MaterialTheme.colorScheme.surface
+                        },
+                        border = if (darkOverlay) null else BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        rowEps.forEach { (eIdx, ep) ->
-                            val selected = eIdx == currentEpisodeIndex
-                            Surface(
-                                onClick = { onSelectEpisode(eIdx) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    text = ep.name,
-                                    fontSize = 12.sp,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                        repeat(4 - rowEps.size) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
+                        Text(
+                            text = ep.name,
+                            fontSize = 12.sp,
+                            color = when {
+                                selected -> MaterialTheme.colorScheme.onPrimary
+                                darkOverlay -> Color.White
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                        )
                     }
+                }
+                repeat(4 - rowEps.size) {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }

@@ -39,6 +39,8 @@ struct TvBoxView: View {
     @State private var triedSiteKeys: Set<String> = []
     @State private var triedSubIds: Set<String> = []
     @State private var showFullscreenSourcePicker = false
+    @State private var showFullscreenEpisodePicker = false
+    @State private var wasPlayingBeforeDanmakuSearch = false
     @State private var fullscreenSourceCandidates: [VodItem] = []
     @State private var isLoadingFullscreenSources = false
     @State private var resolvedStreamURL: String = ""
@@ -409,6 +411,18 @@ struct TvBoxView: View {
                 playerBox(detail: detail, fullscreenMode: true)
             }
             .statusBarHidden(true)
+            .onChange(of: showDanmakuSearchSheet) { showing in
+                if showing {
+                    wasPlayingBeforeDanmakuSearch = !userPaused
+                    userPaused = true
+                    player.pause()
+                } else if wasPlayingBeforeDanmakuSearch {
+                    wasPlayingBeforeDanmakuSearch = false
+                    userPaused = false
+                    player.play()
+                    player.rate = playbackRate
+                }
+            }
             .sheet(isPresented: $showDanmakuSearchSheet) {
                 TvBoxDanmakuSearchSheet(
                     initialKeyword: selectedDetail?.item.vodName ?? "",
@@ -697,57 +711,47 @@ struct TvBoxView: View {
                             .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     if showTvSearchHistory && !tvSearchHistory.isEmpty {
-                        let visibleHist = tvHistoryExpanded ? tvSearchHistory : Array(tvSearchHistory.prefix(5))
-                        VStack(spacing: 0) {
-                            ForEach(visibleHist, id: \.self) { hist in
-                                HStack(spacing: 8) {
-                                    Button {
-                                        searchQuery = hist
-                                        performSearch()
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: "clock.arrow.circlepath")
-                                                .font(.system(size: 12))
-                                                .foregroundColor(.secondary)
-                                            Text(hist)
-                                                .font(.system(size: 13))
-                                                .foregroundColor(.primary)
-                                                .lineLimit(1)
-                                            Spacer()
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(tvSearchHistory.enumerated()), id: \.element) { idx, hist in
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            searchQuery = hist
+                                            performSearch()
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                Image(systemName: "clock.arrow.circlepath")
+                                                    .font(.system(size: 12))
+                                                    .foregroundColor(.secondary)
+                                                Text(hist)
+                                                    .font(.system(size: 13))
+                                                    .foregroundColor(.primary)
+                                                    .lineLimit(1)
+                                                Spacer()
+                                            }
+                                            .contentShape(Rectangle())
                                         }
-                                        .contentShape(Rectangle())
+                                        .buttonStyle(.plain)
+                                        Button {
+                                            tvSearchHistory = repo.removeSearchHistory(hist)
+                                            if tvSearchHistory.isEmpty { showTvSearchHistory = false }
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 11.5))
+                                                .foregroundColor(.secondary)
+                                                .frame(width: 24, height: 24)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
-                                    Button {
-                                        tvSearchHistory = repo.removeSearchHistory(hist)
-                                        if tvSearchHistory.isEmpty { showTvSearchHistory = false }
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 11.5))
-                                            .foregroundColor(.secondary)
-                                            .frame(width: 24, height: 24)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    if idx < tvSearchHistory.count - 1 {
+                                        Divider()
                                     }
-                                    .buttonStyle(.plain)
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                Divider()
-                            }
-                            if !tvHistoryExpanded && tvSearchHistory.count > 5 {
-                                Button {
-                                    tvHistoryExpanded = true
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "chevron.down").font(.system(size: 11))
-                                        Text("展开 (\(tvSearchHistory.count))").font(.system(size: 12, weight: .medium))
-                                    }
-                                    .foregroundColor(.accentColor)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7)
-                                }
-                                .buttonStyle(.plain)
                             }
                         }
+                        .frame(maxHeight: min(CGFloat(tvSearchHistory.count) * 37.0, 5.0 * 37.0))
                         .background(Color(.secondarySystemBackground))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
@@ -1059,6 +1063,7 @@ struct TvBoxView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     playerBox(detail: detail, fullscreenMode: false)
                         .aspectRatio(16/9, contentMode: .fit)
+                        .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
@@ -1112,7 +1117,9 @@ struct TvBoxView: View {
         let epName = detail.playLines[safe: currentLineIndex]?.episodes[safe: currentEpisodeIndex]?.name ?? ""
         ZStack {
             Color.black
+                .ignoresSafeArea(edges: fullscreenMode ? .all : [])
             TvBoxAVPlayerSurface(player: player)
+                .ignoresSafeArea(edges: fullscreenMode ? .all : [])
 
             if danmakuMgr.settings.enabled && !danmakuComments.isEmpty {
                 TvBoxDanmakuCanvasView(
@@ -1254,6 +1261,50 @@ struct TvBoxView: View {
                     if seekOverlaySide < 0 { Spacer() }
                 }
                 .allowsHitTesting(false)
+            }
+
+            if fullscreenMode && showFullscreenEpisodePicker {
+                let fsEps = detail.playLines[safe: currentLineIndex]?.episodes ?? []
+                Color.black.opacity(0.22)
+                    .ignoresSafeArea()
+                    .onTapGesture { showFullscreenEpisodePicker = false }
+                HStack {
+                    Spacer()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("选集（共 \(fsEps.count) 集）")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                showFullscreenEpisodePicker = false
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 16))
+                                    .foregroundColor(.white.opacity(0.8))
+                            }
+                        }
+                        ScrollView {
+                            TvBoxCollapsibleEpisodeGrid(
+                                episodes: fsEps,
+                                currentEpisodeIndex: currentEpisodeIndex,
+                                darkOverlay: true,
+                                onSelectEpisode: { idx in
+                                    showFullscreenEpisodePicker = false
+                                    playEpisode(detail: detail, lineIdx: currentLineIndex, epIdx: idx, seekSec: 0)
+                                }
+                            )
+                        }
+                    }
+                    .padding(12)
+                    .frame(width: 320)
+                    .frame(maxHeight: .infinity)
+                    .background(Color(red: 0.22, green: 0.23, blue: 0.25).opacity(0.88))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.trailing, 16)
+                    .padding(.vertical, 16)
+                }
             }
 
             if fullscreenMode && showFullscreenSourcePicker {
@@ -1515,7 +1566,22 @@ struct TvBoxView: View {
                                 .foregroundColor(.white)
                             Spacer()
 
+                            if fullscreenMode {
+                                Button {
+                                    showFullscreenSourcePicker = false
+                                    showFullscreenEpisodePicker.toggle()
+                                } label: {
+                                    Text("选集")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                }
+                            }
+
                             Button {
+                                showFullscreenEpisodePicker = false
                                 if showFullscreenSourcePicker {
                                     showFullscreenSourcePicker = false
                                 } else {
@@ -1713,24 +1779,14 @@ struct TvBoxView: View {
 
             let eps = detail.playLines[safe: currentLineIndex]?.episodes ?? []
             Text("选集（共 \(eps.count) 集）").font(.system(size: 14, weight: .semibold))
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                ForEach(Array(eps.enumerated()), id: \.offset) { idx, ep in
-                    let sel = idx == currentEpisodeIndex
-                    Button {
-                        playEpisode(detail: detail, lineIdx: currentLineIndex, epIdx: idx, seekSec: 0)
-                    } label: {
-                        Text(ep.name)
-                            .font(.system(size: 12))
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(sel ? Color.accentColor : Color(.systemBackground))
-                            .foregroundColor(sel ? .white : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                    .buttonStyle(.plain)
+            TvBoxCollapsibleEpisodeGrid(
+                episodes: eps,
+                currentEpisodeIndex: currentEpisodeIndex,
+                darkOverlay: false,
+                onSelectEpisode: { idx in
+                    playEpisode(detail: detail, lineIdx: currentLineIndex, epIdx: idx, seekSec: 0)
                 }
-            }
+            )
         }
         .padding(12)
         .background(Color(.secondarySystemBackground))
@@ -4646,5 +4702,110 @@ private final class LocalTsHlsServer: @unchecked Sendable {
             }
             self?.streamFileChunks(conn: conn, fh: fh, remaining: nextRem)
         })
+    }
+}
+
+
+private struct TvBoxCollapsibleEpisodeGrid: View {
+    let episodes: [VodEpisode]
+    let currentEpisodeIndex: Int
+    let darkOverlay: Bool
+    let onSelectEpisode: (Int) -> Void
+
+    @State private var expandedGroups: Set<Int> = []
+    @State private var lastSyncedSignature: String = ""
+
+    private let groupSize = 50
+
+    private var signature: String {
+        "\(episodes.count)_\(currentEpisodeIndex)"
+    }
+
+    private func syncDefaultExpanded() {
+        let activeGroup = max(0, currentEpisodeIndex) / groupSize
+        expandedGroups = [activeGroup]
+        lastSyncedSignature = signature
+    }
+
+    var body: some View {
+        Group {
+            if episodes.count <= groupSize {
+                episodeGrid(range: 0..<episodes.count)
+            } else {
+                let totalGroups = (episodes.count + groupSize - 1) / groupSize
+                VStack(spacing: 8) {
+                    ForEach(0..<totalGroups, id: \.self) { g in
+                        let start = g * groupSize
+                        let end = min(start + groupSize, episodes.count)
+                        let isExpanded = expandedGroups.contains(g)
+                        let hasActive = currentEpisodeIndex >= start && currentEpisodeIndex < end
+
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                if isExpanded {
+                                    expandedGroups.remove(g)
+                                } else {
+                                    expandedGroups.insert(g)
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Text("第 \(start + 1) - \(end) 集")
+                                    .font(.system(size: 12.5, weight: hasActive ? .bold : .semibold))
+                                    .foregroundColor(darkOverlay ? .white : .primary)
+                                Spacer()
+                                Text(isExpanded ? "收起 ▲" : "展开 ▼")
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(darkOverlay ? .white.opacity(0.78) : .secondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(
+                                darkOverlay
+                                ? (hasActive ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.12))
+                                : (hasActive ? Color.accentColor.opacity(0.14) : Color(.tertiarySystemBackground))
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+
+                        if isExpanded {
+                            episodeGrid(range: start..<end)
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if lastSyncedSignature != signature { syncDefaultExpanded() }
+        }
+        .onChange(of: signature) { _ in
+            syncDefaultExpanded()
+        }
+    }
+
+    @ViewBuilder
+    private func episodeGrid(range: Range<Int>) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+            ForEach(Array(range), id: \.self) { idx in
+                let ep = episodes[idx]
+                let sel = idx == currentEpisodeIndex
+                Button {
+                    onSelectEpisode(idx)
+                } label: {
+                    Text(ep.name)
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            sel ? Color.accentColor : (darkOverlay ? Color.white.opacity(0.12) : Color(.systemBackground))
+                        )
+                        .foregroundColor(sel ? .white : (darkOverlay ? .white : .primary))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 }
