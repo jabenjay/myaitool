@@ -55,7 +55,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -540,6 +542,8 @@ fun TvBoxScreen(
     var isSearching by remember { mutableStateOf(false) }
     var isProbingMetrics by remember { mutableStateOf(false) }
     var isShowingSearchResults by remember { mutableStateOf(false) }
+    val searchGridState = remember(activeSearchKeyword) { LazyGridState() }
+    var searchSelectedSiteKey by remember(activeSearchKeyword) { mutableStateOf("") }
     var tvSearchHistory by remember { mutableStateOf(repo.getSearchHistory()) }
     var showTvSearchHistory by remember { mutableStateOf(false) }
     val isImeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
@@ -2469,6 +2473,9 @@ fun TvBoxScreen(
                                 isProbingMetrics = isProbingMetrics,
                                 searchThreads = tvSearchThreads,
                                 isTablet = isTablet,
+                                gridState = searchGridState,
+                                selectedSiteKey = searchSelectedSiteKey,
+                                onSelectSiteKey = { searchSelectedSiteKey = it },
                                 onBackToLibrary = { isShowingSearchResults = false },
                                 onClickItem = { openVodItem(it) },
                                 onShowLogs = {
@@ -6637,12 +6644,14 @@ private fun TvBoxSearchResultsPage(
     isProbingMetrics: Boolean = false,
     searchThreads: Int,
     isTablet: Boolean,
+    gridState: LazyGridState = rememberLazyGridState(),
+    selectedSiteKey: String = "",
+    onSelectSiteKey: (String) -> Unit = {},
     onBackToLibrary: () -> Unit,
     onClickItem: (VodItem) -> Unit,
     onShowLogs: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var selectedSiteKey by remember(keyword) { mutableStateOf("") }
     var showSiteFilterMenu by remember { mutableStateOf(false) }
     val siteOptions = remember(items) {
         items.groupBy { it.siteKey to it.siteName }
@@ -6694,7 +6703,7 @@ private fun TvBoxSearchResultsPage(
                             )
                         },
                         onClick = {
-                            selectedSiteKey = ""
+                            onSelectSiteKey("")
                             showSiteFilterMenu = false
                         }
                     )
@@ -6708,7 +6717,7 @@ private fun TvBoxSearchResultsPage(
                                 )
                             },
                             onClick = {
-                                selectedSiteKey = sKey
+                                onSelectSiteKey(sKey)
                                 showSiteFilterMenu = false
                             }
                         )
@@ -6749,6 +6758,7 @@ private fun TvBoxSearchResultsPage(
             }
         } else {
             LazyVerticalGrid(
+                state = gridState,
                 columns = if (isTablet) GridCells.Adaptive(minSize = 136.dp) else GridCells.Fixed(3),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

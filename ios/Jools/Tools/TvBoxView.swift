@@ -133,10 +133,12 @@ struct TvBoxView: View {
     @ViewBuilder
     private func mainZStack(isIPadWide: Bool) -> some View {
         ZStack {
+            homeTabContent(isIPadWide: isIPadWide)
+                .opacity(selectedDetail == nil ? 1 : 0)
+                .allowsHitTesting(selectedDetail == nil)
+                .accessibilityHidden(selectedDetail != nil)
             if let detail = selectedDetail {
                 detailAndPlayerView(detail: detail, isIPadWide: isIPadWide)
-            } else {
-                homeTabContent(isIPadWide: isIPadWide)
             }
             snifferOverlayView
         }
