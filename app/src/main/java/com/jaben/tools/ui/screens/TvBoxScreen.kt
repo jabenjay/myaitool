@@ -373,10 +373,7 @@ fun TvBoxScreen(
                 playWhenReady = true
             }
     }
-    val activeExoPlayer = if (selectedDetail?.item?.siteKey == "__local__" ||
-        resolvedStreamUrl.startsWith("file://", ignoreCase = true) ||
-        resolvedStreamUrl.startsWith("content://", ignoreCase = true)
-    ) localExoPlayer else sharedExoPlayer
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, sharedExoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
@@ -466,6 +463,10 @@ fun TvBoxScreen(
     var fullscreenSourceCandidates by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var isLoadingFullscreenSources by remember { mutableStateOf(false) }
     var resolvedStreamUrl by remember { mutableStateOf("") }
+    val activeExoPlayer = if (selectedDetail?.item?.siteKey == "__local__" ||
+        resolvedStreamUrl.startsWith("file://", ignoreCase = true) ||
+        resolvedStreamUrl.startsWith("content://", ignoreCase = true)
+    ) localExoPlayer else sharedExoPlayer
     var sniffingWebUrl by remember { mutableStateOf<String?>(null) }
     var initialSeekMs by remember { mutableLongStateOf(0L) }
     var isFullscreen by remember { mutableStateOf(false) }
