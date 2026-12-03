@@ -1,7 +1,7 @@
 package com.jaben.tools.ui.components
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -20,13 +20,14 @@ import kotlinx.coroutines.launch
 
 /**
  * 隔离二层滑动框的垂直滚动：
- * 1. 滑到顶/底继续拖动时呈现轻柔的阻尼回弹动画；
- * 2. 完全消费剩余垂直滚动与惯性，绝不触发外层容器联动滑动。
+ * 1. 滑到顶/底继续拖动时呈现极轻微的阻尼反馈；
+ * 2. 离手瞬间（onPreFling）立即回弹归位，避免等待惯性结束造成的卡顿感；
+ * 3. 完全消费剩余垂直滚动与惯性，绝不触发外层容器联动滑动。
  */
 fun Modifier.isolatedVerticalBounce(): Modifier = composed {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val maxBouncePx = with(density) { 16.dp.toPx() }
+    val maxBouncePx = with(density) { 5.dp.toPx() }
     val bounceOffset = remember { Animatable(0f) }
 
     val connection = remember(maxBouncePx) {
@@ -55,8 +56,8 @@ fun Modifier.isolatedVerticalBounce(): Modifier = composed {
                 if (available.y != 0f) {
                     if (source == NestedScrollSource.UserInput) {
                         val cur = bounceOffset.value
-                        val resistance = 1f - (kotlin.math.abs(cur) / maxBouncePx).coerceIn(0f, 0.9f)
-                        val delta = available.y * 0.45f * resistance
+                        val resistance = 1f - (kotlin.math.abs(cur) / maxBouncePx).coerceIn(0f, 0.92f)
+                        val delta = available.y * 0.14f * resistance
                         val next = (cur + delta).coerceIn(-maxBouncePx, maxBouncePx)
                         scope.launch { bounceOffset.snapTo(next) }
                     }
@@ -65,15 +66,19 @@ fun Modifier.isolatedVerticalBounce(): Modifier = composed {
                 return Offset.Zero
             }
 
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+            override suspend fun onPreFling(available: Velocity): Velocity {
                 if (bounceOffset.value != 0f) {
                     bounceOffset.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(
-                            durationMillis = 55,
-                            easing = FastOutSlowInEasing
-                        )
+                        animationSpec = tween(durationMillis = 12, easing = LinearEasing)
                     )
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (bounceOffset.value != 0f) {
+                    bounceOffset.snapTo(0f)
                 }
                 return Velocity(0f, available.y)
             }
