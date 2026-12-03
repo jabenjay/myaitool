@@ -7,7 +7,9 @@ import UIKit
 
 struct QrCameraPreview: UIViewRepresentable {
     let isActive: Bool
+    var continuousMode: Bool = false
     let onDetected: (String) -> Void
+    var onPresenceLost: (() -> Void)? = nil
     let onPermissionDenied: () -> Void
 
     final class PreviewUIView: UIView {
@@ -21,14 +23,25 @@ struct QrCameraPreview: UIViewRepresentable {
 
     final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
         var isActive: Bool
+        var continuousMode: Bool
         let onDetected: (String) -> Void
+        var onPresenceLost: (() -> Void)?
         let onPermissionDenied: () -> Void
         var session: AVCaptureSession?
         private var isConfigured = false
+        private var unlockWorkItem: DispatchWorkItem?
 
-        init(isActive: Bool, onDetected: @escaping (String) -> Void, onPermissionDenied: @escaping () -> Void) {
+        init(
+            isActive: Bool,
+            continuousMode: Bool,
+            onDetected: @escaping (String) -> Void,
+            onPresenceLost: (() -> Void)?,
+            onPermissionDenied: @escaping () -> Void
+        ) {
             self.isActive = isActive
+            self.continuousMode = continuousMode
             self.onDetected = onDetected
+            self.onPresenceLost = onPresenceLost
             self.onPermissionDenied = onPermissionDenied
         }
 
@@ -110,7 +123,16 @@ struct QrCameraPreview: UIViewRepresentable {
             guard isActive else { return }
             if let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
                let val = obj.stringValue, !val.isEmpty {
-                isActive = false
+                if continuousMode {
+                    unlockWorkItem?.cancel()
+                    let item = DispatchWorkItem { [weak self] in
+                        self?.onPresenceLost?()
+                    }
+                    unlockWorkItem = item
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: item)
+                } else {
+                    isActive = false
+                }
                 DispatchQueue.main.async {
                     self.onDetected(val)
                 }
@@ -119,7 +141,13 @@ struct QrCameraPreview: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isActive: isActive, onDetected: onDetected, onPermissionDenied: onPermissionDenied)
+        Coordinator(
+            isActive: isActive,
+            continuousMode: continuousMode,
+            onDetected: onDetected,
+            onPresenceLost: onPresenceLost,
+            onPermissionDenied: onPermissionDenied
+        )
     }
 
     func makeUIView(context: Context) -> PreviewUIView {
@@ -131,6 +159,8 @@ struct QrCameraPreview: UIViewRepresentable {
 
     func updateUIView(_ uiView: PreviewUIView, context: Context) {
         context.coordinator.isActive = isActive
+        context.coordinator.continuousMode = continuousMode
+        context.coordinator.onPresenceLost = onPresenceLost
         uiView.previewLayer?.frame = uiView.bounds
         if isActive, let session = context.coordinator.session, !session.isRunning {
             DispatchQueue.global(qos: .userInitiated).async {
@@ -295,15 +325,19 @@ struct BatchQrScannerView: View {
     @State private var permissionDenied = false
     @State private var lastCandidate = ""
     @State private var lastCandidateDate = Date.distantPast
-    @State private var lastAcceptedCode = ""
-    @State private var lastAcceptedDate = Date.distantPast
+    @State private var activeLockedCode: String? = nil
 
     var body: some View {
         ZStack {
             QrCameraPreview(
                 isActive: true,
+                continuousMode: true,
                 onDetected: { code in
                     handleDetected(code)
+                },
+                onPresenceLost: {
+                    activeLockedCode = nil
+                    lastCandidate = ""
                 },
                 onPermissionDenied: {
                     permissionDenied = true
@@ -389,22 +423,20 @@ struct BatchQrScannerView: View {
     }
 
     private func handleDetected(_ code: String) {
+        guard activeLockedCode == nil else { return }
         let now = Date()
         if code == lastCandidate && now.timeIntervalSince(lastCandidateDate) <= 1.2 {
-            if code != lastAcceptedCode || now.timeIntervalSince(lastAcceptedDate) >= 1.3 {
-                lastAcceptedCode = code
-                lastAcceptedDate = now
-                if recordedCodes.contains(code) && !allowDuplicates {
-                    isRedFlashing = true
-                    statusTip = "重复内容已跳过：\(String(code.prefix(18)))"
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        isRedFlashing = false
-                    }
-                } else {
-                    recordedCodes.append(code)
-                    AudioServicesPlaySystemSound(1057)
-                    statusTip = "已记录第 \(recordedCodes.count) 条：\(String(code.prefix(18)))"
+            activeLockedCode = code
+            if recordedCodes.contains(code) && !allowDuplicates {
+                isRedFlashing = true
+                statusTip = "重复内容已跳过：\(String(code.prefix(18)))"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    isRedFlashing = false
                 }
+            } else {
+                recordedCodes.append(code)
+                AudioServicesPlaySystemSound(1057)
+                statusTip = "已记录第 \(recordedCodes.count) 条：\(String(code.prefix(18)))"
             }
         } else {
             lastCandidate = code

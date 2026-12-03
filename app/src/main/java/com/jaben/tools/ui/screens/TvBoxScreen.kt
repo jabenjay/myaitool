@@ -6215,13 +6215,7 @@ private fun TvBoxSearchResultsPage(
                     .weight(1f)
                     .basicMarquee()
             )
-            TextButton(
-                onClick = onShowLogs,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(30.dp)
-            ) {
-                Text("日志", fontSize = 12.sp, maxLines = 1)
-            }
+
         }
 
         if (!isSearching && items.isNotEmpty()) {

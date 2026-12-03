@@ -184,8 +184,9 @@ fun QrScannerScreen(
                         }
                         var lastCandidate = ""
                         var lastCandidateTimeMs = 0L
-                        var lastBatchAcceptedText = ""
-                        var lastBatchAcceptedMs = 0L
+                        var activeLockedCode = ""
+                        var noCodeFrames = 0
+                        var lastCodeSeenMs = 0L
 
                         val analysis = ImageAnalysis.Builder()
                             .setTargetResolution(Size(1280, 720))
@@ -214,13 +215,14 @@ fun QrScannerScreen(
                                         )
                                         val bitmap = BinaryBitmap(HybridBinarizer(source))
                                         val text = runCatching { reader.decodeWithState(bitmap).text }.getOrNull()
+                                        val nowMs = System.currentTimeMillis()
                                         if (!text.isNullOrBlank() && !handled) {
-                                            val nowMs = System.currentTimeMillis()
-                                            if (text == lastCandidate && nowMs - lastCandidateTimeMs <= 1200L) {
-                                                if (latestBatchMode) {
-                                                    if (text != lastBatchAcceptedText || nowMs - lastBatchAcceptedMs >= 1300L) {
-                                                        lastBatchAcceptedText = text
-                                                        lastBatchAcceptedMs = nowMs
+                                            noCodeFrames = 0
+                                            lastCodeSeenMs = nowMs
+                                            if (latestBatchMode) {
+                                                if (activeLockedCode.isEmpty()) {
+                                                    if (text == lastCandidate && nowMs - lastCandidateTimeMs <= 1200L) {
+                                                        activeLockedCode = text
                                                         ContextCompat.getMainExecutor(ctx).execute {
                                                             val dup = recordedCodes.contains(text)
                                                             if (dup && !latestAllowDuplicates) {
@@ -238,16 +240,27 @@ fun QrScannerScreen(
                                                                 statusTip = "已记录第 ${recordedCodes.size} 条：${text.take(18)}"
                                                             }
                                                         }
+                                                    } else {
+                                                        lastCandidate = text
+                                                        lastCandidateTimeMs = nowMs
                                                     }
-                                                } else {
+                                                }
+                                            } else {
+                                                if (text == lastCandidate && nowMs - lastCandidateTimeMs <= 1200L) {
                                                     handled = true
                                                     ContextCompat.getMainExecutor(ctx).execute {
                                                         onResult(text)
                                                     }
+                                                } else {
+                                                    lastCandidate = text
+                                                    lastCandidateTimeMs = nowMs
                                                 }
-                                            } else {
-                                                lastCandidate = text
-                                                lastCandidateTimeMs = nowMs
+                                            }
+                                        } else if (latestBatchMode && activeLockedCode.isNotEmpty()) {
+                                            noCodeFrames++
+                                            if (noCodeFrames >= 5 && nowMs - lastCodeSeenMs >= 450L) {
+                                                activeLockedCode = ""
+                                                lastCandidate = ""
                                             }
                                         }
                                     } catch (_: Exception) {

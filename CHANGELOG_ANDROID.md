@@ -1,3 +1,4 @@
 # Android 更新日志
 
-- **修复 Android 编译错误**：修复 `QrCodeHelper.kt` 中 `OutputStorageHelper.saveStream` 传参类型为 `InputStream`，补全 `QrToolScreen.kt` 缺失的 `Icons.Rounded.Image` / `Icons.Rounded.Close` 导入（注意：若远端仓库仍残留 `app/src/main/java/com/github/catvod/crawler/Spider.kt` 需一并删除，以保留的 `Spider.java` 为准）。
+- **移除日志入口**：移除影视搜索结果页右侧「日志」按钮，以及 APP 设置 / 关于页面中的「运行日志」入口。
+- **批量扫码防连扫优化**：当前二维码未移出镜头时不重复触发扫码，仅当二维码移出镜头后再重新出现时才触发下一次识别与记录。
