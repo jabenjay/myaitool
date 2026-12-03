@@ -90,15 +90,26 @@ object FileCompressorEngine {
     fun inspectFile(context: Context, uri: Uri): CompressSourceMeta {
         var name = "未命名文件"
         var size = 0L
-        runCatching {
-            context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val si = c.getColumnIndex(OpenableColumns.SIZE)
-                    if (ni >= 0) name = c.getString(ni) ?: name
-                    if (si >= 0) size = c.getLong(si)
+        if (uri.scheme == "file") {
+            val f = uri.path?.let { File(it) }
+            if (f != null) {
+                if (f.name.isNotBlank()) name = f.name
+                if (f.exists()) size = f.length()
+            }
+        } else {
+            runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val si = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (ni >= 0) name = c.getString(ni) ?: name
+                        if (si >= 0) size = c.getLong(si)
+                    }
                 }
             }
+        }
+        if (name == "未命名文件") {
+            uri.lastPathSegment?.takeIf { it.isNotBlank() }?.let { name = it }
         }
         if (size <= 0L) {
             runCatching {
@@ -108,8 +119,11 @@ object FileCompressorEngine {
             }
         }
 
-        val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
         val ext = name.substringAfterLast('.', "").lowercase()
+        val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+        val mime = rawMime.ifBlank {
+            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext).orEmpty().lowercase()
+        }
 
         val type = when {
             mime.startsWith("video/") || ext in setOf("mp4", "mov", "mkv", "avi", "webm", "3gp", "m4v", "ts") ->

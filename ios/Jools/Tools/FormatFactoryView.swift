@@ -106,17 +106,55 @@ private enum GifQualityOption: String, CaseIterable, Identifiable {
     }
 }
 
+private enum DetectedMediaKind: String {
+    case image = "图片"
+    case video = "视频"
+    case audio = "音频"
+}
+
+struct FileProcessorView: View {
+    @ObservedObject var prefs: AppPreferences
+    var initialTab: Int = 0
+    @State private var selectedTab: Int = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("文件处理模式", selection: $selectedTab) {
+                Text("文件压缩").tag(0)
+                Text("格式工厂").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+
+            TabView(selection: $selectedTab) {
+                FileCompressorView(prefs: prefs, embedded: true)
+                    .tag(0)
+                FormatFactoryView(prefs: prefs, embedded: true)
+                    .tag(1)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+        }
+        .joolsPageBackground(prefs)
+        .navigationTitle("文件处理")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { selectedTab = initialTab }
+    }
+}
+
 struct FormatFactoryView: View {
     @ObservedObject var prefs: AppPreferences
-    @State private var tab = 0 // 0: 图片转换, 1: 音视频转码
-    @State private var selectedPhoto: PhotosPickerItem?
+    var embedded: Bool = false
+    @State private var detectedKind: DetectedMediaKind? = nil
+    @State private var selectedAsset: PhotosPickerItem?
     @State private var sourceImage: UIImage?
+    @State private var sourceImageName: String = ""
     @State private var targetImageFormat: ImageTargetFormat = .png
     @State private var quality: Double = 0.9
     @State private var exportedFileURL: URL?
 
     @State private var showMediaImporter = false
-    @State private var selectedVideoPhoto: PhotosPickerItem?
     @State private var mediaInputURL: URL?
     @State private var mediaDurationSec: Double = 0
     @State private var targetMediaFormat: MediaTargetFormat = .mp4H264
@@ -138,19 +176,21 @@ struct FormatFactoryView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
-                Picker("类型", selection: $tab) {
-                    Text("图片格式转换").tag(0)
-                    Text("音视频转码").tag(1)
-                }
-                .pickerStyle(.segmented)
+                unifiedPickerCard
 
-                if tab == 0 {
+                if detectedKind == .image {
                     imageTabCard
-                } else {
+                } else if detectedKind == .video || detectedKind == .audio {
                     mediaTabCard
+                } else {
+                    Text("选择图片、视频或音频后，将自动识别类别并展示对应转换选项")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 18)
                 }
 
-                if isProcessing && tab == 1 {
+                if isProcessing && (detectedKind == .video || detectedKind == .audio) {
                     ProgressView(value: progressValue)
                         .progressViewStyle(.linear)
                 }
@@ -173,45 +213,36 @@ struct FormatFactoryView: View {
             .padding(16)
         }
         .joolsPageBackground(prefs)
-        .navigationTitle("格式工厂")
-        .onChange(of: selectedPhoto) { item in
-            Task {
-                if let data = try? await item?.loadTransferable(type: Data.self),
-                   let img = UIImage(data: data) {
-                    sourceImage = img
-                    exportedFileURL = nil
-                    statusMsg = "已载入图片 (\(Int(img.size.width))×\(Int(img.size.height)))"
-                }
-            }
-        }
-        .onChange(of: selectedVideoPhoto) { item in
+        .navigationTitle(embedded ? "文件处理" : "格式工厂")
+        .onChange(of: selectedAsset) { item in
             guard let item else { return }
             Task {
                 if let data = try? await item.loadTransferable(type: Data.self) {
-                    let tmp = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("Jools_src_\(Int(Date().timeIntervalSince1970)).mp4")
-                    try? FileManager.default.removeItem(at: tmp)
-                    try? data.write(to: tmp)
-                    await loadMediaFile(tmp, displayName: "相册视频.mp4")
-                }
-            }
-        }
-        .onAppear {
-            if let url = IncomingFileRouter.shared.consumeFile(for: .formatFactory) {
-                if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
-                    tab = 0
-                    sourceImage = img
-                    exportedFileURL = nil
-                    statusMsg = "已载入图片 (\(Int(img.size.width))×\(Int(img.size.height)))"
-                } else {
-                    tab = 1
-                    Task {
-                        await loadMediaFile(url, displayName: url.lastPathComponent)
+                    if let img = UIImage(data: data), !item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) || $0.conforms(to: .video) }) {
+                        await MainActor.run {
+                            detectedKind = .image
+                            sourceImage = img
+                            sourceImageName = "相册图片"
+                            mediaInputURL = nil
+                            exportedFileURL = nil
+                            statusMsg = "已识别为图片 (\(Int(img.size.width))×\(Int(img.size.height)))"
+                        }
+                    } else {
+                        let tmp = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("Jools_src_\(Int(Date().timeIntervalSince1970)).mp4")
+                        try? FileManager.default.removeItem(at: tmp)
+                        try? data.write(to: tmp)
+                        await detectAndLoadURL(tmp, displayName: "相册视频.mp4")
                     }
                 }
             }
         }
-        .fileImporter(isPresented: $showMediaImporter, allowedContentTypes: [.movie, .audio, .mpeg4Movie]) { res in
+        .onAppear {
+            if let url = IncomingFileRouter.shared.consumeFile(for: .fileProcessor) {
+                Task { await detectAndLoadURL(url, displayName: url.lastPathComponent) }
+            }
+        }
+        .fileImporter(isPresented: $showMediaImporter, allowedContentTypes: [.image, .movie, .audio, .mpeg4Movie, .mp3, .wav]) { res in
             if case .success(let url) = res {
                 let accessed = url.startAccessingSecurityScopedResource()
                 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(url.lastPathComponent)
@@ -219,21 +250,94 @@ struct FormatFactoryView: View {
                 try? FileManager.default.copyItem(at: url, to: tmp)
                 if accessed { url.stopAccessingSecurityScopedResource() }
                 Task {
-                    await loadMediaFile(tmp, displayName: url.lastPathComponent)
+                    await detectAndLoadURL(tmp, displayName: url.lastPathComponent)
                 }
             }
         }
     }
 
+    private func detectAndLoadURL(_ url: URL, displayName: String) async {
+        let ext = url.pathExtension.lowercased()
+        let isImgExt = ["jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif", "tiff"].contains(ext)
+        if isImgExt, let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
+            await MainActor.run {
+                detectedKind = .image
+                sourceImage = img
+                sourceImageName = displayName
+                mediaInputURL = nil
+                exportedFileURL = nil
+                statusMsg = "已识别为图片 (\(Int(img.size.width))×\(Int(img.size.height)))"
+            }
+            return
+        }
+        let asset = AVURLAsset(url: url)
+        let hasVideo = ((try? await asset.loadTracks(withMediaType: .video)) ?? []).isEmpty == false
+        let isAudioExt = ["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma", "aiff"].contains(ext)
+        await MainActor.run {
+            sourceImage = nil
+            if hasVideo && !isAudioExt {
+                detectedKind = .video
+            } else {
+                detectedKind = .audio
+                if targetMediaFormat.supportsResolution || targetMediaFormat == .gif {
+                    targetMediaFormat = .m4a
+                }
+            }
+        }
+        await loadMediaFile(url, displayName: displayName)
+    }
+
+    private var unifiedPickerCard: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                PhotosPicker(selection: $selectedAsset, matching: .any(of: [.images, .videos])) {
+                    Label("相册图片/视频", systemImage: "photo.on.rectangle")
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isProcessing)
+
+                Button {
+                    showMediaImporter = true
+                } label: {
+                    Label("从文件选择", systemImage: "folder")
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isProcessing)
+            }
+
+            if let kind = detectedKind {
+                HStack(spacing: 8) {
+                    Text(kind.rawValue)
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.15))
+                        .foregroundColor(.accentColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    Text(kind == .image ? (sourceImageName.isEmpty ? "已选图片" : sourceImageName) : (mediaInputURL?.lastPathComponent ?? "已选媒体"))
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                    Spacer()
+                    if kind != .image && mediaDurationSec > 0 {
+                        Text(String(format: "%.1fs", mediaDurationSec))
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 18)
+    }
+
     private var imageTabCard: some View {
         VStack(spacing: 12) {
-            PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                Label(sourceImage == nil ? "从相册选择图片" : "重新选择图片", systemImage: "photo.on.rectangle")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-            }
-            .buttonStyle(.bordered)
-
             if let img = sourceImage {
                 Image(uiImage: img)
                     .resizable()
@@ -274,47 +378,10 @@ struct FormatFactoryView: View {
 
     private var mediaTabCard: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 8) {
-                PhotosPicker(selection: $selectedVideoPhoto, matching: .videos) {
-                    Label("相册视频", systemImage: "video")
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.bordered)
-                .disabled(isProcessing)
 
-                Button {
-                    showMediaImporter = true
-                } label: {
-                    Label("文件选择", systemImage: "folder")
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.bordered)
-                .disabled(isProcessing)
-            }
-
-            if let inputUrl = mediaInputURL {
-                HStack {
-                    Image(systemName: "film")
-                        .foregroundColor(.accentColor)
-                    Text(inputUrl.lastPathComponent)
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                    Spacer()
-                    if mediaDurationSec > 0 {
-                        Text(String(format: "%.1fs", mediaDurationSec))
-                            .font(.system(size: 12))
-                            .foregroundColor(.secondary)
-                    }
-                }
-                .padding(.horizontal, 4)
-            }
 
             Menu {
-                ForEach(MediaTargetFormat.allCases) { fmt in
+                ForEach(MediaTargetFormat.allCases.filter { detectedKind != .audio || (!$0.supportsResolution && $0 != .gif) }) { fmt in
                     Button {
                         targetMediaFormat = fmt
                         exportedFileURL = nil

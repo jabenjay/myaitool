@@ -50,7 +50,7 @@ data class AppSettings(
     val defaultShowLineNumbers: Boolean = true,
     val defaultSoftWrap: Boolean = true,
     val homeColumns: Int = 1,
-    val toolOrder: List<String> = listOf("browser", "tvbox", "novel_reader", "downloader", "base64", "qr", "format_factory", "compressor", "pushgit", "ssh"),
+    val toolOrder: List<String> = listOf("browser", "tvbox", "novel_reader", "downloader", "base64", "qr", "file_processor", "pushgit", "ssh"),
     val backgroundImagePath: String? = null,
     val backgroundBlurDp: Float = 12f,
     val backgroundVersion: Int = 0,
@@ -178,7 +178,7 @@ class ThemePreferences(private val context: Context) {
         val raw = prefs.getString(KEY_STASHED_TOOLS, null) ?: return emptyList()
         return runCatching {
             val arr = org.json.JSONArray(raw)
-            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { id -> id in ALL_TOOL_IDS } }.distinct()
+            (0 until arr.length()).mapNotNull { val rawId = arr.optString(it); val mapped = if (rawId == "format_factory" || rawId == "compressor") "file_processor" else rawId; mapped.takeIf { id -> id in ALL_TOOL_IDS } }.distinct()
         }.getOrDefault(emptyList())
     }
 
@@ -197,7 +197,8 @@ class ThemePreferences(private val context: Context) {
                             val tIds = buildList {
                                 if (tArr != null) {
                                     for (j in 0 until tArr.length()) {
-                                        val tid = tArr.optString(j)
+                                        val rawTid = tArr.optString(j)
+                                        val tid = if (rawTid == "format_factory" || rawTid == "compressor") "file_processor" else rawTid
                                         if (tid in ALL_TOOL_IDS && tid !in stashed && !contains(tid)) add(tid)
                                     }
                                 }
@@ -213,8 +214,9 @@ class ThemePreferences(private val context: Context) {
                                 )
                             }
                         } else {
-                            val tid = o.optString("toolId").trim()
-                            if (tid in ALL_TOOL_IDS && tid !in stashed) {
+                            val rawTid = o.optString("toolId").trim()
+                            val tid = if (rawTid == "format_factory" || rawTid == "compressor") "file_processor" else rawTid
+                            if (tid in ALL_TOOL_IDS && tid !in stashed && none { !it.isFolder && it.toolId == tid }) {
                                 add(HomeGridItem(id = "tool:$tid", isFolder = false, toolId = tid))
                             }
                         }
@@ -542,7 +544,7 @@ class ThemePreferences(private val context: Context) {
         const val KEY_LINE_NUMBERS = "default_line_numbers"
         const val KEY_SOFT_WRAP = "default_soft_wrap"
         const val KEY_HOME_COLUMNS = "home_columns"
-        val ALL_TOOL_IDS = listOf("tvbox", "novel_reader", "browser", "qr", "format_factory", "compressor", "downloader", "base64", "ssh", "pushgit")
+        val ALL_TOOL_IDS = listOf("tvbox", "novel_reader", "browser", "qr", "file_processor", "downloader", "base64", "ssh", "pushgit")
         const val KEY_TOOL_ORDER = "tool_order"
         const val KEY_HOME_ITEMS = "home_items_json_v1"
         const val KEY_STASHED_TOOLS = "stashed_tools_json_v1"

@@ -6,8 +6,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
     case novelReader = "novel_reader"
     case browser = "browser"
     case qrGenerator = "qr_generator"
-    case formatFactory = "format_factory"
-    case fileCompressor = "file_compressor"
+    case fileProcessor = "file_processor"
     case downloader = "downloader"
     case base64 = "base64"
     case ssh = "ssh"
@@ -24,8 +23,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
         case .downloader: return "全能下载器"
         case .base64: return "Base64编码"
         case .qrGenerator: return "二维码工具"
-        case .formatFactory: return "格式工厂"
-        case .fileCompressor: return "文件压缩"
+        case .fileProcessor: return "文件处理"
         case .pushGit: return "PushGit"
         case .ssh: return "SSH 工具"
         case .qrScanner: return "扫一扫"
@@ -40,8 +38,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
         case .downloader: return "多平台解析、1DM风格多线程与磁力"
         case .base64: return "文本与文件编解码、长文本定位"
         case .qrGenerator: return "自定义样式生成与相册保存"
-        case .formatFactory: return "图片、视频、音频格式转换"
-        case .fileCompressor: return "ZIP 与媒体体积压缩"
+        case .fileProcessor: return "文件压缩与格式工厂二合一"
         case .pushGit: return "推送文件至 GitHub 并触发构建"
         case .ssh: return "服务器管理、SFTP 文件与终端"
         case .qrScanner: return "相机扫码与相册二维码识别"
@@ -56,8 +53,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
         case .downloader: return "arrow.down.circle.fill"
         case .base64: return "chevron.left.forwardslash.chevron.right"
         case .qrGenerator: return "qrcode"
-        case .formatFactory: return "arrow.triangle.2.circlepath"
-        case .fileCompressor: return "archivebox.fill"
+        case .fileProcessor: return "arrow.triangle.2.circlepath"
         case .pushGit: return "arrow.up.circle.fill"
         case .ssh: return "terminal.fill"
         case .qrScanner: return "qrcode.viewfinder"
@@ -72,8 +68,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
         case .downloader: return Color(red: 0.06, green: 0.58, blue: 0.88)
         case .base64: return Color(red: 0.35, green: 0.34, blue: 0.84)
         case .qrGenerator: return Color(red: 0.19, green: 0.69, blue: 0.35)
-        case .formatFactory: return Color(red: 0.69, green: 0.32, blue: 0.87)
-        case .fileCompressor: return Color(red: 0.96, green: 0.55, blue: 0.14)
+        case .fileProcessor: return Color(red: 0.69, green: 0.32, blue: 0.87)
         case .pushGit: return Color(red: 0.16, green: 0.64, blue: 0.45)
         case .ssh: return Color(red: 0.14, green: 0.56, blue: 0.44)
         case .qrScanner: return Color(red: 0.12, green: 0.68, blue: 0.85)
@@ -88,8 +83,7 @@ enum JoolsToolId: String, CaseIterable, Identifiable {
         case .downloader: return [Color(red: 0.15, green: 0.68, blue: 0.96), Color(red: 0.03, green: 0.46, blue: 0.82)]
         case .base64: return [Color(red: 0.45, green: 0.44, blue: 0.96), Color(red: 0.28, green: 0.27, blue: 0.78)]
         case .qrGenerator: return [Color(red: 0.25, green: 0.78, blue: 0.45), Color(red: 0.12, green: 0.58, blue: 0.30)]
-        case .formatFactory: return [Color(red: 0.78, green: 0.42, blue: 0.95), Color(red: 0.56, green: 0.22, blue: 0.78)]
-        case .fileCompressor: return [Color(red: 1.00, green: 0.65, blue: 0.24), Color(red: 0.88, green: 0.45, blue: 0.08)]
+        case .fileProcessor: return [Color(red: 0.78, green: 0.42, blue: 0.95), Color(red: 0.56, green: 0.22, blue: 0.78)]
         case .pushGit: return [Color(red: 0.22, green: 0.74, blue: 0.52), Color(red: 0.11, green: 0.52, blue: 0.35)]
         case .ssh: return [Color(red: 0.20, green: 0.68, blue: 0.52), Color(red: 0.08, green: 0.46, blue: 0.34)]
         case .qrScanner: return [Color(red: 0.22, green: 0.78, blue: 0.94), Color(red: 0.06, green: 0.54, blue: 0.76)]
@@ -192,7 +186,11 @@ final class AppPreferences: ObservableObject {
         }
         let homeTools = JoolsToolId.allCases.filter { $0 != .qrScanner }
         let savedOrder = defaults.stringArray(forKey: "tool_order") ?? []
-        let parsed = savedOrder.compactMap { JoolsToolId(rawValue: $0) }.filter { $0 != .qrScanner }
+        var parsed: [JoolsToolId] = []
+        for raw in savedOrder {
+            let mapped = (raw == "format_factory" || raw == "file_compressor") ? "file_processor" : raw
+            if let tid = JoolsToolId(rawValue: mapped), tid != .qrScanner, !parsed.contains(tid) { parsed.append(tid) }
+        }
         let missing = homeTools.filter { !parsed.contains($0) }
         self.toolOrder = parsed + missing
         let savedBgPath = defaults.string(forKey: "app_bg_image_path")
@@ -244,7 +242,8 @@ final class AppPreferences: ObservableObject {
         let savedStashedRaw = defaults.stringArray(forKey: "stashed_tools_v1") ?? []
         var stashedOut: [JoolsToolId] = []
         for raw in savedStashedRaw {
-            if let tid = JoolsToolId(rawValue: raw), tid != .qrScanner, !stashedOut.contains(tid) {
+            let mapped = (raw == "format_factory" || raw == "file_compressor") ? "file_processor" : raw
+            if let tid = JoolsToolId(rawValue: mapped), tid != .qrScanner, !stashedOut.contains(tid) {
                 stashedOut.append(tid)
             }
         }

@@ -93,6 +93,7 @@ enum SimpleZipArchive {
 
 struct FileCompressorView: View {
     @ObservedObject var prefs: AppPreferences
+    var embedded: Bool = false
     @State private var tab = 0 // 0: 图片压缩, 1: 文件ZIP打包
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var origImageData: Data?
@@ -193,7 +194,7 @@ struct FileCompressorView: View {
             .padding(16)
         }
         .joolsPageBackground(prefs)
-        .navigationTitle("文件压缩")
+        .navigationTitle(embedded ? "文件处理" : "文件压缩")
         .onChange(of: selectedPhoto) { item in
             Task {
                 if let d = try? await item?.loadTransferable(type: Data.self) {
@@ -203,7 +204,7 @@ struct FileCompressorView: View {
             }
         }
         .onAppear {
-            if let url = IncomingFileRouter.shared.consumeFile(for: .fileCompressor),
+            if let url = (IncomingFileRouter.shared.consumeFile(for: .fileProcessor) ?? IncomingFileRouter.shared.consumeFile(for: .fileCompressor)),
                let d = try? Data(contentsOf: url) {
                 pickedFiles = [(url.lastPathComponent, d)]
                 zipOutputUrl = nil

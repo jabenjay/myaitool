@@ -55,8 +55,7 @@ struct MainTabView: View {
                     case .tool(let tool):
                         switch tool {
                         case .base64: Base64ToolView(prefs: prefs)
-                        case .formatFactory: FormatFactoryView(prefs: prefs)
-                        case .fileCompressor: FileCompressorView(prefs: prefs)
+                        case .fileProcessor: FileProcessorView(prefs: prefs)
                         case .qrGenerator: QrToolView(prefs: prefs)
                         case .qrScanner: QrScannerView { url in path.append(.browserWithUrl(url)) }
                         case .browser: BrowserView(prefs: prefs, initialUrl: "", onOpenNovelBookshelf: { path.append(.novelBookshelf) }, onOpenDownloader: { path.append(.tool(.downloader)) })

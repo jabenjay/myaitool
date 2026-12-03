@@ -274,8 +274,7 @@ fun ToolboxHomeScreen(
             "novel_reader" to ToolboxModule("novel_reader", "阅读", "书城订阅与书架", Icons.AutoMirrored.Rounded.MenuBook),
             "base64" to ToolboxModule("base64", "Base64编码", "长文本分段换行、行号定位与双指缩放", Icons.Rounded.Code),
             "qr" to ToolboxModule("qr", "二维码工具", "生成美化、保存相册与相册识别", Icons.Rounded.QrCode2),
-            "format_factory" to ToolboxModule("format_factory", "格式工厂", "图片、视频、音频全能格式转换", Icons.Rounded.Transform),
-            "compressor" to ToolboxModule("compressor", "文件压缩", "视频、图片、音频及文件压缩", Icons.Rounded.Compress),
+            "file_processor" to ToolboxModule("file_processor", "文件处理", "文件压缩与格式工厂二合一", Icons.Rounded.Transform),
             "pushgit" to ToolboxModule("pushgit", "PushGit", "上传压缩包、文件夹或文件至 GitHub", Icons.Rounded.CloudUpload),
             "ssh" to ToolboxModule("ssh", "SSH 工具", "服务器管理、SFTP 文件与终端", Icons.Rounded.Terminal)
         )

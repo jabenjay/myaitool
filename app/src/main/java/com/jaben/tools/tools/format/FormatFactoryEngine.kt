@@ -118,18 +118,73 @@ object FormatFactoryEngine {
         runCatching { File(context.cacheDir, "format_factory_out").deleteRecursively() }
     }
 
+    fun detectMediaCategory(context: Context, uri: Uri): MediaCategory {
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+        if (mime.startsWith("image/")) return MediaCategory.IMAGE
+        if (mime.startsWith("video/")) return MediaCategory.VIDEO
+        if (mime.startsWith("audio/")) return MediaCategory.AUDIO
+
+        var name = if (uri.scheme == "file") {
+            uri.path?.let { File(it).name } ?: uri.lastPathSegment.orEmpty()
+        } else {
+            uri.lastPathSegment.orEmpty()
+        }
+        if (uri.scheme != "file") runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) name = c.getString(idx) ?: name
+                }
+            }
+        }
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext in setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif", "avif", "tiff", "tif")) {
+            return MediaCategory.IMAGE
+        }
+        if (ext in setOf("mp4", "mkv", "mov", "avi", "webm", "flv", "ts", "m4v", "3gp", "wmv", "rmvb", "mpeg", "mpg")) {
+            return MediaCategory.VIDEO
+        }
+        if (ext in setOf("mp3", "aac", "m4a", "wav", "flac", "ogg", "opus", "wma", "amr", "aiff")) {
+            return MediaCategory.AUDIO
+        }
+        val hasVideo = runCatching {
+            val mmr = MediaMetadataRetriever()
+            mmr.setDataSource(context, uri)
+            val v = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+            val a = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+            mmr.release()
+            when {
+                v.equals("yes", ignoreCase = true) -> MediaCategory.VIDEO
+                a.equals("yes", ignoreCase = true) -> MediaCategory.AUDIO
+                else -> null
+            }
+        }.getOrNull()
+        return hasVideo ?: MediaCategory.IMAGE
+    }
+
     fun inspectSource(context: Context, uri: Uri, category: MediaCategory): SourceMediaInfo {
         var name = "未命名文件"
         var size = -1L
-        runCatching {
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
-                    if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
+        if (uri.scheme == "file") {
+            val f = uri.path?.let { File(it) }
+            if (f != null) {
+                if (f.name.isNotBlank()) name = f.name
+                if (f.exists()) size = f.length()
+            }
+        } else {
+            runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
+                        if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
+                    }
                 }
             }
+        }
+        if (name == "未命名文件") {
+            uri.lastPathSegment?.takeIf { it.isNotBlank() }?.let { name = it }
         }
         var imgW = 0
         var imgH = 0

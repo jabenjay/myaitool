@@ -99,6 +99,7 @@ import kotlin.math.roundToInt
 @Composable
 fun FormatFactoryScreen(
     onBack: () -> Unit,
+    embedded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val visuals = LocalAppThemeVisuals.current
@@ -109,8 +110,7 @@ fun FormatFactoryScreen(
         onDispose { FormatFactoryEngine.clearCache(context) }
     }
 
-    var selectedCategoryIdx by rememberSaveable { mutableIntStateOf(0) }
-    val category = MediaCategory.entries[selectedCategoryIdx]
+    var category by rememberSaveable { mutableStateOf(MediaCategory.IMAGE) }
 
     val formatsForCategory = remember(category) {
         TargetFormat.entries.filter { it.category == category }
@@ -181,12 +181,16 @@ fun FormatFactoryScreen(
     }
 
     LaunchedEffect(Unit) {
-        val sharedUri = IncomingShareManager.consumeUris("tool/format_factory")?.firstOrNull()
+        val sharedUri = (IncomingShareManager.consumeUris("tool/format_factory")
+            ?: IncomingShareManager.consumeUris("tool/file_processor"))?.firstOrNull()
         if (sharedUri != null) {
             FormatFactoryEngine.clearCache(context)
-            val info = FormatFactoryEngine.inspectSource(context, sharedUri, category)
+            val detected = FormatFactoryEngine.detectMediaCategory(context, sharedUri)
+            category = detected
+            selectedFormatId = TargetFormat.entries.first { it.category == detected }.id
+            val info = FormatFactoryEngine.inspectSource(context, sharedUri, detected)
             sourceInfo = info
-            if (category == MediaCategory.IMAGE && info.width > 0 && info.height > 0) {
+            if (detected == MediaCategory.IMAGE && info.width > 0 && info.height > 0) {
                 widthInput = info.width.toString()
                 heightInput = info.height.toString()
                 lockAspectRatio = true
@@ -206,9 +210,12 @@ fun FormatFactoryScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             FormatFactoryEngine.clearCache(context)
-            val info = FormatFactoryEngine.inspectSource(context, uri, category)
+            val detected = FormatFactoryEngine.detectMediaCategory(context, uri)
+            category = detected
+            selectedFormatId = TargetFormat.entries.first { it.category == detected }.id
+            val info = FormatFactoryEngine.inspectSource(context, uri, detected)
             sourceInfo = info
-            if (category == MediaCategory.IMAGE && info.width > 0 && info.height > 0) {
+            if (detected == MediaCategory.IMAGE && info.width > 0 && info.height > 0) {
                 widthInput = info.width.toString()
                 heightInput = info.height.toString()
                 lockAspectRatio = true
@@ -226,89 +233,28 @@ fun FormatFactoryScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .then(if (embedded) Modifier else Modifier.statusBarsPadding().navigationBarsPadding())
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.liquidPress()) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    tint = visuals.cardContentColor
-                )
-            }
-            Text(
-                text = "格式工厂",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = visuals.cardContentColor
-            )
-        }
-
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = visuals.cardContainerColor,
-            contentColor = visuals.cardContentColor,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .then(if (visuals.isLiquidGlass) Modifier.liquidGlassSurface(20.dp) else Modifier)
-        ) {
+        if (!embedded) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(5.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                MediaCategory.entries.forEachIndexed { idx, cat ->
-                    val selected = idx == selectedCategoryIdx
-                    Surface(
-                        shape = RoundedCornerShape(15.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else visuals.cardContainerColor.copy(alpha = 0f),
-                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else visuals.cardContentColor,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(15.dp))
-                            .clickable(enabled = !isConverting) {
-                                if (selectedCategoryIdx != idx) {
-                                    selectedCategoryIdx = idx
-                                    sourceInfo = null
-                                    widthInput = ""
-                                    heightInput = ""
-                                    resultInfo = null
-                                    savedUri = null
-                                    errorMsg = null
-                                }
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = when (cat) {
-                                    MediaCategory.IMAGE -> Icons.Rounded.Image
-                                    MediaCategory.VIDEO -> Icons.Rounded.VideoFile
-                                    MediaCategory.AUDIO -> Icons.Rounded.AudioFile
-                                },
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = cat.label,
-                                fontSize = 14.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
-                    }
+                IconButton(onClick = onBack, modifier = Modifier.liquidPress()) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = visuals.cardContentColor
+                    )
                 }
+                Text(
+                    text = "格式工厂",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = visuals.cardContentColor
+                )
             }
         }
 
@@ -330,7 +276,7 @@ fun FormatFactoryScreen(
                     .clip(RoundedCornerShape(22.dp))
                     .then(if (visuals.isLiquidGlass) Modifier.liquidGlassSurface(22.dp) else Modifier)
                     .clickable(enabled = !isConverting) {
-                        filePicker.launch(arrayOf(category.pickerMime))
+                        filePicker.launch(arrayOf("image/*", "video/*", "audio/*"))
                     }
             ) {
                 Row(
@@ -366,24 +312,44 @@ fun FormatFactoryScreen(
                     }
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = sourceInfo?.displayName ?: "点击选择${category.label}文件",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = visuals.cardContentColor
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = sourceInfo?.displayName ?: "点击选择图片 / 视频 / 音频文件",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = visuals.cardContentColor,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (sourceInfo != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = when (category) {
+                                            MediaCategory.IMAGE -> "图片"
+                                            MediaCategory.VIDEO -> "视频"
+                                            MediaCategory.AUDIO -> "音频"
+                                        },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = if (sourceInfo != null) {
                                 "${sourceInfo!!.detailText} · ${formatSize(sourceInfo!!.sizeBytes)}"
                             } else {
-                                when (category) {
-                                    MediaCategory.IMAGE -> "支持 JPG / PNG / WebP / HEIC / AVIF / BMP / GIF 等"
-                                    MediaCategory.VIDEO -> "支持 MP4 / MKV / MOV / WebM / 3GP 等"
-                                    MediaCategory.AUDIO -> "支持 MP3 / M4A / AAC / WAV / FLAC / OGG / Opus 等"
-                                }
+                                "自动识别文件类别并展示对应的转换配置"
                             },
                             fontSize = 12.5.sp,
                             maxLines = 2,
@@ -394,6 +360,7 @@ fun FormatFactoryScreen(
                 }
             }
 
+            if (sourceInfo != null) {
             // 2. Compact Target Format Dropdown Selector
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -1039,6 +1006,7 @@ fun FormatFactoryScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

@@ -118,6 +118,7 @@ import com.jaben.tools.ui.screens.BrowserScreen
 import com.jaben.tools.ui.screens.FileCompressorScreen
 import com.jaben.tools.ui.screens.PushGitScreen
 import com.jaben.tools.ui.screens.DownloaderScreen
+import com.jaben.tools.ui.screens.FileProcessorScreen
 import com.jaben.tools.ui.screens.FormatFactoryScreen
 import com.jaben.tools.ui.screens.StorageSettingsScreen
 import com.jaben.tools.ui.screens.NotificationSettingsScreen
@@ -475,6 +476,7 @@ fun PocketToolboxApp(
                                         "novel_reader" -> safeNavigate("tool/novel_reader")
                                         "downloader" -> safeNavigate("tool/downloader")
                                         "qr" -> safeNavigate("tool/qr")
+                                        "file_processor" -> safeNavigate("tool/file_processor")
                                         "format_factory" -> safeNavigate("tool/format_factory")
                                         "compressor" -> safeNavigate("tool/compressor")
                                         "pushgit" -> safeNavigate("tool/pushgit")
@@ -577,8 +579,11 @@ fun PocketToolboxApp(
                         onBack = { navController.popBackStack() }
                     )
                 }
+                composable("tool/file_processor") {
+                    FileProcessorScreen(initialTab = 0, onBack = { navController.popBackStack() })
+                }
                 composable("tool/compressor") {
-                    FileCompressorScreen(onBack = { navController.popBackStack() })
+                    FileProcessorScreen(initialTab = 0, onBack = { navController.popBackStack() })
                 }
                 composable(
                     route = "tool/pushgit?openHistory={openHistory}&runId={runId}",
@@ -615,7 +620,7 @@ fun PocketToolboxApp(
                     SshScreen(onBack = { navController.popBackStack() })
                 }
                 composable("tool/format_factory") {
-                    FormatFactoryScreen(onBack = { navController.popBackStack() })
+                    FileProcessorScreen(initialTab = 1, onBack = { navController.popBackStack() })
                 }
                 composable("tool/qr") {
                     QrToolScreen(
@@ -766,9 +771,9 @@ fun PocketToolboxApp(
                         )
                         listOf(
                             "tool/pushgit" to "PushGit · 导入源代码 / ZIP 推送",
-                            "tool/compressor" to "文件压缩 · 压缩或打包文件",
+                            "tool/compressor" to "文件处理 · 文件压缩（智能匹配格式）",
                             "tool/base64" to "Base64 编码 · 读取文件编解码",
-                            "tool/format_factory" to "格式工厂 · 图片或音视频转换"
+                            "tool/format_factory" to "文件处理 · 格式工厂（自动识别转换）"
                         ).forEach { (route, label) ->
                             androidx.compose.material3.FilledTonalButton(
                                 onClick = {

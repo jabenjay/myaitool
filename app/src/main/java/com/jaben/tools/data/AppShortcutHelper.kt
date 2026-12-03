@@ -40,13 +40,12 @@ object AppShortcutHelper {
             "downloader" to Triple("全能下载器", "tool/downloader", R.drawable.ic_shortcut_downloader),
             "base64" to Triple("Base64编码", "tool/base64", R.drawable.ic_shortcut_base64),
             "qr" to Triple("二维码工具", "tool/qr", R.drawable.ic_shortcut_qr),
-            "format_factory" to Triple("格式工厂", "tool/format_factory", R.drawable.ic_shortcut_format),
-            "compressor" to Triple("文件压缩", "tool/compressor", R.drawable.ic_shortcut_compress),
+            "file_processor" to Triple("文件处理", "tool/file_processor", R.drawable.ic_shortcut_compress),
             "pushgit" to Triple("PushGit", "tool/pushgit", R.drawable.ic_shortcut_pushgit),
             "ssh" to Triple("SSH 工具", "tool/ssh", R.drawable.ic_shortcut_ssh)
         )
 
-        val orderedIds = (toolOrder + listOf("browser", "tvbox", "novel_reader", "downloader", "base64", "qr", "format_factory", "compressor", "pushgit", "ssh"))
+        val orderedIds = (toolOrder + listOf("browser", "tvbox", "novel_reader", "downloader", "base64", "qr", "file_processor", "pushgit", "ssh"))
             .distinct()
             .filter { toolMeta.containsKey(it) }
             .take(3)

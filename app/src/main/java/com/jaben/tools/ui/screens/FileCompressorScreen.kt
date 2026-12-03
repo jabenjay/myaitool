@@ -89,6 +89,7 @@ import kotlin.math.roundToInt
 @Composable
 fun FileCompressorScreen(
     onBack: () -> Unit,
+    embedded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val visuals = LocalAppThemeVisuals.current
@@ -151,7 +152,7 @@ fun FileCompressorScreen(
     }
 
     LaunchedEffect(Unit) {
-        val sharedUri = IncomingShareManager.consumeUris("tool/compressor")?.firstOrNull()
+        val sharedUri = (IncomingShareManager.consumeUris("tool/compressor") ?: IncomingShareManager.consumeUris("tool/file_processor"))?.firstOrNull()
         if (sharedUri != null) {
             FileCompressorEngine.clearCache(context)
             val meta = FileCompressorEngine.inspectFile(context, sharedUri)
@@ -188,30 +189,31 @@ fun FileCompressorScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .then(if (embedded) Modifier else Modifier.statusBarsPadding().navigationBarsPadding())
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.liquidPress()) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    tint = visuals.cardContentColor
+        if (!embedded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.liquidPress()) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = visuals.cardContentColor
+                    )
+                }
+                Text(
+                    text = "文件压缩",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = visuals.cardContentColor,
+                    modifier = Modifier.weight(1f)
                 )
-            }
-            Text(
-                text = "文件压缩",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = visuals.cardContentColor,
-                modifier = Modifier.weight(1f)
-            )
 
+            }
         }
 
         Column(
