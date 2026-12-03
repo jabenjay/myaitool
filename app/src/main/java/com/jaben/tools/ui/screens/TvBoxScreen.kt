@@ -2075,6 +2075,7 @@ fun TvBoxScreen(
                                 items = videoDownloads,
                                 danmakuMgr = danmakuMgr,
                                 danmakuVersion = danmakuCacheVersion,
+                                onDanmakuSaved = { danmakuCacheVersion++ },
                                 onPlayDownloaded = { folderTitle, folderItems, clickedIdx ->
                                     val valid = folderItems.filter { !it.savedUri.isNullOrBlank() }
                                     val safeIdx = clickedIdx.coerceIn(0, (valid.size - 1).coerceAtLeast(0))
@@ -2845,6 +2846,17 @@ fun TvBoxScreen(
             onPicked = { label, comments ->
                 danmakuLabel = label
                 danmakuComments = comments
+                val curDetail = selectedDetail
+                if (curDetail?.item?.siteKey == "__local__" && comments.isNotEmpty()) {
+                    val ep = curDetail.playLines.getOrNull(currentLineIndex)?.episodes?.getOrNull(currentEpisodeIndex)
+                    if (ep != null) {
+                        val cleanVod = curDetail.item.vodName.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
+                        val cleanEp = ep.name.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
+                        val ext = ep.url.substringAfterLast('.', "mp4").substringBefore('?').lowercase().ifBlank { "mp4" }
+                        danmakuMgr.saveLocalDanmaku("${cleanVod}_${cleanEp}.$ext", comments)
+                        danmakuCacheVersion++
+                    }
+                }
                 showDanmakuSearchDialog = false
                 Toast.makeText(context, "已加载 ${comments.size} 条弹幕", Toast.LENGTH_SHORT).show()
             }
@@ -3086,6 +3098,11 @@ private fun TvBoxPlayerSection(
             nativePrepared = false
             isBuffering = true
             playerError = null
+            nativeMediaPlayer.setOnVideoSizeChangedListener { _, vw, vh ->
+                if (vw > 0 && vh > 0) {
+                    nativeVideoRatio = vw.toFloat() / vh.toFloat()
+                }
+            }
             nativeMediaPlayer.setOnPreparedListener { mp ->
                 nativePrepared = true
                 isBuffering = false
@@ -3216,41 +3233,52 @@ private fun TvBoxPlayerSection(
     }
 
     Box(
-        modifier = modifier.background(Color.Black),
+        modifier = modifier.background(Color.Black).clipToBounds(),
         contentAlignment = Alignment.Center
     ) {
         if (isLocalMedia && nativeMediaPlayer != null) {
-            AndroidView(
-                factory = { ctx ->
-                    android.view.SurfaceView(ctx).apply {
-                        holder.addCallback(object : android.view.SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: android.view.SurfaceHolder) {
-                                runCatching {
-                                    nativeMediaPlayer.setDisplay(holder)
-                                    if (!nativePrepared) {
-                                        nativeMediaPlayer.reset()
-                                        nativeMediaPlayer.setDataSource(ctx, android.net.Uri.parse(streamUrl))
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize().clipToBounds(),
+                contentAlignment = Alignment.Center
+            ) {
+                val safeRatio = nativeVideoRatio.coerceIn(0.4f, 2.6f)
+                val boxRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else (16f / 9f)
+                val (targetW, targetH) = if (safeRatio > boxRatio) {
+                    maxWidth to (maxWidth / safeRatio)
+                } else {
+                    (maxHeight * safeRatio) to maxHeight
+                }
+                val videoMod = Modifier.size(width = targetW, height = targetH)
+                AndroidView(
+                    factory = { ctx ->
+                        android.view.SurfaceView(ctx).apply {
+                            holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                                    runCatching {
                                         nativeMediaPlayer.setDisplay(holder)
-                                        nativeMediaPlayer.prepareAsync()
+                                        if (!nativePrepared) {
+                                            nativeMediaPlayer.reset()
+                                            nativeMediaPlayer.setDataSource(ctx, android.net.Uri.parse(streamUrl))
+                                            nativeMediaPlayer.setDisplay(holder)
+                                            nativeMediaPlayer.prepareAsync()
+                                        }
+                                    }.onFailure { err ->
+                                        isBuffering = false
+                                        playerError = "打开本地视频失败: ${err.message}"
                                     }
-                                }.onFailure { err ->
-                                    isBuffering = false
-                                    playerError = "打开本地视频失败: ${err.message}"
                                 }
-                            }
-                            override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
-                                runCatching { nativeMediaPlayer.setDisplay(holder) }
-                            }
-                            override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
-                                runCatching { nativeMediaPlayer.setDisplay(null) }
-                            }
-                        })
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(nativeVideoRatio.coerceIn(0.4f, 2.6f))
-            )
+                                override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+                                    runCatching { nativeMediaPlayer.setDisplay(holder) }
+                                }
+                                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                                    runCatching { nativeMediaPlayer.setDisplay(null) }
+                                }
+                            })
+                        }
+                    },
+                    modifier = videoMod
+                )
+            }
         } else {
             AndroidView(
                 factory = { ctx ->
@@ -5216,7 +5244,9 @@ private fun TvBoxEpisodeDownloadDialog(
                             if (dmTasks.isNotEmpty()) {
                                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
                                     var savedAny = false
-                                    for ((idx, epName, fileName) in dmTasks) {
+                                    for ((pos, taskItem) in dmTasks.withIndex()) {
+                                        val (idx, epName, fileName) = taskItem
+                                        if (pos > 0) kotlinx.coroutines.delay(250L)
                                         var comments = runCatching { danmakuMgr.autoFetchDanmaku(vodName, epName, idx).second }.getOrNull().orEmpty()
                                         if (comments.isEmpty()) {
                                             kotlinx.coroutines.delay(1200L)
@@ -5249,6 +5279,7 @@ private fun TvBoxDownloadedTab(
     items: List<DownloadTaskItem>,
     danmakuMgr: TvBoxDanmakuManager,
     danmakuVersion: Int = 0,
+    onDanmakuSaved: () -> Unit = {},
     onPlayDownloaded: (String, List<DownloadTaskItem>, Int) -> Unit,
     onPauseDownload: (DownloadTaskItem) -> Unit,
     onResumeDownload: (DownloadTaskItem) -> Unit,
@@ -5256,8 +5287,12 @@ private fun TvBoxDownloadedTab(
     onOpenDownloader: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val dlScope = rememberCoroutineScope()
+    val dlContext = LocalContext.current
     var pendingDeleteItem by remember { mutableStateOf<DownloadTaskItem?>(null) }
     var deleteLocalFile by remember { mutableStateOf(true) }
+    var fetchingDanmakuItemId by remember { mutableStateOf<String?>(null) }
+    var manualDanmakuTarget by remember { mutableStateOf<Triple<String, String, DownloadTaskItem>?>(null) }
     var expandedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     fun fmtBytes(b: Long): String = when {
@@ -5283,9 +5318,22 @@ private fun TvBoxDownloadedTab(
     val completedItems = remember(items) {
         items.filter { it.status == DownloadStatus.COMPLETED && !it.savedUri.isNullOrBlank() }
     }
+    fun extractEpOrder(item: DownloadTaskItem): Int {
+        val epText = item.episodeTitle.ifBlank {
+            item.fileName.substringBeforeLast('.').substringAfter('_', item.fileName.substringBeforeLast('.'))
+        }
+        return Regex("\\d+").find(epText)?.value?.toIntOrNull() ?: Int.MAX_VALUE
+    }
+
     val groupedFolders = remember(completedItems) {
         completedItems.groupBy { resolveShowFolder(it) }.entries.map { (folder, list) ->
-            folder to list.sortedBy { it.createdAtMs }
+            folder to list.sortedWith(
+                compareBy<DownloadTaskItem>(
+                    { extractEpOrder(it) },
+                    { it.episodeTitle },
+                    { it.createdAtMs }
+                )
+            )
         }
     }
 
@@ -5551,6 +5599,39 @@ private fun TvBoxDownloadedTab(
                                                             }
                                                         }
                                                     }
+                                                    if (!hasDm) {
+                                                        val isFetchingThis = fetchingDanmakuItemId == epItem.id
+                                                        OutlinedButton(
+                                                            enabled = !isFetchingThis,
+                                                            onClick = {
+                                                                fetchingDanmakuItemId = epItem.id
+                                                                dlScope.launch {
+                                                                    val res = runCatching {
+                                                                        danmakuMgr.autoFetchDanmaku(folderName, epTitle, idx)
+                                                                    }.getOrNull()
+                                                                    val comments = res?.second.orEmpty()
+                                                                    if (comments.isNotEmpty()) {
+                                                                        danmakuMgr.saveLocalDanmaku(epItem.fileName, comments)
+                                                                        onDanmakuSaved()
+                                                                        android.widget.Toast.makeText(dlContext, "已下载 ${comments.size} 条弹幕", android.widget.Toast.LENGTH_SHORT).show()
+                                                                    } else {
+                                                                        manualDanmakuTarget = Triple(folderName, epTitle, epItem)
+                                                                    }
+                                                                    if (fetchingDanmakuItemId == epItem.id) {
+                                                                        fetchingDanmakuItemId = null
+                                                                    }
+                                                                }
+                                                            },
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                            modifier = Modifier.height(26.dp)
+                                                        ) {
+                                                            if (isFetchingThis) {
+                                                                CircularProgressIndicator(strokeWidth = 1.8.dp, modifier = Modifier.size(12.dp))
+                                                            } else {
+                                                                Text("下弹幕", fontSize = 11.sp, maxLines = 1)
+                                                            }
+                                                        }
+                                                    }
                                                     IconButton(
                                                         onClick = {
                                                             deleteLocalFile = true
@@ -5571,6 +5652,22 @@ private fun TvBoxDownloadedTab(
                 }
             }
         }
+    }
+
+    manualDanmakuTarget?.let { (folderName, _, targetItem) ->
+        TvBoxDanmakuSearchDialog(
+            initialKeyword = folderName,
+            danmakuMgr = danmakuMgr,
+            onDismiss = { manualDanmakuTarget = null },
+            onPicked = { _, comments ->
+                if (comments.isNotEmpty()) {
+                    danmakuMgr.saveLocalDanmaku(targetItem.fileName, comments)
+                    onDanmakuSaved()
+                    android.widget.Toast.makeText(dlContext, "已保存 ${comments.size} 条弹幕到本地", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                manualDanmakuTarget = null
+            }
+        )
     }
 
     pendingDeleteItem?.let { target ->

@@ -266,6 +266,12 @@ final class TvBoxDanmakuManager: ObservableObject {
         if noSeason.count >= 2, noSeason != stripped, !fallbacks.contains(noSeason) {
             fallbacks.append(noSeason)
         }
+        if let spaceRange = stripped.range(of: "\\s+", options: .regularExpression) {
+            let spacePrefix = String(stripped[..<spaceRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if spacePrefix.count >= 2, spacePrefix != stripped, !fallbacks.contains(spacePrefix) {
+                fallbacks.append(spacePrefix)
+            }
+        }
         for fb in fallbacks {
             let res = await autoFetchDanmakuOnce(vodTitle: fb, episodeName: episodeName, episodeIndex: episodeIndex)
             if !res.1.isEmpty { return res }

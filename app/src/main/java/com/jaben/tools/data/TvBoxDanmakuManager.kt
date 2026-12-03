@@ -275,6 +275,8 @@ class TvBoxDanmakuManager(context: Context) {
             if (colonPrefix.length >= 2 && colonPrefix != stripped) add(colonPrefix)
             val noSeason = stripped.replace(Regex("第[一二三四五六七八九十0-9]+季.*$"), "").trim()
             if (noSeason.length >= 2 && noSeason != stripped && !contains(noSeason)) add(noSeason)
+            val spacePrefix = stripped.split(Regex("\\s+"), limit = 2).firstOrNull()?.trim().orEmpty()
+            if (spacePrefix.length >= 2 && spacePrefix != stripped && !contains(spacePrefix)) add(spacePrefix)
         }
         for (fb in fallbacks) {
             val res = runCatching { autoFetchDanmakuOnce(fb, episodeName, episodeIndex) }.getOrNull()
