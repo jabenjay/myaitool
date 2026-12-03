@@ -1389,10 +1389,20 @@ fun TvBoxScreen(
             val controller = WindowCompat.getInsetsController(window, window.decorView)
             if (isFullscreen) {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
                 controller.hide(WindowInsetsCompat.Type.systemBars())
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             } else {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                    }
+                }
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
@@ -3318,6 +3328,7 @@ private fun TvBoxPlayerSection(
     }
     var nativePrepared by remember(streamUrl) { mutableStateOf(false) }
     var nativeVideoRatio by remember(streamUrl) { mutableFloatStateOf(16f / 9f) }
+    var fillZoomMode by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
     var controlTick by remember { mutableIntStateOf(0) }
 
@@ -3680,22 +3691,27 @@ private fun TvBoxPlayerSection(
         modifier = modifier.background(Color.Black).clipToBounds(),
         contentAlignment = Alignment.Center
     ) {
+        val activeResizeMode = if (fillZoomMode) {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        } else {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
         if (isLocalMedia && nativeMediaPlayer != null) {
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxSize().clipToBounds(),
-                contentAlignment = Alignment.Center
-            ) {
-                val safeRatio = nativeVideoRatio.coerceIn(0.4f, 2.6f)
-                val boxRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else (16f / 9f)
-                val (targetW, targetH) = if (safeRatio > boxRatio) {
-                    maxWidth to (maxWidth / safeRatio)
-                } else {
-                    (maxHeight * safeRatio) to maxHeight
-                }
-                val videoMod = Modifier.size(width = targetW, height = targetH)
-                AndroidView(
-                    factory = { ctx ->
-                        android.view.SurfaceView(ctx).apply {
+            val safeRatio = if (nativeVideoRatio > 0f && nativeVideoRatio.isFinite()) nativeVideoRatio else (16f / 9f)
+            AndroidView(
+                factory = { ctx ->
+                    AspectRatioFrameLayout(ctx).apply {
+                        resizeMode = activeResizeMode
+                        setAspectRatio(safeRatio)
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        val sv = android.view.SurfaceView(ctx).apply {
+                            layoutParams = android.widget.FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             holder.addCallback(object : android.view.SurfaceHolder.Callback {
                                 override fun surfaceCreated(holder: android.view.SurfaceHolder) {
                                     runCatching {
@@ -3719,24 +3735,36 @@ private fun TvBoxPlayerSection(
                                 }
                             })
                         }
-                    },
-                    modifier = videoMod
-                )
-            }
+                        addView(sv)
+                    }
+                },
+                update = { frame ->
+                    frame.resizeMode = activeResizeMode
+                    frame.setAspectRatio(safeRatio)
+                    frame.requestLayout()
+                },
+                modifier = Modifier.fillMaxSize()
+            )
         } else {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         player = exoPlayer
                         useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        resizeMode = activeResizeMode
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                     }
                 },
-                update = { pv -> if (pv.player !== exoPlayer) pv.player = exoPlayer },
+                update = { pv ->
+                    if (pv.player !== exoPlayer) pv.player = exoPlayer
+                    if (pv.resizeMode != activeResizeMode) {
+                        pv.resizeMode = activeResizeMode
+                        pv.requestLayout()
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -4159,6 +4187,16 @@ private fun TvBoxPlayerSection(
                             ) {
                                 val speedLabel = if (playbackSpeed == 1.0f) "1x" else "${playbackSpeed}x"
                                 Text(speedLabel, color = Color.White, fontSize = 11.5.sp, maxLines = 1)
+                            }
+                            TextButton(
+                                onClick = {
+                                    controlTick++
+                                    fillZoomMode = !fillZoomMode
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text(if (fillZoomMode) "填充" else "适应", color = Color.White, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                             }
                             IconButton(onClick = { controlTick++; onToggleFullscreen() }, modifier = Modifier.size(32.dp)) {
                                 Icon(
