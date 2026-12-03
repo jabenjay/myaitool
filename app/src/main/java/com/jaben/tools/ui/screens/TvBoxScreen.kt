@@ -67,6 +67,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -5411,7 +5412,7 @@ private fun TvBoxCloudDriveLoginDialog(
         if (res.isSuccess) {
             val s = res.getOrThrow()
             session = s
-            qrBitmap = com.jaben.tools.tools.qr.QrCodeHelper.generateQrBitmap(s.qrContent, sizePx = 560)
+            qrBitmap = com.jaben.tools.tools.qr.QrCodeHelper.generateStyledQrBitmap(content = s.qrContent, sizePx = 560)
             statusText = selectedDrive.appHint
         } else {
             statusText = "获取二维码失败：${res.exceptionOrNull()?.message ?: "请检查网络"}"

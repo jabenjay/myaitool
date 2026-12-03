@@ -1,3 +1,4 @@
 # Android 更新日志
 
-- **影视通用设置新增「网盘扫码登录」**：支持阿里网盘、夸克网盘、UC网盘、百度网盘四大网盘实时生成登录二维码并自动轮询登录状态（亦支持手动粘贴 Token/Cookie），登录成功后自动保存并同步凭证到影视插件目录与参数中。
+- **修复 Android 编译错误**：补全 `TvBoxScreen.kt` 缺失的 `KeyboardArrowRight` 图标导入，并将网盘登录二维码生成调用修正为 `QrCodeHelper.generateStyledQrBitmap`。
+- **修复书城搜索历史遮挡搜索框问题**：将书城搜索输入框与历史记录列表的外层容器由 `Box` 改为 `Column`，历史记录正常在搜索框下方展开。
