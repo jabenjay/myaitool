@@ -56,6 +56,7 @@ struct TvBoxView: View {
     @State private var isFullscreen = false
 
     @State private var danmakuComments: [DanmakuComment] = []
+    @State private var danmakuCacheVersion: Int = 0
     @State private var danmakuLabel: String = ""
     @State private var isLoadingDanmaku = false
 
@@ -159,6 +160,7 @@ struct TvBoxView: View {
         TvBoxDownloadedTabView(
             items: videoDownloads,
             danmakuMgr: danmakuMgr,
+            danmakuVersion: danmakuCacheVersion,
             downloadMgr: downloadMgr,
             onPlayDownloaded: playDownloadedFolder,
             onPauseDownload: { item in downloadMgr.pauseDownload(item) },
@@ -206,18 +208,20 @@ struct TvBoxView: View {
         triedSiteKeys = []
         triedSubIds = []
         playEpisode(detail: detail, lineIdx: 0, epIdx: safeIdx, seekSec: 0)
-        let localDm = danmakuMgr.loadLocalDanmaku(for: clicked.item.fileName)
-        danmakuComments = localDm
-        danmakuLabel = localDm.isEmpty ? "" : "本地弹幕 (\(localDm.count)条)"
+        if danmakuComments.isEmpty {
+            let localDm = danmakuMgr.loadLocalDanmaku(for: clicked.item.fileName)
+            if !localDm.isEmpty {
+                danmakuComments = localDm
+                danmakuLabel = "本地弹幕 (\(localDm.count)条)"
+            }
+        }
     }
 
     private func deleteDownloadedItem(_ dlItem: BrowserDownloadItem, deleteLocal: Bool) {
         if deleteLocal {
             danmakuMgr.deleteLocalDanmaku(for: dlItem.fileName)
-            downloadMgr.deleteItem(dlItem)
-        } else {
-            downloadMgr.deleteItem(dlItem)
         }
+        downloadMgr.deleteItem(dlItem, deleteLocalFile: deleteLocal)
     }
 
     @ViewBuilder
@@ -1622,9 +1626,11 @@ struct TvBoxView: View {
             site: site,
             episodes: eps,
             currentEpisodeIndex: currentEpisodeIndex,
+            currentDanmakuComments: danmakuComments,
             repo: repo,
             danmakuMgr: danmakuMgr,
-            downloadMgr: downloadMgr
+            downloadMgr: downloadMgr,
+            onDanmakuSaved: { danmakuCacheVersion += 1 }
         )
     }
 
@@ -2427,11 +2433,28 @@ struct TvBoxView: View {
             let cleanVod = detail.item.vodName.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
             let ext = URL(string: ep.url)?.pathExtension.lowercased() ?? "mp4"
-            let keys = ["\(cleanVod)_\(cleanEp).\(ext.isEmpty ? "mp4" : ext)", "\(cleanVod)_\(cleanEp).mp4", "\(cleanVod)_\(cleanEp).ts", ep.name]
+            let primaryKey = "\(cleanVod)_\(cleanEp).\(ext.isEmpty ? "mp4" : ext)"
+            let keys = [primaryKey, "\(cleanVod)_\(cleanEp).mp4", "\(cleanVod)_\(cleanEp).ts", ep.name]
             let found = keys.map { danmakuMgr.loadLocalDanmaku(for: $0) }.first(where: { !$0.isEmpty }) ?? []
             danmakuComments = found
             danmakuLabel = found.isEmpty ? "" : "本地弹幕 (\(found.count)条)"
             isLoadingDanmaku = false
+            if found.isEmpty {
+                Task {
+                    isLoadingDanmaku = true
+                    let (lbl, comments) = await danmakuMgr.autoFetchDanmaku(
+                        vodTitle: detail.item.vodName,
+                        episodeName: ep.name,
+                        episodeIndex: safeEp
+                    )
+                    if !comments.isEmpty {
+                        danmakuMgr.saveLocalDanmaku(for: primaryKey, comments: comments)
+                        danmakuComments = comments
+                        danmakuLabel = lbl.isEmpty ? "本地弹幕 (\(comments.count)条)" : lbl
+                    }
+                    isLoadingDanmaku = false
+                }
+            }
             return
         }
 
@@ -3707,9 +3730,11 @@ private struct TvBoxEpisodeDownloadSheet: View {
     let site: TvBoxSite?
     let episodes: [VodEpisode]
     let currentEpisodeIndex: Int
+    var currentDanmakuComments: [DanmakuComment] = []
     @ObservedObject var repo: TvBoxRepository
     @ObservedObject var danmakuMgr: TvBoxDanmakuManager
     @ObservedObject var downloadMgr: BrowserDownloadManager
+    var onDanmakuSaved: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedIndices: Set<Int> = []
@@ -3792,8 +3817,8 @@ private struct TvBoxEpisodeDownloadSheet: View {
                 resolved = rawUrl
             }
             if resolved.hasPrefix("http://") || resolved.hasPrefix("https://") {
-                let cleanVod = vodName.replacingOccurrences(of: "/", with: "_")
-                let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_")
+                let cleanVod = vodName.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
                 let ext = resolved.lowercased().contains(".mkv") ? "mkv" : "mp4"
                 let fileName = "\(cleanVod)_\(cleanEp).\(ext)"
                 downloadMgr.startDownload(
@@ -3806,7 +3831,12 @@ private struct TvBoxEpisodeDownloadSheet: View {
                     episodeTitle: cleanEp
                 )
                 if downloadDanmaku {
-                    dmTasks.append((idx, ep.name, fileName))
+                    if idx == currentEpisodeIndex && !currentDanmakuComments.isEmpty {
+                        danmakuMgr.saveLocalDanmaku(for: fileName, comments: currentDanmakuComments)
+                        onDanmakuSaved()
+                    } else {
+                        dmTasks.append((idx, ep.name, fileName))
+                    }
                 }
             }
         }
@@ -3815,17 +3845,33 @@ private struct TvBoxEpisodeDownloadSheet: View {
         if !dmTasks.isEmpty {
             let mgr = danmakuMgr
             let title = vodName
+            let notifySaved = onDanmakuSaved
             Task.detached(priority: .utility) {
+                var savedAny = false
                 for (idx, epName, fileName) in dmTasks {
-                    let (_, comments) = await mgr.autoFetchDanmaku(
+                    var (_, comments) = await mgr.autoFetchDanmaku(
                         vodTitle: title,
                         episodeName: epName,
                         episodeIndex: idx
                     )
+                    if comments.isEmpty {
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        (_, comments) = await mgr.autoFetchDanmaku(
+                            vodTitle: title,
+                            episodeName: epName,
+                            episodeIndex: idx
+                        )
+                    }
                     if !comments.isEmpty {
                         await MainActor.run {
                             mgr.saveLocalDanmaku(for: fileName, comments: comments)
                         }
+                        savedAny = true
+                    }
+                }
+                if savedAny {
+                    await MainActor.run {
+                        notifySaved()
                     }
                 }
             }
@@ -3878,6 +3924,7 @@ private struct TvBoxDownloadedTabView: View {
     let items: [BrowserDownloadItem]
     @ObservedObject var danmakuMgr: TvBoxDanmakuManager
     @ObservedObject var downloadMgr: BrowserDownloadManager
+    var danmakuVersion: Int = 0
     let onPlayDownloaded: (String, [BrowserDownloadItem], Int) -> Void
     let onPauseDownload: (BrowserDownloadItem) -> Void
     let onResumeDownload: (BrowserDownloadItem) -> Void
@@ -4029,7 +4076,7 @@ private struct TvBoxDownloadedTabView: View {
                                             let base = (epItem.fileName as NSString).deletingPathExtension
                                             let fallbackEp = base.contains("_") ? String(base.split(separator: "_", maxSplits: 1).last ?? Substring(base)) : base
                                             let epTitle = epItem.episodeTitle.isEmpty ? fallbackEp : epItem.episodeTitle
-                                            let hasDm = danmakuMgr.hasLocalDanmaku(for: epItem.fileName)
+                                            let hasDm = danmakuVersion >= 0 && danmakuMgr.hasLocalDanmaku(for: epItem.fileName)
                                             HStack(spacing: 8) {
                                                 Button {
                                                     onPlayDownloaded(folder.name, folder.list, idx)

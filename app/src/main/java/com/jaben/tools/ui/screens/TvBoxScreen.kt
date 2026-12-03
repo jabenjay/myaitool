@@ -477,6 +477,7 @@ fun TvBoxScreen(
     var activeDanmakuSourceId by remember { mutableStateOf(danmakuMgr.getActiveSourceId()) }
     var danmakuSettings by remember { mutableStateOf(danmakuMgr.getSettings()) }
     var danmakuComments by remember { mutableStateOf<List<DanmakuComment>>(emptyList()) }
+    var danmakuCacheVersion by remember { mutableIntStateOf(0) }
     var danmakuLabel by remember { mutableStateOf("") }
     var isLoadingDanmaku by remember { mutableStateOf(false) }
 
@@ -908,14 +909,29 @@ fun TvBoxScreen(
         if (detail.item.siteKey == "__local__") {
             val cleanVod = detail.item.vodName.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
             val cleanEp = ep.name.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
-            val ext = ep.url.substringAfterLast('.', "mp4").substringBefore('?').lowercase()
-            val dmKeyCandidates = listOf("${cleanVod}_${cleanEp}.$ext", "${cleanVod}_${cleanEp}.mp4", "${cleanVod}_${cleanEp}.ts", ep.name)
+            val ext = ep.url.substringAfterLast('.', "mp4").substringBefore('?').lowercase().ifBlank { "mp4" }
+            val primaryKey = "${cleanVod}_${cleanEp}.$ext"
+            val dmKeyCandidates = listOf(primaryKey, "${cleanVod}_${cleanEp}.mp4", "${cleanVod}_${cleanEp}.ts", ep.name)
             val localDm = dmKeyCandidates.firstNotNullOfOrNull { k ->
                 danmakuMgr.loadLocalDanmaku(k).takeIf { it.isNotEmpty() }
             }.orEmpty()
             danmakuComments = localDm
             danmakuLabel = if (localDm.isNotEmpty()) "本地弹幕 (${localDm.size}条)" else ""
             isLoadingDanmaku = false
+            if (localDm.isEmpty()) {
+                scope.launch {
+                    isLoadingDanmaku = true
+                    val res = runCatching {
+                        danmakuMgr.autoFetchDanmaku(detail.item.vodName, ep.name, safeEp)
+                    }.getOrNull()
+                    if (res != null && res.second.isNotEmpty()) {
+                        danmakuMgr.saveLocalDanmaku(primaryKey, res.second)
+                        danmakuComments = res.second
+                        danmakuLabel = res.first.ifBlank { "本地弹幕 (${res.second.size}条)" }
+                    }
+                    isLoadingDanmaku = false
+                }
+            }
             return
         }
 
@@ -2058,6 +2074,7 @@ fun TvBoxScreen(
                             TvBoxDownloadedTab(
                                 items = videoDownloads,
                                 danmakuMgr = danmakuMgr,
+                                danmakuVersion = danmakuCacheVersion,
                                 onPlayDownloaded = { folderTitle, folderItems, clickedIdx ->
                                     val valid = folderItems.filter { !it.savedUri.isNullOrBlank() }
                                     val safeIdx = clickedIdx.coerceIn(0, (valid.size - 1).coerceAtLeast(0))
@@ -2090,9 +2107,13 @@ fun TvBoxScreen(
                                             .firstOrNull { it.siteKey == "__local__" && it.vodName == folderTitle && it.episodeIndex == safeIdx }
                                             ?.positionMs ?: 0L
                                         playEpisode(selectedDetail!!, 0, safeIdx, savedPos)
-                                        val localDm = danmakuMgr.loadLocalDanmaku(clicked.fileName)
-                                        danmakuComments = localDm
-                                        danmakuLabel = if (localDm.isNotEmpty()) "本地弹幕 (${localDm.size}条)" else ""
+                                        if (danmakuComments.isEmpty()) {
+                                            val localDm = danmakuMgr.loadLocalDanmaku(clicked.fileName)
+                                            if (localDm.isNotEmpty()) {
+                                                danmakuComments = localDm
+                                                danmakuLabel = "本地弹幕 (${localDm.size}条)"
+                                            }
+                                        }
                                     }
                                 },
                                 onPauseDownload = { dlItem -> dm.pauseDownload(dlItem.id) },
@@ -2580,11 +2601,13 @@ fun TvBoxScreen(
                 site = parsedConfig?.sites?.firstOrNull { it.key == detail.item.siteKey } ?: activeSite,
                 episodes = line.episodes,
                 currentEpisodeIndex = currentEpisodeIndex,
+                currentDanmakuComments = danmakuComments,
                 repo = repo,
                 danmakuMgr = danmakuMgr,
                 downloadManager = dm,
                 downloadThreads = tvDownloadThreads,
                 showInGallery = tvShowInGallery,
+                onDanmakuSaved = { danmakuCacheVersion++ },
                 onDismiss = { showEpisodeDownloadDialog = false }
             )
         } else {
@@ -3082,7 +3105,7 @@ private fun TvBoxPlayerSection(
             }
             nativeMediaPlayer.setOnSeekCompleteListener { mp ->
                 isBuffering = false
-                nativeSeekingUntilMs = 0L
+                nativeSeekingUntilMs = System.currentTimeMillis() + 250L
                 if (!latestUserPaused && !mp.isPlaying) {
                     runCatching { mp.start() }
                     isPlaying = true
@@ -3338,10 +3361,20 @@ private fun TvBoxPlayerSection(
             }
         }
 
+        val latestDurationMs by rememberUpdatedState(durationMs)
+        val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+        val latestDoPlay by rememberUpdatedState { doPlay() }
+        val latestDoPause by rememberUpdatedState { doPause() }
+        val latestDoSeekTo by rememberUpdatedState { ms: Long -> doSeekTo(ms) }
+        val latestDoSetSpeed by rememberUpdatedState { spd: Float -> doSetSpeed(spd) }
+        val latestCurrentPlaybackPosMs by rememberUpdatedState { currentPlaybackPosMs() }
+        val latestIsCurrentlyPlaying by rememberUpdatedState { isCurrentlyPlaying() }
+        val latestHandleTapGesture by rememberUpdatedState { x: Float, w: Float -> handleTapGesture(x, w) }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(durationMs, isFullscreen) {
+                .pointerInput(streamUrl, isLocalMedia, isFullscreen) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val boxW = size.width.toFloat().coerceAtLeast(1f)
@@ -3350,19 +3383,19 @@ private fun TvBoxPlayerSection(
                         var movedHorizontally = false
                         var totalDx = 0f
                         var totalDy = 0f
-                        val startPosMs = currentPlaybackPosMs().coerceAtLeast(0L)
+                        val startPosMs = latestCurrentPlaybackPosMs().coerceAtLeast(0L)
 
                         val lpJob = scope.launch {
                             delay(350L)
                             if (!movedHorizontally) {
                                 longPressed = true
-                                wasPlayingBeforeLongPress = isCurrentlyPlaying()
+                                wasPlayingBeforeLongPress = latestIsCurrentlyPlaying()
                                 longPressSeekMode = side
                                 if (side > 0) {
-                                    doPlay()
-                                    doSetSpeed(3.0f)
+                                    latestDoPlay()
+                                    latestDoSetSpeed(3.0f)
                                 } else {
-                                    doPause()
+                                    latestDoPause()
                                 }
                             }
                         }
@@ -3385,13 +3418,14 @@ private fun TvBoxPlayerSection(
                             }
                             if (movedHorizontally) {
                                 change.consume()
-                                val spanMs = if (durationMs > 0L) durationMs else 120_000L
+                                val dur = latestDurationMs
+                                val spanMs = if (dur > 0L) dur else 120_000L
                                 val deltaMs = ((totalDx / boxW) * spanMs * 0.65f).toLong()
-                                val maxPos = if (durationMs > 0L) durationMs else (startPosMs + 120_000L)
+                                val maxPos = if (dur > 0L) dur else (startPosMs + 120_000L)
                                 dragSeekTargetMs = (startPosMs + deltaMs).coerceIn(0L, maxPos)
                                 currentPosMs = dragSeekTargetMs
-                                if (durationMs > 0L) {
-                                    barSliderRatio = (dragSeekTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                                if (dur > 0L) {
+                                    barSliderRatio = (dragSeekTargetMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                                 }
                             }
                         }
@@ -3399,14 +3433,14 @@ private fun TvBoxPlayerSection(
                         lpJob.cancel()
                         if (longPressed) {
                             longPressSeekMode = 0
-                            doSetSpeed(playbackSpeed)
-                            if (wasPlayingBeforeLongPress) doPlay() else doPause()
+                            latestDoSetSpeed(latestPlaybackSpeed)
+                            if (wasPlayingBeforeLongPress) latestDoPlay() else latestDoPause()
                         } else if (movedHorizontally) {
-                            doSeekTo(dragSeekTargetMs)
+                            latestDoSeekTo(dragSeekTargetMs)
                             currentPosMs = dragSeekTargetMs
                             isHorizontalDragging = false
                         } else {
-                            handleTapGesture(down.position.x, boxW)
+                            latestHandleTapGesture(down.position.x, boxW)
                         }
                     }
                 }
@@ -4992,11 +5026,13 @@ private fun TvBoxEpisodeDownloadDialog(
     site: TvBoxSite?,
     episodes: List<VodEpisode>,
     currentEpisodeIndex: Int,
+    currentDanmakuComments: List<DanmakuComment> = emptyList(),
     repo: TvBoxRepository,
     danmakuMgr: TvBoxDanmakuManager,
     downloadManager: BrowserDownloadManager,
     downloadThreads: Int = 4,
     showInGallery: Boolean = false,
+    onDanmakuSaved: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -5130,53 +5166,73 @@ private fun TvBoxEpisodeDownloadDialog(
                         onClick = {
                             isSubmitting = true
                             val targets = selectedIndices.sorted()
-                            scope.launch {
-                                var enqueued = 0
-                                for (idx in targets) {
-                                    val ep = episodes.getOrNull(idx) ?: continue
-                                    val rawUrl = ep.url.trim()
-                                    val resolved = if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://") && !site?.playUrl.isNullOrBlank()) {
-                                        "${site!!.playUrl}$rawUrl"
-                                    } else rawUrl
-                                    if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
-                                        val cleanVod = vodName.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
-                                        val cleanEp = ep.name.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
-                                        val ext = when {
-                                            resolved.contains(".mkv", ignoreCase = true) -> "mkv"
-                                            resolved.contains(".ts", ignoreCase = true) && !resolved.contains(".m3u8", ignoreCase = true) -> "ts"
-                                            else -> "mp4"
+                            val dmTasks = mutableListOf<Triple<Int, String, String>>()
+                            var enqueued = 0
+                            for (idx in targets) {
+                                val ep = episodes.getOrNull(idx) ?: continue
+                                val rawUrl = ep.url.trim()
+                                val resolved = if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://") && !site?.playUrl.isNullOrBlank()) {
+                                    "${site!!.playUrl}$rawUrl"
+                                } else rawUrl
+                                if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
+                                    val cleanVod = vodName.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
+                                    val cleanEp = ep.name.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
+                                    val ext = when {
+                                        resolved.contains(".mkv", ignoreCase = true) -> "mkv"
+                                        resolved.contains(".ts", ignoreCase = true) && !resolved.contains(".m3u8", ignoreCase = true) -> "ts"
+                                        else -> "mp4"
+                                    }
+                                    val fileName = "${cleanVod}_${cleanEp}.$ext"
+                                    downloadManager.startDownload(
+                                        url = resolved,
+                                        userAgent = "Mozilla/5.0",
+                                        contentDisposition = null,
+                                        mimeType = "video/mp4",
+                                        contentLength = -1L,
+                                        customFileName = fileName,
+                                        customDirPath = if (showInGallery) "Download/Jools/Videos/$cleanVod" else "app_private://TvBoxVideos/$cleanVod",
+                                        threadCount = downloadThreads,
+                                        vodTitle = cleanVod,
+                                        episodeTitle = cleanEp
+                                    )
+                                    if (downloadDanmaku) {
+                                        if (idx == currentEpisodeIndex && currentDanmakuComments.isNotEmpty()) {
+                                            danmakuMgr.saveLocalDanmaku(fileName, currentDanmakuComments)
+                                            onDanmakuSaved()
+                                        } else {
+                                            dmTasks.add(Triple(idx, ep.name, fileName))
                                         }
-                                        val fileName = "${cleanVod}_${cleanEp}.$ext"
-                                        downloadManager.startDownload(
-                                            url = resolved,
-                                            userAgent = "Mozilla/5.0",
-                                            contentDisposition = null,
-                                            mimeType = "video/mp4",
-                                            contentLength = -1L,
-                                            customFileName = fileName,
-                                            customDirPath = if (showInGallery) "Download/Jools/Videos/$cleanVod" else "app_private://TvBoxVideos/$cleanVod",
-                                            threadCount = downloadThreads,
-                                            vodTitle = cleanVod,
-                                            episodeTitle = cleanEp
-                                        )
-                                        if (downloadDanmaku) {
-                                            runCatching {
-                                                val res = danmakuMgr.autoFetchDanmaku(vodName, ep.name, idx)
-                                                if (res != null && res.second.isNotEmpty()) {
-                                                    danmakuMgr.saveLocalDanmaku(fileName, res.second)
-                                                }
-                                            }
+                                    }
+                                    enqueued++
+                                }
+                            }
+                            android.widget.Toast.makeText(
+                                context,
+                                if (enqueued > 0) "已添加 $enqueued 个下载任务到下载管理" else "未能解析到可下载的视频直链",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                            isSubmitting = false
+                            onDismiss()
+                            if (dmTasks.isNotEmpty()) {
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                    var savedAny = false
+                                    for ((idx, epName, fileName) in dmTasks) {
+                                        var comments = runCatching { danmakuMgr.autoFetchDanmaku(vodName, epName, idx).second }.getOrNull().orEmpty()
+                                        if (comments.isEmpty()) {
+                                            kotlinx.coroutines.delay(1200L)
+                                            comments = runCatching { danmakuMgr.autoFetchDanmaku(vodName, epName, idx).second }.getOrNull().orEmpty()
                                         }
-                                        enqueued++
+                                        if (comments.isNotEmpty()) {
+                                            danmakuMgr.saveLocalDanmaku(fileName, comments)
+                                            savedAny = true
+                                        }
+                                    }
+                                    if (savedAny) {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            onDanmakuSaved()
+                                        }
                                     }
                                 }
-                                android.widget.Toast.makeText(
-                                    context,
-                                    if (enqueued > 0) "已添加 $enqueued 个下载任务到下载管理" else "未能解析到可下载的视频直链",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                                isSubmitting = false
-                                onDismiss()
                             }
                         }
                     ) {
@@ -5192,6 +5248,7 @@ private fun TvBoxEpisodeDownloadDialog(
 private fun TvBoxDownloadedTab(
     items: List<DownloadTaskItem>,
     danmakuMgr: TvBoxDanmakuManager,
+    danmakuVersion: Int = 0,
     onPlayDownloaded: (String, List<DownloadTaskItem>, Int) -> Unit,
     onPauseDownload: (DownloadTaskItem) -> Unit,
     onResumeDownload: (DownloadTaskItem) -> Unit,
@@ -5445,7 +5502,7 @@ private fun TvBoxDownloadedTab(
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         folderItems.forEachIndexed { idx, epItem ->
-                                            val hasDm = remember(epItem.fileName) { danmakuMgr.hasLocalDanmaku(epItem.fileName) }
+                                            val hasDm = remember(epItem.fileName, epItem.status, danmakuVersion) { danmakuMgr.hasLocalDanmaku(epItem.fileName) }
                                             val epTitle = epItem.episodeTitle.ifBlank {
                                                 epItem.fileName.substringBeforeLast('.').substringAfter('_', epItem.fileName.substringBeforeLast('.'))
                                             }

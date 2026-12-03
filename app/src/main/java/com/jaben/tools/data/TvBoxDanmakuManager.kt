@@ -264,6 +264,29 @@ class TvBoxDanmakuManager(context: Context) {
         vodTitle: String,
         episodeName: String,
         episodeIndex: Int
+    ): Pair<String, List<DanmakuComment>> {
+        val primary = runCatching { autoFetchDanmakuOnce(vodTitle, episodeName, episodeIndex) }.getOrNull()
+        if (primary != null && primary.second.isNotEmpty()) return primary
+        val stripped = vodTitle
+            .replace(Regex("[（(\[【].*?[）)\]】]"), "")
+            .trim()
+        val fallbacks = buildList {
+            val colonPrefix = stripped.split(Regex("[：:·]|\s+-\s+"), limit = 2).firstOrNull()?.trim().orEmpty()
+            if (colonPrefix.length >= 2 && colonPrefix != stripped) add(colonPrefix)
+            val noSeason = stripped.replace(Regex("第[一二三四五六七八九十0-9]+季.*$"), "").trim()
+            if (noSeason.length >= 2 && noSeason != stripped && !contains(noSeason)) add(noSeason)
+        }
+        for (fb in fallbacks) {
+            val res = runCatching { autoFetchDanmakuOnce(fb, episodeName, episodeIndex) }.getOrNull()
+            if (res != null && res.second.isNotEmpty()) return res
+        }
+        return primary ?: ("" to emptyList())
+    }
+
+    private suspend fun autoFetchDanmakuOnce(
+        vodTitle: String,
+        episodeName: String,
+        episodeIndex: Int
     ): Pair<String, List<DanmakuComment>> = coroutineScope {
         val (baseUrl, isHidden) = resolveActiveBaseUrl()
         val cleanTitle = vodTitle
@@ -430,9 +453,18 @@ class TvBoxDanmakuManager(context: Context) {
         return File(dir, "$hex.json")
     }
 
+    private fun candidateKeys(key: String): List<String> {
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val base = trimmed.substringBeforeLast('.', trimmed)
+        return listOf(trimmed, "$base.mp4", "$base.ts", "$base.mkv", base).filter { it.isNotBlank() }.distinct()
+    }
+
     fun hasLocalDanmaku(key: String): Boolean {
-        val f = localDanmakuFile(key)
-        return f.exists() && f.length() > 2L
+        return candidateKeys(key).any { cand ->
+            val f = localDanmakuFile(cand)
+            f.exists() && f.length() > 2L
+        }
     }
 
     fun saveLocalDanmaku(key: String, comments: List<DanmakuComment>) {
@@ -453,8 +485,10 @@ class TvBoxDanmakuManager(context: Context) {
 
     fun loadLocalDanmaku(key: String): List<DanmakuComment> {
         return runCatching {
-            val f = localDanmakuFile(key)
-            if (!f.exists()) return emptyList()
+            val f = candidateKeys(key)
+                .map { localDanmakuFile(it) }
+                .firstOrNull { it.exists() && it.length() > 2L }
+                ?: return emptyList()
             val arr = JSONArray(f.readText(Charsets.UTF_8))
             val out = ArrayList<DanmakuComment>(arr.length())
             for (i in 0 until arr.length()) {
@@ -476,7 +510,9 @@ class TvBoxDanmakuManager(context: Context) {
     }
 
     fun deleteLocalDanmaku(key: String) {
-        runCatching { localDanmakuFile(key).delete() }
+        candidateKeys(key).forEach { cand ->
+            runCatching { localDanmakuFile(cand).delete() }
+        }
     }
 
     private fun extractEpisodeNumber(name: String): Int? {

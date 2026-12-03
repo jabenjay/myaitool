@@ -563,11 +563,11 @@ struct DownloaderView: View {
                     .controlSize(.small)
                     .lineLimit(1)
                 }
-            } else if task.status == .completed, let path = task.savedPath {
+            } else if task.status == .completed, let localURL = engine.resolvedLocalURL(for: task) {
                 HStack {
                     Spacer()
                     Button("分享 / 打开") {
-                        shareFileURL = URL(fileURLWithPath: path)
+                        shareFileURL = localURL
                     }
                     .font(.system(size: 12))
                     .buttonStyle(.bordered)

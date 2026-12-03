@@ -128,14 +128,26 @@ final class BrowserDownloadManager: ObservableObject {
               let decoded = try? JSONDecoder().decode([BrowserDownloadItem].self, from: data) else {
             return
         }
+        var didMigrate = false
         items = decoded.map { item in
-            if item.status == .downloading {
-                var copy = item
+            var copy = item
+            if copy.status == .downloading {
                 copy.status = .failed
                 copy.errorMessage = "下载已中断"
-                return copy
+                didMigrate = true
             }
-            return item
+            if let resolved = resolveMigratedDocumentsURL(for: copy),
+               copy.customSavedPath != resolved.path {
+                copy.customSavedPath = resolved.path
+                if copy.localFileName == nil || copy.localFileName?.isEmpty == true {
+                    copy.localFileName = resolved.lastPathComponent
+                }
+                didMigrate = true
+            }
+            return copy
+        }
+        if didMigrate {
+            saveMeta()
         }
     }
 
@@ -149,9 +161,45 @@ final class BrowserDownloadManager: ObservableObject {
         "Jools/Downloads"
     }
 
+    private func resolveMigratedDocumentsURL(for item: BrowserDownloadItem) -> URL? {
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+        if let customPath = item.customSavedPath {
+            if fm.fileExists(atPath: customPath) {
+                return URL(fileURLWithPath: customPath)
+            }
+            if let range = customPath.range(of: "/Documents/", options: .backwards) {
+                let rel = String(customPath[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !rel.isEmpty {
+                    let migrated = docs.appendingPathComponent(rel)
+                    if fm.fileExists(atPath: migrated.path) {
+                        return migrated
+                    }
+                }
+            }
+        }
+        if let rawSub = item.customSubPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawSub.isEmpty,
+           rawSub != defaultDownloadsDisplayPath {
+            let cleaned = rawSub
+                .replacingOccurrences(of: "\\", with: "/")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .replacingOccurrences(of: "Jools/", with: "")
+            if !cleaned.isEmpty && cleaned != "Downloads" {
+                let candidateNames = [item.localFileName, item.fileName].compactMap { $0 }.filter { !$0.isEmpty }
+                for name in candidateNames {
+                    let subURL = docs.appendingPathComponent(cleaned, isDirectory: true).appendingPathComponent(name)
+                    if fm.fileExists(atPath: subURL.path) {
+                        return subURL
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     func localFileURL(for item: BrowserDownloadItem) -> URL? {
-        if let customPath = item.customSavedPath, fm.fileExists(atPath: customPath) {
-            return URL(fileURLWithPath: customPath)
+        if let migrated = resolveMigratedDocumentsURL(for: item) {
+            return migrated
         }
         guard let name = item.localFileName else { return nil }
         let u = downloadsDir.appendingPathComponent(name)
@@ -305,7 +353,12 @@ final class BrowserDownloadManager: ObservableObject {
 
                     let expected = isPartialResume && response.expectedContentLength > 0 ? (existingPartSize + response.expectedContentLength) : response.expectedContentLength
                     var resolvedName = safeName
-                    if let respName = response.suggestedFilename, !respName.isEmpty, respName != "Unknown", !respName.lowercased().hasSuffix(".html") {
+                    let hasExplicitMediaTitle = !item.vodTitle.isEmpty || !item.episodeTitle.isEmpty
+                    if !hasExplicitMediaTitle,
+                       let respName = response.suggestedFilename,
+                       !respName.isEmpty,
+                       respName != "Unknown",
+                       !respName.lowercased().hasSuffix(".html") {
                         resolvedName = respName.replacingOccurrences(of: "/", with: "_")
                     }
 
@@ -778,16 +831,20 @@ final class BrowserDownloadManager: ObservableObject {
 
 
 
-    func deleteItem(_ item: BrowserDownloadItem) {
+    func deleteItem(_ item: BrowserDownloadItem, deleteLocalFile: Bool = true) {
         pausedIds.remove(item.id)
         activeTasks[item.id]?.cancel()
         activeTasks.removeValue(forKey: item.id)
         try? fm.removeItem(at: partFileURL(for: item.id))
         try? fm.removeItem(at: hlsSegDirURL(for: item.id))
-        activeTasks[item.id]?.cancel()
-        activeTasks.removeValue(forKey: item.id)
-        if let local = localFileURL(for: item) {
+        if deleteLocalFile, let local = localFileURL(for: item) {
             try? fm.removeItem(at: local)
+            let parent = local.deletingLastPathComponent()
+            if parent.path.contains("/TvBoxVideos/"),
+               let contents = try? fm.contentsOfDirectory(atPath: parent.path),
+               contents.isEmpty {
+                try? fm.removeItem(at: parent)
+            }
         }
         items.removeAll { $0.id == item.id }
         saveMeta()

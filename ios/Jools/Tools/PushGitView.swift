@@ -43,6 +43,9 @@ final class IosBuildMonitorManager {
             case "completed:cancelled": badge = "已取消"
             default: badge = isDone ? "完成" : "构建中"
             }
+            let startIso = r.runStartedAt.isEmpty ? r.createdAt : r.runStartedAt
+            let resolvedStart = Self.parseIsoDate(startIso) ?? sessionStartDate
+            sessionStartDate = resolvedStart
             state = JoolsBuildActivityAttributes.ContentState(
                 statusText: Self.formatStatusBody(key, branch: r.branch),
                 shortBadge: badge,
@@ -51,7 +54,7 @@ final class IosBuildMonitorManager {
                 branch: r.branch,
                 isCompleted: isDone,
                 isSuccess: isOk,
-                startedAt: sessionStartDate,
+                startedAt: resolvedStart,
                 updatedAt: Date()
             )
         } else {
@@ -67,7 +70,7 @@ final class IosBuildMonitorManager {
                 updatedAt: Date()
             )
         }
-        let signature = "\(state.runNumber)|\(state.workflowName)|\(state.statusText)|\(state.shortBadge)|\(state.isCompleted)|\(state.isSuccess)"
+        let signature = "\(state.runNumber)|\(state.workflowName)|\(state.statusText)|\(state.shortBadge)|\(state.isCompleted)|\(state.isSuccess)|\(Int(state.startedAt.timeIntervalSince1970))"
         let activeTarget = currentActivity ?? Activity<JoolsBuildActivityAttributes>.activities.first
         if let act = activeTarget {
             currentActivity = act
@@ -109,6 +112,14 @@ final class IosBuildMonitorManager {
                 AppLogManager.shared.log("LiveActivity", "启动实时活动失败: \(error.localizedDescription)")
             }
         }
+    }
+
+    private static func parseIsoDate(_ iso: String) -> Date? {
+        guard !iso.isEmpty else { return nil }
+        let p = DateFormatter()
+        p.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        p.timeZone = TimeZone(abbreviation: "UTC")
+        return p.date(from: iso)
     }
 
     static func normalizeStateKey(_ r: WorkflowRunInfo) -> String {

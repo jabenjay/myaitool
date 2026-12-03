@@ -249,6 +249,31 @@ final class TvBoxDanmakuManager: ObservableObject {
     }
 
     func autoFetchDanmaku(vodTitle: String, episodeName: String, episodeIndex: Int) async -> (String, [DanmakuComment]) {
+        let primary = await autoFetchDanmakuOnce(vodTitle: vodTitle, episodeName: episodeName, episodeIndex: episodeIndex)
+        if !primary.1.isEmpty { return primary }
+        let stripped = vodTitle
+            .replacingOccurrences(of: "[（(\[【].*?[）)\]】]", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var fallbacks: [String] = []
+        if let range = stripped.range(of: "[：:·]|\s+-\s+", options: .regularExpression) {
+            let prefix = String(stripped[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if prefix.count >= 2, prefix != stripped {
+                fallbacks.append(prefix)
+            }
+        }
+        let noSeason = stripped.replacingOccurrences(of: "第[一二三四五六七八九十0-9]+季.*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if noSeason.count >= 2, noSeason != stripped, !fallbacks.contains(noSeason) {
+            fallbacks.append(noSeason)
+        }
+        for fb in fallbacks {
+            let res = await autoFetchDanmakuOnce(vodTitle: fb, episodeName: episodeName, episodeIndex: episodeIndex)
+            if !res.1.isEmpty { return res }
+        }
+        return primary
+    }
+
+    private func autoFetchDanmakuOnce(vodTitle: String, episodeName: String, episodeIndex: Int) async -> (String, [DanmakuComment]) {
         let (base, isHidden) = resolveActiveBaseURL()
         let cleanTitle = vodTitle
             .replacingOccurrences(of: "[（(\\[【].*?[）)\\]】]", with: "", options: .regularExpression)

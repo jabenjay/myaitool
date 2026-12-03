@@ -101,6 +101,29 @@ object BuildMonitorManager {
     private fun nowTimeStr(): String =
         SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
+    private fun parseIsoUtcMs(iso: String): Long? {
+        if (iso.isBlank()) return null
+        return runCatching {
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.parse(iso)?.time
+        }.getOrNull()
+    }
+
+    private fun resolveRunStartTimeMs(run: WorkflowRunInfo?): Long? {
+        if (run == null) return null
+        val startIso = run.runStartedAt.ifBlank { run.createdAt }
+        return parseIsoUtcMs(startIso)
+    }
+
+    private fun formatActiveSubtitle(run: WorkflowRunInfo): String {
+        val desc = when (run.status) {
+            "queued", "waiting", "pending", "requested" -> "${run.branch} 分支排队中"
+            else -> "${run.branch} 分支构建中"
+        }
+        return "#${run.runNumber} · ${run.name}\n$desc"
+    }
+
     private fun normalizeStateKey(status: String, conclusion: String): String = when (status) {
         "queued", "waiting", "pending", "requested" -> "queued"
         "in_progress" -> "in_progress"
@@ -164,9 +187,9 @@ object BuildMonitorManager {
                 persistStates(appCtx)
             }
         }
-        val hasActive = runs.any { it.status != "completed" }
-        if (hasActive && pat.isNotBlank() && repo.isNotBlank()) {
-            ensurePolling(appCtx, pat, repo, gracePolls = 0)
+        val activeRun = runs.firstOrNull { it.status != "completed" }
+        if (activeRun != null && pat.isNotBlank() && repo.isNotBlank()) {
+            ensurePolling(appCtx, pat, repo, gracePolls = 0, initialRun = activeRun)
         }
     }
 
@@ -220,7 +243,8 @@ object BuildMonitorManager {
         appCtx: Context,
         pat: String,
         repo: String,
-        gracePolls: Int
+        gracePolls: Int,
+        initialRun: WorkflowRunInfo? = null
     ) {
         currentPat = pat
         currentRepo = repo
@@ -230,14 +254,20 @@ object BuildMonitorManager {
                 gracePollsRemaining.set(gracePolls)
             }
         }
+        val initialSubtitle = initialRun?.let { formatActiveSubtitle(it) } ?: "$repo\n等待工作流启动"
+        val initialStartMs = resolveRunStartTimeMs(initialRun)
         if (pollJob?.isActive == true) {
-            if (NotificationPreferences.isBuildMonitorServiceEnabled(appCtx) && !BuildMonitorService.isRunning) {
-                BuildMonitorService.start(appCtx, "$repo\n等待工作流启动")
+            if (NotificationPreferences.isBuildMonitorServiceEnabled(appCtx)) {
+                if (!BuildMonitorService.isRunning) {
+                    BuildMonitorService.start(appCtx, initialSubtitle, initialStartMs)
+                } else if (initialRun != null) {
+                    BuildMonitorService.updateSubtitle(appCtx, initialSubtitle, initialStartMs)
+                }
             }
             return
         }
         if (NotificationPreferences.isBuildMonitorServiceEnabled(appCtx)) {
-            BuildMonitorService.start(appCtx, "$repo\n等待工作流启动")
+            BuildMonitorService.start(appCtx, initialSubtitle, initialStartMs)
         }
         pollJob = scope.launch {
             try {
@@ -266,13 +296,10 @@ object BuildMonitorManager {
                         if (activeRun != null) {
                             gracePollsRemaining.set(0)
                             setMonitoringWindow(appCtx, activeRepo, 5 * 60 * 1000L)
-                            val desc = when (activeRun.status) {
-                                "queued", "waiting", "pending", "requested" -> "${activeRun.branch} 分支排队中"
-                                else -> "${activeRun.branch} 分支构建中"
-                            }
                             BuildMonitorService.updateSubtitle(
                                 appCtx,
-                                "#${activeRun.runNumber} · ${activeRun.name}\n$desc"
+                                formatActiveSubtitle(activeRun),
+                                resolveRunStartTimeMs(activeRun)
                             )
                         } else if (gracePollsRemaining.get() > 0) {
                             val left = gracePollsRemaining.decrementAndGet()

@@ -52,7 +52,12 @@ class BuildMonitorService : Service() {
             return START_NOT_STICKY
         }
         isRunning = true
-        sessionStartTimeMs = System.currentTimeMillis()
+        val extraStartMs = intent?.getLongExtra(EXTRA_START_TIME_MS, 0L) ?: 0L
+        if (extraStartMs > 0L) {
+            sessionStartTimeMs = extraStartMs
+        } else if (sessionStartTimeMs <= 0L) {
+            sessionStartTimeMs = System.currentTimeMillis()
+        }
         val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: lastSubtitle
         val notif = buildNotification(this, subtitle)
         if (Build.VERSION.SDK_INT >= 36) {
@@ -125,6 +130,7 @@ class BuildMonitorService : Service() {
         private const val TEST_NOTIF_ID = 90422
         private const val ACTION_STOP = "com.jaben.tools.action.STOP_BUILD_MONITOR"
         private const val EXTRA_SUBTITLE = "extra_subtitle"
+        private const val EXTRA_START_TIME_MS = "extra_start_time_ms"
         private const val WAKE_LOCK_TAG = "Jools:BuildMonitorWakeLock"
 
         @Volatile
@@ -300,14 +306,18 @@ class BuildMonitorService : Service() {
             updateSubtitle(context, lastSubtitle)
         }
 
-        fun start(context: Context, subtitle: String = "工作流构建\n正在监听构建状态") {
+        fun start(context: Context, subtitle: String = "工作流构建\n正在监听构建状态", startTimeMs: Long? = null) {
+            val resolvedStartMs = startTimeMs?.takeIf { it > 0L }
             if (isRunning) {
-                updateSubtitle(context, subtitle)
+                updateSubtitle(context, subtitle, resolvedStartMs)
                 return
             }
-            sessionStartTimeMs = System.currentTimeMillis()
+            sessionStartTimeMs = resolvedStartMs ?: System.currentTimeMillis()
             val intent = Intent(context, BuildMonitorService::class.java).apply {
                 putExtra(EXTRA_SUBTITLE, subtitle)
+                if (resolvedStartMs != null) {
+                    putExtra(EXTRA_START_TIME_MS, resolvedStartMs)
+                }
             }
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
@@ -316,10 +326,15 @@ class BuildMonitorService : Service() {
             }
         }
 
-        fun updateSubtitle(context: Context, subtitle: String) {
+        fun updateSubtitle(context: Context, subtitle: String, startTimeMs: Long? = null) {
             if (!isRunning) return
+            val validStart = startTimeMs?.takeIf { it > 0L }
+            val startChanged = validStart != null && validStart != sessionStartTimeMs
+            if (startChanged) {
+                sessionStartTimeMs = validStart!!
+            }
             val nextProgress = progressFor(subtitle)
-            if (subtitle == lastSubtitle && kotlin.math.abs(nextProgress - lastNotifiedProgress) < 2) return
+            if (!startChanged && subtitle == lastSubtitle && kotlin.math.abs(nextProgress - lastNotifiedProgress) < 2) return
             runCatching {
                 val nm = ensureChannel(context)
                 nm.notify(NOTIF_ID, buildNotification(context, subtitle))

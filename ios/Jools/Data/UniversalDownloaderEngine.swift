@@ -133,14 +133,49 @@ final class UniversalDownloaderEngine: ObservableObject {
               let decoded = try? JSONDecoder().decode([MultiDownloadTask].self, from: data) else {
             return
         }
+        var didMigrate = false
         tasks = decoded.map { item in
             var copy = item
             copy.speedBytesPerSec = 0
             if copy.status == .downloading {
                 copy.status = .paused
+                didMigrate = true
+            }
+            if let resolved = resolvedLocalURL(for: copy),
+               copy.savedPath != resolved.path {
+                copy.savedPath = resolved.path
+                didMigrate = true
             }
             return copy
         }
+        if didMigrate {
+            saveTasks()
+        }
+    }
+
+    func resolvedLocalURL(for task: MultiDownloadTask) -> URL? {
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+        if let path = task.savedPath, !path.isEmpty {
+            if fm.fileExists(atPath: path) {
+                return URL(fileURLWithPath: path)
+            }
+            if let range = path.range(of: "/Documents/", options: .backwards) {
+                let rel = String(path[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !rel.isEmpty {
+                    let migrated = docs.appendingPathComponent(rel)
+                    if fm.fileExists(atPath: migrated.path) {
+                        return migrated
+                    }
+                }
+            }
+        }
+        if !task.fileName.isEmpty {
+            let fallback = downloadsDir.appendingPathComponent(task.fileName)
+            if fm.fileExists(atPath: fallback.path) {
+                return fallback
+            }
+        }
+        return nil
     }
 
     private func saveTasks() {
@@ -242,8 +277,8 @@ final class UniversalDownloaderEngine: ObservableObject {
 
     func removeTask(id: String, deleteLocalFile: Bool = false) {
         if deleteLocalFile, let target = tasks.first(where: { $0.id == id }),
-           let path = target.savedPath, !path.isEmpty {
-            try? fm.removeItem(atPath: path)
+           let localURL = resolvedLocalURL(for: target) {
+            try? fm.removeItem(at: localURL)
         }
         activeTasks[id]?.cancel()
         activeTasks.removeValue(forKey: id)
@@ -256,8 +291,8 @@ final class UniversalDownloaderEngine: ObservableObject {
     func removeTasks(ids: Set<String>, deleteLocalFile: Bool = false) {
         for id in ids {
             if deleteLocalFile, let target = tasks.first(where: { $0.id == id }),
-               let path = target.savedPath, !path.isEmpty {
-                try? fm.removeItem(atPath: path)
+               let localURL = resolvedLocalURL(for: target) {
+                try? fm.removeItem(at: localURL)
             }
             activeTasks[id]?.cancel()
             activeTasks.removeValue(forKey: id)
