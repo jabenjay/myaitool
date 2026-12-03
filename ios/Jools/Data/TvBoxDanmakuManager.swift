@@ -252,10 +252,10 @@ final class TvBoxDanmakuManager: ObservableObject {
         let primary = await autoFetchDanmakuOnce(vodTitle: vodTitle, episodeName: episodeName, episodeIndex: episodeIndex)
         if !primary.1.isEmpty { return primary }
         let stripped = vodTitle
-            .replacingOccurrences(of: "[（(\[【].*?[）)\]】]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "[（(\\[【].*?[）)\\]】]", with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         var fallbacks: [String] = []
-        if let range = stripped.range(of: "[：:·]|\s+-\s+", options: .regularExpression) {
+        if let range = stripped.range(of: "[：:·]|\\s+-\\s+", options: .regularExpression) {
             let prefix = String(stripped[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             if prefix.count >= 2, prefix != stripped {
                 fallbacks.append(prefix)

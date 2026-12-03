@@ -20,6 +20,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -5293,6 +5294,7 @@ private fun TvBoxDownloadedTab(
     var deleteLocalFile by remember { mutableStateOf(true) }
     var fetchingDanmakuItemId by remember { mutableStateOf<String?>(null) }
     var manualDanmakuTarget by remember { mutableStateOf<Triple<String, String, DownloadTaskItem>?>(null) }
+    var pendingDeleteDanmaku by remember { mutableStateOf<Pair<String, DownloadTaskItem>?>(null) }
     var expandedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     fun fmtBytes(b: Long): String = when {
@@ -5599,38 +5601,63 @@ private fun TvBoxDownloadedTab(
                                                             }
                                                         }
                                                     }
-                                                    if (!hasDm) {
-                                                        val isFetchingThis = fetchingDanmakuItemId == epItem.id
-                                                        OutlinedButton(
-                                                            enabled = !isFetchingThis,
-                                                            onClick = {
-                                                                fetchingDanmakuItemId = epItem.id
-                                                                dlScope.launch {
-                                                                    val res = runCatching {
-                                                                        danmakuMgr.autoFetchDanmaku(folderName, epTitle, idx)
-                                                                    }.getOrNull()
-                                                                    val comments = res?.second.orEmpty()
-                                                                    if (comments.isNotEmpty()) {
-                                                                        danmakuMgr.saveLocalDanmaku(epItem.fileName, comments)
-                                                                        onDanmakuSaved()
-                                                                        android.widget.Toast.makeText(dlContext, "已下载 ${comments.size} 条弹幕", android.widget.Toast.LENGTH_SHORT).show()
-                                                                    } else {
-                                                                        manualDanmakuTarget = Triple(folderName, epTitle, epItem)
-                                                                    }
-                                                                    if (fetchingDanmakuItemId == epItem.id) {
-                                                                        fetchingDanmakuItemId = null
+                                                    val isFetchingThis = fetchingDanmakuItemId == epItem.id
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier
+                                                            .size(26.dp)
+                                                            .clip(CircleShape)
+                                                            .then(
+                                                                when {
+                                                                    isFetchingThis -> Modifier
+                                                                    hasDm -> Modifier.background(MaterialTheme.colorScheme.primary)
+                                                                    else -> Modifier.border(
+                                                                        width = 1.2.dp,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                                                        shape = CircleShape
+                                                                    )
+                                                                }
+                                                            )
+                                                            .clickable(enabled = !isFetchingThis) {
+                                                                if (hasDm) {
+                                                                    pendingDeleteDanmaku = epTitle to epItem
+                                                                } else {
+                                                                    fetchingDanmakuItemId = epItem.id
+                                                                    dlScope.launch {
+                                                                        val res = runCatching {
+                                                                            danmakuMgr.autoFetchDanmaku(folderName, epTitle, idx)
+                                                                        }.getOrNull()
+                                                                        val comments = res?.second.orEmpty()
+                                                                        if (comments.isNotEmpty()) {
+                                                                            danmakuMgr.saveLocalDanmaku(epItem.fileName, comments)
+                                                                            onDanmakuSaved()
+                                                                            android.widget.Toast.makeText(dlContext, "已下载 ${comments.size} 条弹幕", android.widget.Toast.LENGTH_SHORT).show()
+                                                                        } else {
+                                                                            manualDanmakuTarget = Triple(folderName, epTitle, epItem)
+                                                                        }
+                                                                        if (fetchingDanmakuItemId == epItem.id) {
+                                                                            fetchingDanmakuItemId = null
+                                                                        }
                                                                     }
                                                                 }
-                                                            },
-                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                            modifier = Modifier.height(26.dp)
-                                                        ) {
-                                                            if (isFetchingThis) {
-                                                                CircularProgressIndicator(strokeWidth = 1.8.dp, modifier = Modifier.size(12.dp))
-                                                            } else {
-                                                                Text("下弹幕", fontSize = 11.sp, maxLines = 1)
                                                             }
+                                                    ) {
+                                                        if (isFetchingThis) {
+                                                            CircularProgressIndicator(
+                                                                strokeWidth = 1.8.dp,
+                                                                modifier = Modifier.size(24.dp)
+                                                            )
                                                         }
+                                                        Text(
+                                                            text = "弹",
+                                                            fontSize = 11.sp,
+                                                            fontWeight = if (hasDm) FontWeight.SemiBold else FontWeight.Normal,
+                                                            color = if (hasDm && !isFetchingThis) {
+                                                                MaterialTheme.colorScheme.onPrimary
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                            }
+                                                        )
                                                     }
                                                     IconButton(
                                                         onClick = {
@@ -5666,6 +5693,28 @@ private fun TvBoxDownloadedTab(
                     android.widget.Toast.makeText(dlContext, "已保存 ${comments.size} 条弹幕到本地", android.widget.Toast.LENGTH_SHORT).show()
                 }
                 manualDanmakuTarget = null
+            }
+        )
+    }
+
+    pendingDeleteDanmaku?.let { (epTitle, targetItem) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteDanmaku = null },
+            title = { Text("删除弹幕") },
+            text = { Text("确定要删除「${epTitle}」的本地弹幕吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    danmakuMgr.deleteLocalDanmaku(targetItem.fileName)
+                    onDanmakuSaved()
+                    pendingDeleteDanmaku = null
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteDanmaku = null }) {
+                    Text("取消")
+                }
             }
         )
     }

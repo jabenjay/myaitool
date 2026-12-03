@@ -3965,6 +3965,8 @@ private struct TvBoxDownloadedTabView: View {
     @State private var pendingDelete: BrowserDownloadItem? = nil
     @State private var fetchingDanmakuItemId: String? = nil
     @State private var manualDanmakuTarget: (folderName: String, epItem: BrowserDownloadItem)? = nil
+    @State private var pendingDeleteDanmaku: (epTitle: String, epItem: BrowserDownloadItem)? = nil
+    @State private var spinDanmakuRing: Bool = false
     @State private var deleteLocalFile: Bool = true
     @State private var expandedFolders: Set<String> = []
 
@@ -4153,10 +4155,16 @@ private struct TvBoxDownloadedTabView: View {
                                                 }
                                                 .buttonStyle(.plain)
 
-                                                if !hasDm {
-                                                    let isFetchingThis = fetchingDanmakuItemId == epItem.id
-                                                    Button {
+                                                let isFetchingThis = fetchingDanmakuItemId == epItem.id
+                                                Button {
+                                                    if hasDm {
+                                                        pendingDeleteDanmaku = (epTitle, epItem)
+                                                    } else {
                                                         fetchingDanmakuItemId = epItem.id
+                                                        spinDanmakuRing = false
+                                                        withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                                                            spinDanmakuRing = true
+                                                        }
                                                         Task {
                                                             let (_, comments) = await danmakuMgr.autoFetchDanmaku(
                                                                 vodTitle: folder.name,
@@ -4175,20 +4183,32 @@ private struct TvBoxDownloadedTabView: View {
                                                                 }
                                                             }
                                                         }
-                                                    } label: {
-                                                        if isFetchingThis {
-                                                            ProgressView()
-                                                                .controlSize(.mini)
-                                                        } else {
-                                                            Text("下弹幕")
-                                                                .font(.system(size: 11, weight: .medium))
-                                                                .lineLimit(1)
-                                                        }
                                                     }
-                                                    .buttonStyle(.bordered)
-                                                    .controlSize(.mini)
-                                                    .disabled(isFetchingThis)
+                                                } label: {
+                                                    ZStack {
+                                                        if isFetchingThis {
+                                                            Circle()
+                                                                .trim(from: 0, to: 0.72)
+                                                                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                                                                .frame(width: 22, height: 22)
+                                                                .rotationEffect(.degrees(spinDanmakuRing ? 360 : 0))
+                                                        } else if hasDm {
+                                                            Circle()
+                                                                .fill(Color.accentColor)
+                                                                .frame(width: 22, height: 22)
+                                                        } else {
+                                                            Circle()
+                                                                .stroke(Color.secondary.opacity(0.6), lineWidth: 1.2)
+                                                                .frame(width: 22, height: 22)
+                                                        }
+                                                        Text("弹")
+                                                            .font(.system(size: 10.5, weight: hasDm ? .semibold : .regular))
+                                                            .foregroundColor(hasDm && !isFetchingThis ? .white : .secondary)
+                                                    }
+                                                    .frame(width: 24, height: 24)
                                                 }
+                                                .buttonStyle(.borderless)
+                                                .disabled(isFetchingThis)
 
                                                 Button(role: .destructive) {
                                                     deleteLocalFile = true
@@ -4224,6 +4244,18 @@ private struct TvBoxDownloadedTabView: View {
                 }
                 manualDanmakuTarget = nil
             }
+        }
+        .alert("删除弹幕", isPresented: Binding(get: { pendingDeleteDanmaku != nil }, set: { if !$0 { pendingDeleteDanmaku = nil } })) {
+            Button("删除", role: .destructive) {
+                if let target = pendingDeleteDanmaku {
+                    danmakuMgr.deleteLocalDanmaku(for: target.epItem.fileName)
+                    onDanmakuSaved()
+                }
+                pendingDeleteDanmaku = nil
+            }
+            Button("取消", role: .cancel) { pendingDeleteDanmaku = nil }
+        } message: {
+            Text("确定要删除「\(pendingDeleteDanmaku?.epTitle ?? "")」的本地弹幕吗？")
         }
         .alert("确认删除", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
             Button("删除", role: .destructive) {
