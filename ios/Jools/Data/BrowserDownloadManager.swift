@@ -760,7 +760,7 @@ final class BrowserDownloadManager: ObservableObject {
             segDir: segDir,
             threads: threads,
             destURL: destURL,
-            updateProgress: true
+            reportProgress: true
         )
 
         var downloadedAudioURL: URL? = nil
@@ -780,7 +780,7 @@ final class BrowserDownloadManager: ObservableObject {
                     segDir: aSegDir,
                     threads: threads,
                     destURL: tmpAudio,
-                    updateProgress: false
+                    reportProgress: false
                 )
                 if let sz = (try? fm.attributesOfItem(atPath: tmpAudio.path)[.size] as? NSNumber)?.int64Value, sz > 0 {
                     downloadedAudioURL = tmpAudio
@@ -799,7 +799,7 @@ final class BrowserDownloadManager: ObservableObject {
         segDir: URL,
         threads: Int,
         destURL: URL,
-        updateProgress: Bool
+        reportProgress: Bool
     ) async throws -> Bool {
 
         var mediaSeq: UInt64 = 0
@@ -891,7 +891,7 @@ final class BrowserDownloadManager: ObservableObject {
                 if Task.isCancelled { throw CancellationError() }
                 doneCount += 1
                 totalDownloaded += segSize
-                if updateProgress {
+                if reportProgress {
                     let avgBytes: Double = Double(totalDownloaded) / Double(max(1, doneCount))
                     let estTotal: Int64 = Int64(avgBytes * Double(totalCount))
                     let safeTotal: Int64 = max(estTotal, totalDownloaded)
