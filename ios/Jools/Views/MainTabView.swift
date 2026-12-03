@@ -56,7 +56,7 @@ struct MainTabView: View {
                         switch tool {
                         case .base64: Base64ToolView(prefs: prefs)
                         case .fileProcessor: FileProcessorView(prefs: prefs, initialTab: incomingRouter.consumePreferredFileProcessorTab())
-                        case .qrGenerator: QrToolView(prefs: prefs)
+                        case .qrGenerator: QrToolView(prefs: prefs, onOpenUrlInBrowser: { url in path.append(.browserWithUrl(url)) })
                         case .qrScanner: QrScannerView { url in path.append(.browserWithUrl(url)) }
                         case .browser: BrowserView(prefs: prefs, initialUrl: "", onOpenNovelBookshelf: { path.append(.novelBookshelf) }, onOpenDownloader: { path.append(.tool(.downloader)) })
                         case .tvbox: TvBoxView(prefs: prefs, onOpenBrowser: { url in path.append(.browserWithUrl(url)) }, onOpenDownloader: { path.append(.tool(.downloader)) })

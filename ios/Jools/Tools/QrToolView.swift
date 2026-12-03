@@ -5,6 +5,7 @@ import CoreImage
 
 struct QrToolView: View {
     @ObservedObject var prefs: AppPreferences
+    var onOpenUrlInBrowser: ((String) -> Void)? = nil
     @State private var activeTab = 0 // 0: 生成, 1: 识码解码
     @State private var inputText = "Design by Jaben"
     @State private var centerText = ""
@@ -91,8 +92,14 @@ struct QrToolView: View {
         .fullScreenCover(isPresented: $showSingleScanner) {
             NavigationStack {
                 QrScannerView { url in
-                    decodedText = url
                     showSingleScanner = false
+                    if let onOpenUrlInBrowser {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            onOpenUrlInBrowser(url)
+                        }
+                    } else {
+                        decodedText = url
+                    }
                 }
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {

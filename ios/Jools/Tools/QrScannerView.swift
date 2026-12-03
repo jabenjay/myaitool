@@ -222,29 +222,33 @@ struct QrScannerView: View {
 
             VStack(spacing: 12) {
                 if let val = scannedValue {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("识别结果").font(.system(size: 13, weight: .bold))
-                        Text(val).font(.system(size: 13)).textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("识别结果（长按可选中）")
+                            .font(.system(size: 13, weight: .bold))
+                        ScrollView(.vertical, showsIndicators: true) {
+                            Text(val)
+                                .font(.system(size: 14))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(minHeight: 54, maxHeight: 160)
+                        .padding(10)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.85))
+                        .cornerRadius(10)
+
                         HStack(spacing: 10) {
-                            Button("复制") { UIPasteboard.general.string = val }
-                                .buttonStyle(.bordered)
-                            if isHttpUrl(val) {
-                                Button("在浏览器打开") { onOpenUrlInBrowser(val) }
-                                    .buttonStyle(.borderedProminent)
-                            } else if let appUrl = URL(string: val),
-                                      let scheme = appUrl.scheme,
-                                      !scheme.isEmpty,
-                                      scheme.lowercased() != "file" {
-                                Button("打开链接") {
-                                    UIApplication.shared.open(appUrl)
-                                }
-                                .buttonStyle(.borderedProminent)
+                            Button("复制") {
+                                UIPasteboard.general.string = val
                             }
+                            .buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity)
+
                             Button("继续扫") {
                                 scannedValue = nil
                                 isScanningActive = true
                             }
                             .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
                         }
                     }
                     .padding(14)
@@ -291,24 +295,87 @@ struct QrScannerView: View {
     }
 
     private func isHttpUrl(_ str: String) -> Bool {
-        let lower = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lower.hasPrefix("http://") || lower.hasPrefix("https://")
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            return URL(string: trimmed)?.host?.isEmpty == false
+        }
+        return matchesWwwDomain(trimmed)
+    }
+
+    private func matchesWwwDomain(_ str: String) -> Bool {
+        let pattern = "^www\\.[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)*\\.[a-zA-Z]{2,}(/.*|\\?.*)?$"
+        return str.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private func isCustomAppScheme(_ str: String) -> Bool {
+        guard let range = str.range(of: "://") else { return false }
+        let scheme = String(str[..<range.lowerBound])
+        let rest = String(str[range.upperBound...])
+        guard !rest.isEmpty else { return false }
+        let pattern = "^[a-zA-Z][a-zA-Z0-9+.-]{1,30}$"
+        return scheme.range(of: pattern, options: .regularExpression) != nil
     }
 
     private func handleScannedCode(_ raw: String) {
         let code = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !code.isEmpty else { return }
         isScanningActive = false
-        scannedValue = code
         UINotificationFeedbackGenerator().notificationOccurred(.success)
 
         if isHttpUrl(code) {
-            onOpenUrlInBrowser(code)
-        } else if let url = URL(string: code),
-                  let scheme = url.scheme?.lowercased(),
-                  !scheme.isEmpty,
-                  scheme != "file" {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            let normalized = matchesWwwDomain(code) ? "https://\(code)" : code
+            openWebOrAppLink(normalized)
+        } else if isCustomAppScheme(code), let appUrl = URL(string: code) {
+            UIApplication.shared.open(appUrl, options: [:]) { success in
+                if !success {
+                    DispatchQueue.main.async {
+                        self.onOpenUrlInBrowser(code)
+                    }
+                }
+            }
+        } else {
+            // 非链接文本/数字：不跳转浏览器或外部App，仅展示可选文本框与复制按钮
+            scannedValue = code
+        }
+    }
+
+    private func openWebOrAppLink(_ urlStr: String) {
+        guard let url = URL(string: urlStr) else {
+            onOpenUrlInBrowser(urlStr)
+            return
+        }
+        let host = url.host?.lowercased() ?? ""
+        if host == "qr.alipay.com",
+           let encoded = urlStr.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let alipayUrl = URL(string: "alipays://platformapi/startapp?saId=10000007&qrcode=\(encoded)") {
+            UIApplication.shared.open(alipayUrl, options: [:]) { ok in
+                if !ok {
+                    DispatchQueue.main.async { self.onOpenUrlInBrowser(urlStr) }
+                }
+            }
+            return
+        }
+        if (host == "t.me" || host == "telegram.me" || host == "telegram.dog") {
+            let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !path.isEmpty && !path.contains("/"),
+               let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+               let tgUrl = URL(string: "tg://resolve?domain=\(encoded)") {
+                UIApplication.shared.open(tgUrl, options: [:]) { ok in
+                    if !ok {
+                        DispatchQueue.main.async { self.onOpenUrlInBrowser(urlStr) }
+                    }
+                }
+                return
+            }
+        }
+        // 先尝试 Universal Link 直达对应已安装 App（如微信/微信公众号、小红书、抖音、淘宝、B站等），未安装则自动回退内置轻量浏览器
+        UIApplication.shared.open(url, options: [.universalLinksOnly: true]) { ok in
+            if !ok {
+                DispatchQueue.main.async {
+                    self.onOpenUrlInBrowser(urlStr)
+                }
+            }
         }
     }
 }

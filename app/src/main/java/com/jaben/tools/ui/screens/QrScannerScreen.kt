@@ -78,7 +78,16 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import com.jaben.tools.tools.qr.QrCodeHelper
+import com.jaben.tools.tools.qr.QrRouter
 import java.util.concurrent.Executors
 
 @Composable
@@ -101,6 +110,8 @@ fun QrScannerScreen(
     var torchEnabled by remember { mutableStateOf(false) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var handled by remember { mutableStateOf(false) }
+    var plainTextResult by remember { mutableStateOf<String?>(null) }
+    val clipboard = LocalClipboardManager.current
     var statusTip by remember {
         mutableStateOf(if (batchMode) "连续扫码中，每扫一个码自动记录" else "将二维码放入取景框内自动识别")
     }
@@ -132,7 +143,11 @@ fun QrScannerScreen(
             val decoded = QrCodeHelper.decodeFromUri(context, uri)
             if (!decoded.isNullOrBlank()) {
                 handled = true
-                onResult(decoded)
+                if (QrRouter.isLinkOrAppUri(decoded)) {
+                    onResult(decoded)
+                } else {
+                    plainTextResult = decoded
+                }
             } else {
                 statusTip = "未在所选图片中识别到二维码"
             }
@@ -249,7 +264,11 @@ fun QrScannerScreen(
                                                 if (text == lastCandidate && nowMs - lastCandidateTimeMs <= 1200L) {
                                                     handled = true
                                                     ContextCompat.getMainExecutor(ctx).execute {
-                                                        onResult(text)
+                                                        if (QrRouter.isLinkOrAppUri(text)) {
+                                                            onResult(text)
+                                                        } else {
+                                                            plainTextResult = text
+                                                        }
                                                     }
                                                 } else {
                                                     lastCandidate = text
@@ -402,6 +421,89 @@ fun QrScannerScreen(
                 }
             } else {
                 Spacer(modifier = Modifier.size(48.dp))
+            }
+        }
+
+        if (plainTextResult != null && !batchMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "识别结果（长按可选中复制）",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .heightIn(min = 76.dp, max = 220.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(12.dp)
+                            ) {
+                                SelectionContainer {
+                                    Text(
+                                        text = plainTextResult.orEmpty(),
+                                        fontSize = 14.5.sp,
+                                        lineHeight = 20.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    plainTextResult = null
+                                    handled = false
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("继续扫", maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = {
+                                    val txt = plainTextResult.orEmpty()
+                                    clipboard.setText(AnnotatedString(txt))
+                                    android.widget.Toast.makeText(context, "已复制到剪贴板", android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("复制", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
             }
         }
 
