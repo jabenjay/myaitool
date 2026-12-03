@@ -2086,7 +2086,10 @@ fun TvBoxScreen(
                                         triedSubIds.clear()
                                         sharedExoPlayer.pause()
                                         sharedExoPlayer.clearMediaItems()
-                                        playEpisode(selectedDetail!!, 0, safeIdx, 0L)
+                                        val savedPos = repo.getWatchHistory()
+                                            .firstOrNull { it.siteKey == "__local__" && it.vodName == folderTitle && it.episodeIndex == safeIdx }
+                                            ?.positionMs ?: 0L
+                                        playEpisode(selectedDetail!!, 0, safeIdx, savedPos)
                                         val localDm = danmakuMgr.loadLocalDanmaku(clicked.fileName)
                                         danmakuComments = localDm
                                         danmakuLabel = if (localDm.isNotEmpty()) "本地弹幕 (${localDm.size}条)" else ""
@@ -2559,6 +2562,15 @@ fun TvBoxScreen(
         }
     }
 
+    LaunchedEffect(showEpisodeDownloadDialog) {
+        if (showEpisodeDownloadDialog) {
+            sharedExoPlayer.pause()
+            localExoPlayer.pause()
+        } else if (!userPaused && selectedDetail != null) {
+            activeExoPlayer.playWhenReady = true
+            activeExoPlayer.play()
+        }
+    }
     if (showEpisodeDownloadDialog && selectedDetail != null) {
         val detail = selectedDetail!!
         val line = detail.playLines.getOrNull(currentLineIndex)
@@ -2888,6 +2900,7 @@ private fun TvBoxPlayerSection(
     var dragSeekTargetMs by remember { mutableLongStateOf(0L) }
     var isBarSeeking by remember { mutableStateOf(false) }
     var barSliderRatio by remember { mutableFloatStateOf(0f) }
+    var nativeSeekingUntilMs by remember { mutableLongStateOf(0L) }
 
     val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     fun doPlay() {
@@ -2909,18 +2922,22 @@ private fun TvBoxPlayerSection(
         }
     }
     fun doSeekTo(ms: Long) {
-        val safe = ms.coerceAtLeast(0L)
+        val safe = ms.coerceAtLeast(0L).let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
         if (isLocalMedia && nativeMediaPlayer != null) {
+            nativeSeekingUntilMs = System.currentTimeMillis() + 1_200L
+            currentPosMs = safe
+            if (durationMs > 0L) {
+                barSliderRatio = (safe.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            }
             if (nativePrepared) {
                 runCatching {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                        nativeMediaPlayer.seekTo(safe, android.media.MediaPlayer.SEEK_CLOSEST)
+                        nativeMediaPlayer.seekTo(safe, android.media.MediaPlayer.SEEK_PREVIOUS_SYNC)
                     } else {
                         nativeMediaPlayer.seekTo(safe.toInt())
                     }
                 }
             }
-            currentPosMs = safe
         } else {
             exoPlayer.seekTo(safe)
         }
@@ -3063,8 +3080,13 @@ private fun TvBoxPlayerSection(
                     isPlaying = true
                 }
             }
-            nativeMediaPlayer.setOnSeekCompleteListener {
+            nativeMediaPlayer.setOnSeekCompleteListener { mp ->
                 isBuffering = false
+                nativeSeekingUntilMs = 0L
+                if (!latestUserPaused && !mp.isPlaying) {
+                    runCatching { mp.start() }
+                    isPlaying = true
+                }
             }
             nativeMediaPlayer.setOnCompletionListener {
                 isPlaying = false
@@ -3104,12 +3126,33 @@ private fun TvBoxPlayerSection(
         }
     }
 
+    val latestOnPositionUpdate by rememberUpdatedState(onPositionUpdate)
+    val lifecycleOwnerPlayer = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwnerPlayer, streamUrl, isLocalMedia, nativeMediaPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                val pos = currentPlaybackPosMs()
+                if (pos > 0L) latestOnPositionUpdate(pos)
+                if (isLocalMedia && nativeMediaPlayer != null) {
+                    runCatching { if (nativeMediaPlayer.isPlaying) nativeMediaPlayer.pause() }
+                    isPlaying = false
+                }
+            }
+        }
+        lifecycleOwnerPlayer.lifecycle.addObserver(observer)
+        onDispose {
+            val pos = currentPlaybackPosMs()
+            if (pos > 0L) latestOnPositionUpdate(pos)
+            lifecycleOwnerPlayer.lifecycle.removeObserver(observer)
+        }
+    }
+
     LaunchedEffect(exoPlayer, streamUrl, isLocalMedia, nativeMediaPlayer) {
         var lastSaved = 0L
         while (true) {
             if (isLocalMedia && nativeMediaPlayer != null) {
                 if (nativePrepared) {
-                    if (!isBarSeeking && !isHorizontalDragging) {
+                    if (!isBarSeeking && !isHorizontalDragging && System.currentTimeMillis() > nativeSeekingUntilMs) {
                         val pos = runCatching { nativeMediaPlayer.currentPosition.toLong().coerceAtLeast(0L) }.getOrDefault(0L)
                         val dur = runCatching { nativeMediaPlayer.duration.toLong().coerceAtLeast(0L) }.getOrDefault(0L)
                         currentPosMs = pos
@@ -3307,13 +3350,13 @@ private fun TvBoxPlayerSection(
                         var movedHorizontally = false
                         var totalDx = 0f
                         var totalDy = 0f
-                        val startPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        val startPosMs = currentPlaybackPosMs().coerceAtLeast(0L)
 
                         val lpJob = scope.launch {
                             delay(350L)
                             if (!movedHorizontally) {
                                 longPressed = true
-                                wasPlayingBeforeLongPress = exoPlayer.isPlaying
+                                wasPlayingBeforeLongPress = isCurrentlyPlaying()
                                 longPressSeekMode = side
                                 if (side > 0) {
                                     doPlay()
@@ -3356,10 +3399,10 @@ private fun TvBoxPlayerSection(
                         lpJob.cancel()
                         if (longPressed) {
                             longPressSeekMode = 0
-                            exoPlayer.setPlaybackSpeed(playbackSpeed)
-                            if (wasPlayingBeforeLongPress) exoPlayer.play() else exoPlayer.pause()
+                            doSetSpeed(playbackSpeed)
+                            if (wasPlayingBeforeLongPress) doPlay() else doPause()
                         } else if (movedHorizontally) {
-                            exoPlayer.seekTo(dragSeekTargetMs)
+                            doSeekTo(dragSeekTargetMs)
                             currentPosMs = dragSeekTargetMs
                             isHorizontalDragging = false
                         } else {
@@ -3472,7 +3515,7 @@ private fun TvBoxPlayerSection(
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.5f))
                     ) {
-                        if (isBuffering && !isPlaying) {
+                        if (isBuffering && !isPlaying && !userPaused) {
                             CircularProgressIndicator(
                                 color = Color.White,
                                 strokeWidth = 2.5.dp,

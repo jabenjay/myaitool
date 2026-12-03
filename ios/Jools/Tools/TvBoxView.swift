@@ -389,9 +389,11 @@ struct TvBoxView: View {
             }
         }
         isPlaying = player.timeControlStatus == .playing
-        isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate ||
-            (!userPaused && player.timeControlStatus != .playing && !resolvedStreamURL.isEmpty && sniffingURL == nil) ||
+        isBuffering = !userPaused && !showEpisodeDownloadSheet && (
+            player.timeControlStatus == .waitingToPlayAtSpecifiedRate ||
+            (player.timeControlStatus != .playing && !resolvedStreamURL.isEmpty && sniffingURL == nil) ||
             (player.currentItem?.isPlaybackBufferEmpty == true && player.timeControlStatus != .playing)
+        )
     }
 
     @ViewBuilder
@@ -417,6 +419,13 @@ struct TvBoxView: View {
             }
             .sheet(isPresented: $showEpisodeDownloadSheet) {
                 episodeDownloadSheet(detail: detail)
+            }
+            .onChange(of: showEpisodeDownloadSheet) { isOpen in
+                if isOpen {
+                    player.pause()
+                } else if !userPaused {
+                    player.playImmediately(atRate: playbackRate)
+                }
             }
         }
     }
@@ -1372,7 +1381,7 @@ struct TvBoxView: View {
                             }
                         } label: {
                             Group {
-                                if isBuffering {
+                                if isBuffering && !userPaused && !isPlaying {
                                     TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { tl in
                                         let deg = (tl.date.timeIntervalSinceReferenceDate * 420.0).truncatingRemainder(dividingBy: 360.0)
                                         Circle()
@@ -3771,45 +3780,55 @@ private struct TvBoxEpisodeDownloadSheet: View {
     private func startBatchDownload() {
         isSubmitting = true
         let targets = selectedIndices.sorted()
-        Task {
-            for idx in targets {
-                guard episodes.indices.contains(idx) else { continue }
-                let ep = episodes[idx]
-                let rawUrl = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
-                let resolved: String
-                if !rawUrl.hasPrefix("http://"), !rawUrl.hasPrefix("https://"), let playUrl = site?.playUrl, !playUrl.isEmpty {
-                    resolved = "\(playUrl)\(rawUrl)"
-                } else {
-                    resolved = rawUrl
+        var dmTasks: [(Int, String, String)] = []
+        for idx in targets {
+            guard episodes.indices.contains(idx) else { continue }
+            let ep = episodes[idx]
+            let rawUrl = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolved: String
+            if !rawUrl.hasPrefix("http://"), !rawUrl.hasPrefix("https://"), let playUrl = site?.playUrl, !playUrl.isEmpty {
+                resolved = "\(playUrl)\(rawUrl)"
+            } else {
+                resolved = rawUrl
+            }
+            if resolved.hasPrefix("http://") || resolved.hasPrefix("https://") {
+                let cleanVod = vodName.replacingOccurrences(of: "/", with: "_")
+                let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_")
+                let ext = resolved.lowercased().contains(".mkv") ? "mkv" : "mp4"
+                let fileName = "\(cleanVod)_\(cleanEp).\(ext)"
+                downloadMgr.startDownload(
+                    urlStr: resolved,
+                    suggestedName: fileName,
+                    mimeType: "video/mp4",
+                    customSubPath: "Downloads/Videos/\(cleanVod)",
+                    threadCount: repo.downloadThreads,
+                    vodTitle: cleanVod,
+                    episodeTitle: cleanEp
+                )
+                if downloadDanmaku {
+                    dmTasks.append((idx, ep.name, fileName))
                 }
-                if resolved.hasPrefix("http://") || resolved.hasPrefix("https://") {
-                    let cleanVod = vodName.replacingOccurrences(of: "/", with: "_")
-                    let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_")
-                    let ext = resolved.lowercased().contains(".mkv") ? "mkv" : "mp4"
-                    let fileName = "\(cleanVod)_\(cleanEp).\(ext)"
-                    downloadMgr.startDownload(
-                        urlStr: resolved,
-                        suggestedName: fileName,
-                        mimeType: "video/mp4",
-                        customSubPath: "Downloads/Videos/\(cleanVod)",
-                        threadCount: repo.downloadThreads,
-                        vodTitle: cleanVod,
-                        episodeTitle: cleanEp
+            }
+        }
+        isSubmitting = false
+        dismiss()
+        if !dmTasks.isEmpty {
+            let mgr = danmakuMgr
+            let title = vodName
+            Task.detached(priority: .utility) {
+                for (idx, epName, fileName) in dmTasks {
+                    let (_, comments) = await mgr.autoFetchDanmaku(
+                        vodTitle: title,
+                        episodeName: epName,
+                        episodeIndex: idx
                     )
-                    if downloadDanmaku {
-                        let (_, comments) = await danmakuMgr.autoFetchDanmaku(
-                            vodTitle: vodName,
-                            episodeName: ep.name,
-                            episodeIndex: idx
-                        )
-                        if !comments.isEmpty {
-                            danmakuMgr.saveLocalDanmaku(for: fileName, comments: comments)
+                    if !comments.isEmpty {
+                        await MainActor.run {
+                            mgr.saveLocalDanmaku(for: fileName, comments: comments)
                         }
                     }
                 }
             }
-            isSubmitting = false
-            dismiss()
         }
     }
 }
@@ -4258,12 +4277,17 @@ private final class LocalTsHlsServer: @unchecked Sendable {
 
         let target = pathComps[2]
         if target == "index.m3u8" {
-            let m3u8 = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:7200\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:7200.0,\nvideo.ts\n#EXT-X-ENDLIST\n"
+            let dur = estimateTsDurationSeconds(fileURL: fileURL)
+            let targetDur = max(1, Int(ceil(dur)))
+            let durStr = String(format: "%.3f", dur)
+            let m3u8 = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:\(targetDur)\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:\(durStr),\nvideo.ts\n#EXT-X-ENDLIST\n"
             let body = Data(m3u8.utf8)
             let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
             var resp = Data(hdr.utf8)
             if method != "HEAD" { resp.append(body) }
-            conn.send(content: resp, completion: .contentProcessed { _ in conn.cancel() })
+            conn.send(content: resp, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                self.queue.asyncAfter(deadline: .now() + 0.05) { conn.cancel() }
+            })
             return
         }
 
@@ -4310,7 +4334,9 @@ private final class LocalTsHlsServer: @unchecked Sendable {
 
             if method == "HEAD" {
                 try? fh.close()
-                conn.send(content: Data(hdr.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                conn.send(content: Data(hdr.utf8), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                    self.queue.asyncAfter(deadline: .now() + 0.05) { conn.cancel() }
+                })
                 return
             }
 
@@ -4329,17 +4355,114 @@ private final class LocalTsHlsServer: @unchecked Sendable {
         conn.cancel()
     }
 
+    private var durationByPath: [String: Double] = [:]
+
+    private func estimateTsDurationSeconds(fileURL: URL) -> Double {
+        if let cached = lock.withLock({ durationByPath[fileURL.path] }) {
+            return cached
+        }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let totalSize = (attrs[.size] as? NSNumber)?.int64Value,
+              totalSize >= 188,
+              let fh = try? FileHandle(forReadingFrom: fileURL) else {
+            return 7200.0
+        }
+        defer { try? fh.close() }
+        let scanSize: Int64 = min(totalSize, 262_144)
+        let headData = (try? fh.read(upToCount: Int(scanSize))) ?? Data()
+        let tailOffset = max(Int64(0), totalSize - scanSize)
+        try? fh.seek(toOffset: UInt64(tailOffset))
+        let tailData = (try? fh.read(upToCount: Int(scanSize))) ?? Data()
+
+        let firstPts = scanTsTimestamps(in: headData, wantFirst: true)
+        let lastPts = scanTsTimestamps(in: tailData, wantFirst: false)
+        var dur = 7200.0
+        if let s = firstPts, let e = lastPts {
+            var diff = e - s
+            if diff < 0 {
+                // 33-bit 90kHz PTS wraparound (~26.5 hours)
+                diff += 8589934592.0 / 90000.0
+            }
+            if diff > 1.0 && diff < 43200.0 {
+                dur = diff
+            }
+        }
+        lock.withLock { durationByPath[fileURL.path] = dur }
+        return dur
+    }
+
+    private func scanTsTimestamps(in data: Data, wantFirst: Bool) -> Double? {
+        let bytes = [UInt8](data)
+        let count = bytes.count
+        guard count >= 188 else { return nil }
+        var startIdx = 0
+        while startIdx + 188 < count {
+            if bytes[startIdx] == 0x47 && bytes[startIdx + 188] == 0x47 {
+                break
+            }
+            startIdx += 1
+        }
+        var found: Double? = nil
+        var i = startIdx
+        while i + 188 <= count {
+            if bytes[i] == 0x47 {
+                let afc = (bytes[i + 3] & 0x30) >> 4
+                // Check PCR in adaptation field
+                if afc == 2 || afc == 3 {
+                    let adLen = Int(bytes[i + 4])
+                    if adLen >= 7 && i + 5 + 6 <= i + 188 && (bytes[i + 5] & 0x10) != 0 {
+                        let pcrBase: UInt64 = (UInt64(bytes[i + 6]) << 25)
+                            | (UInt64(bytes[i + 7]) << 17)
+                            | (UInt64(bytes[i + 8]) << 9)
+                            | (UInt64(bytes[i + 9]) << 1)
+                            | (UInt64(bytes[i + 10]) >> 7)
+                        let sec = Double(pcrBase) / 90000.0
+                        if wantFirst { return sec }
+                        found = sec
+                    }
+                }
+                // Check PES PTS if payload present
+                let pusi = (bytes[i + 1] & 0x40) != 0
+                if pusi && (afc == 1 || afc == 3) {
+                    var payloadOff = i + 4
+                    if afc == 3 { payloadOff += 1 + Int(bytes[i + 4]) }
+                    if payloadOff + 14 <= i + 188,
+                       bytes[payloadOff] == 0x00, bytes[payloadOff + 1] == 0x00, bytes[payloadOff + 2] == 0x01,
+                       (bytes[payloadOff + 7] & 0x80) != 0 {
+                        let p0 = payloadOff + 9
+                        let pts: UInt64 = (UInt64(bytes[p0] & 0x0E) << 29)
+                            | (UInt64(bytes[p0 + 1]) << 22)
+                            | (UInt64(bytes[p0 + 2] & 0xFE) << 14)
+                            | (UInt64(bytes[p0 + 3]) << 7)
+                            | (UInt64(bytes[p0 + 4] & 0xFE) >> 1)
+                        let sec = Double(pts) / 90000.0
+                        if wantFirst { return sec }
+                        found = sec
+                    }
+                }
+                i += 188
+            } else {
+                i += 1
+            }
+        }
+        return found
+    }
+
     private func streamFileChunks(conn: NWConnection, fh: FileHandle, remaining: Int64) {
         if remaining <= 0 {
             try? fh.close()
-            conn.cancel()
+            conn.send(content: Data(), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                self.queue.asyncAfter(deadline: .now() + 0.05) { conn.cancel() }
+            })
             return
         }
         let toRead = Int(min(Int64(262_144), remaining))
         let chunk = (try? fh.read(upToCount: toRead)) ?? Data()
         if chunk.isEmpty {
             try? fh.close()
-            conn.cancel()
+            conn.send(content: Data(), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                self.queue.asyncAfter(deadline: .now() + 0.05) { conn.cancel() }
+            })
             return
         }
         let nextRem = remaining - Int64(chunk.count)

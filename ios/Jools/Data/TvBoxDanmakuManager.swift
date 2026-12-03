@@ -400,10 +400,16 @@ final class TvBoxDanmakuManager: ObservableObject {
     }
 
     func hasLocalDanmaku(for key: String) -> Bool {
-        let u = localDanmakuURL(for: key)
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: u.path),
-              let size = attrs[.size] as? NSNumber else { return false }
-        return size.intValue > 2
+        let base = (key as NSString).deletingPathExtension
+        for cand in [key, "\(base).mp4", "\(base).ts", "\(base).mkv", base] where !cand.isEmpty {
+            let u = localDanmakuURL(for: cand)
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: u.path),
+               let size = attrs[.size] as? NSNumber,
+               size.intValue > 2 {
+                return true
+            }
+        }
+        return false
     }
 
     func saveLocalDanmaku(for key: String, comments: [DanmakuComment]) {
@@ -417,8 +423,17 @@ final class TvBoxDanmakuManager: ObservableObject {
     }
 
     func loadLocalDanmaku(for key: String) -> [DanmakuComment] {
-        let u = localDanmakuURL(for: key)
-        guard let data = try? Data(contentsOf: u),
+        let base = (key as NSString).deletingPathExtension
+        let candidates = [key, "\(base).mp4", "\(base).ts", "\(base).mkv", base]
+        var foundData: Data? = nil
+        for cand in candidates where !cand.isEmpty {
+            let u = localDanmakuURL(for: cand)
+            if let d = try? Data(contentsOf: u), !d.isEmpty {
+                foundData = d
+                break
+            }
+        }
+        guard let data = foundData,
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             return []
         }

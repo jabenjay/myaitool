@@ -1,5 +1,5 @@
-# Android 更新日志 (v160)
+# Android 更新日志 (v163)
 
-### 修复与重构
-- **本地视频改用 Android 系统原生 `MediaPlayer` + `SurfaceView` 播放**：完全脱离 `ExoPlayer` 与网络组件，直接调用系统底层本地媒体引擎播放 `file://` 与 `content://` 文件，彻底解决本地视频转圈、拖进度条卡帧问题，同时完整保留弹幕、选集、倍速与全屏交互。
-- **修复搜索影片与点击主页海报墙闪退的问题**：默认关闭高风险外部 `spider.jar` 动态字节码加载（防止第三方 jar 缺少宿主依赖或子线程异常导致进程崩溃），保留零崩溃的纯 Kotlin `XBPQ / XYQHiker / AppYsV2 / HTTP CMS` 站点支持。
+### 修复
+- **修复横向滑动屏幕调节进度弹回的问题**：手势滑动与长按倍速全部改用统一播放器接口（`currentPlaybackPosMs` / `doSeekTo` / `doSetSpeed` / `doPlay` / `doPause`），本地 `MediaPlayer` 滑屏调节进度与在线视频完全一致。
+- **修复退出软件再进入后播放进度清零的问题**：在 `ON_PAUSE` / `ON_STOP` 与组件销毁时立即持久化当前播放进度；从「下载管理 -> 已下载」重新点开剧集时自动读取观看历史并续播。
