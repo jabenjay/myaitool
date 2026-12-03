@@ -1,4 +1,4 @@
 # iOS 更新日志
 
-- 修复影视播放（含本地已下载影片）部分无声音的问题：在播放器加载时显式配置 `AVAudioSession` 为 `.playback` / `.moviePlayback` 并确保非静音输出。
-- 修复 HLS 音视频分离片源（`#EXT-X-MEDIA:TYPE=AUDIO`）下载时仅下载视频轨导致本地无声的问题，自动同步下载音频流并通过 `AVMutableComposition` 混流为完整 MP4；同时在 TS 转 MP4 封装后校验音频轨道完整性，防止导出过程中丢失音轨。
+- 修复 `BrowserDownloadManager.swift` 中 `withThrowingTaskGroup` 表达式复杂度过高导致 Xcode Swift 编译器类型检查超时报错的问题（拆分为独立的 `downloadOneHlsSegment` 并发分片下载方法）。
+- 保留对 HLS 音视频分离片源同步下载混流、TS 转 MP4 音轨完整性校验及 `AVAudioSession` 媒体播放模式配置的修复。

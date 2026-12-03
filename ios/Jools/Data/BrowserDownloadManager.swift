@@ -868,29 +868,22 @@ final class BrowserDownloadManager: ObservableObject {
         let localKeyCache = keyCache
         let destName = destURL.lastPathComponent
 
-        try await withThrowingTaskGroup(of: Int64.self) { group in
-            func enqueueOne(_ idx: Int) {
-                let seg = segments[idx]
-                let segURL = segDir.appendingPathComponent(String(format: "seg_%06d.bin", idx))
+        try await withThrowingTaskGroup(of: Int64.self) { (group: inout ThrowingTaskGroup<Int64, Error>) in
+            let initialCount = min(maxConcurrent, segments.count)
+            while nextIdx < initialCount {
+                let seg = segments[nextIdx]
+                let segURL = segDir.appendingPathComponent(String(format: "seg_%06d.bin", nextIdx))
+                let keyData = seg.keyUri.flatMap { localKeyCache[$0] }
                 group.addTask {
-                    if Task.isCancelled { throw CancellationError() }
-                    if let sz = (try? FileManager.default.attributesOfItem(atPath: segURL.path)[.size] as? NSNumber)?.int64Value, sz > 0 {
-                        return sz
-                    }
-                    var segData = try await self.fetchHlsData(url: seg.url, refererUrl: refererUrl)
-                    if let kUrl = seg.keyUri, let keyData = localKeyCache[kUrl] {
-                        let iv = self.buildHlsIvData(ivHex: seg.ivHex, seq: seg.seq)
-                        if let dec = self.decryptAes128Cbc(data: segData, key: keyData, iv: iv) {
-                            segData = dec
-                        }
-                    }
-                    try segData.write(to: segURL)
-                    return Int64(segData.count)
+                    try await self.downloadOneHlsSegment(
+                        segUrl: seg.url,
+                        seq: seg.seq,
+                        ivHex: seg.ivHex,
+                        keyData: keyData,
+                        refererUrl: refererUrl,
+                        segURL: segURL
+                    )
                 }
-            }
-
-            while nextIdx < min(maxConcurrent, segments.count) {
-                enqueueOne(nextIdx)
                 nextIdx += 1
             }
 
@@ -899,11 +892,25 @@ final class BrowserDownloadManager: ObservableObject {
                 doneCount += 1
                 totalDownloaded += segSize
                 if updateProgress {
-                    let estTotal = Int64((Double(totalDownloaded) / Double(max(1, doneCount))) * Double(totalCount))
-                    updateProgress(id: id, downloaded: totalDownloaded, total: max(estTotal, totalDownloaded), fileName: destName)
+                    let avgBytes: Double = Double(totalDownloaded) / Double(max(1, doneCount))
+                    let estTotal: Int64 = Int64(avgBytes * Double(totalCount))
+                    let safeTotal: Int64 = max(estTotal, totalDownloaded)
+                    updateProgress(id: id, downloaded: totalDownloaded, total: safeTotal, fileName: destName)
                 }
                 if nextIdx < segments.count {
-                    enqueueOne(nextIdx)
+                    let seg = segments[nextIdx]
+                    let segURL = segDir.appendingPathComponent(String(format: "seg_%06d.bin", nextIdx))
+                    let keyData = seg.keyUri.flatMap { localKeyCache[$0] }
+                    group.addTask {
+                        try await self.downloadOneHlsSegment(
+                            segUrl: seg.url,
+                            seq: seg.seq,
+                            ivHex: seg.ivHex,
+                            keyData: keyData,
+                            refererUrl: refererUrl,
+                            segURL: segURL
+                        )
+                    }
                     nextIdx += 1
                 }
             }
@@ -926,6 +933,32 @@ final class BrowserDownloadManager: ObservableObject {
         }
 
         return mapUri != nil
+    }
+
+
+    nonisolated private func downloadOneHlsSegment(
+        segUrl: URL,
+        seq: UInt64,
+        ivHex: String?,
+        keyData: Data?,
+        refererUrl: String?,
+        segURL: URL
+    ) async throws -> Int64 {
+        if Task.isCancelled { throw CancellationError() }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: segURL.path),
+           let szNum = attrs[.size] as? NSNumber,
+           szNum.int64Value > 0 {
+            return szNum.int64Value
+        }
+        var segData = try await fetchHlsData(url: segUrl, refererUrl: refererUrl)
+        if let keyData {
+            let iv = buildHlsIvData(ivHex: ivHex, seq: seq)
+            if let dec = decryptAes128Cbc(data: segData, key: keyData, iv: iv) {
+                segData = dec
+            }
+        }
+        try segData.write(to: segURL)
+        return Int64(segData.count)
     }
 
     private func updateProgress(id: String, downloaded: Int64, total: Int64, fileName: String) {
