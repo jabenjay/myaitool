@@ -824,7 +824,7 @@ class TvBoxRepository(context: Context) {
     }
 
     fun getEnableJarSpider(): Boolean =
-        prefs.getBoolean("tvbox_enable_jar_spider", false)
+        prefs.getBoolean("tvbox_enable_jar_spider", true)
 
     fun setEnableJarSpider(enabled: Boolean) {
         prefs.edit().putBoolean("tvbox_enable_jar_spider", enabled).apply()

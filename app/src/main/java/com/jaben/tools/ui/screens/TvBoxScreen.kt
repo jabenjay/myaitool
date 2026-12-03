@@ -233,7 +233,96 @@ import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(120) {}
+private val tvBoxImageCache = object : android.util.LruCache<String, Bitmap>(160) {}
+private val tvBoxTitlePosterCache = object : android.util.LruCache<String, Bitmap>(120) {}
+private val tvBoxScrapedUrlCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+private fun cleanPosterQueryTitle(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    return raw.trim()
+        .replace(Regex("\\[[^\\]]*\\]|【[^】]*】|\\([^)]*\\)|（[^）]*）"), " ")
+        .replace(Regex("\\b(4k|2k|1080p|720p|hd|bd|ts|tc|国语|粤语|中字|双语|抢先版|完结)\\b", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+}
+
+private fun scrapePosterUrlMultiChannel(title: String): String? {
+    val clean = cleanPosterQueryTitle(title)
+    if (clean.isBlank()) return null
+    tvBoxScrapedUrlCache[clean]?.let { return it.ifBlank { null } }
+
+    val baseNoSeason = clean.replace(Regex("第[一二三四五六七八九十百0-9]+[季部辑].*$"), "").trim()
+    val queries = listOf(clean, baseNoSeason).filter { it.isNotBlank() }.distinct()
+
+    fun httpText(urlStr: String, referer: String? = null): String? = runCatching {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 5_000
+            readTimeout = 6_000
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+            if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+        }
+        try {
+            if (conn.responseCode in 200..299) conn.inputStream.bufferedReader().use { it.readText() } else null
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
+    for (q in queries) {
+        val enc = java.net.URLEncoder.encode(q, "UTF-8")
+        // 1. 豆瓣影视建议
+        val dbRaw = httpText("https://movie.douban.com/j/subject_suggest?q=$enc", "https://movie.douban.com/")
+        if (!dbRaw.isNullOrBlank()) {
+            val dbUrl = runCatching {
+                val arr = org.json.JSONArray(dbRaw)
+                (0 until arr.length()).firstNotNullOfOrNull { idx ->
+                    arr.optJSONObject(idx)?.optString("img")?.trim()?.takeIf { it.startsWith("http") }
+                }
+            }.getOrNull()
+            if (!dbUrl.isNullOrBlank()) {
+                tvBoxScrapedUrlCache[clean] = dbUrl
+                return dbUrl
+            }
+        }
+
+        // 2. Bangumi 番剧/动漫库
+        val bgmRaw = httpText("https://api.bgm.tv/search/subject/$enc?type=2&responseGroup=medium&max_results=5")
+        if (!bgmRaw.isNullOrBlank()) {
+            val bgmUrl = runCatching {
+                val obj = org.json.JSONObject(bgmRaw)
+                val list = obj.optJSONArray("list")
+                if (list != null && list.length() > 0) {
+                    (0 until list.length()).firstNotNullOfOrNull { idx ->
+                        val imgs = list.optJSONObject(idx)?.optJSONObject("images")
+                        (imgs?.optString("large")?.takeIf { it.startsWith("http") }
+                            ?: imgs?.optString("common")?.takeIf { it.startsWith("http") }
+                            ?: imgs?.optString("medium")?.takeIf { it.startsWith("http") })
+                    }
+                } else null
+            }.getOrNull()
+            if (!bgmUrl.isNullOrBlank()) {
+                tvBoxScrapedUrlCache[clean] = bgmUrl
+                return bgmUrl
+            }
+        }
+
+        // 3. Bing 图片海报兜底
+        val bingEnc = java.net.URLEncoder.encode("$q 海报", "UTF-8")
+        val bingHtml = httpText("https://cn.bing.com/images/search?q=$bingEnc&first=1", "https://cn.bing.com/")
+        if (!bingHtml.isNullOrBlank()) {
+            val m = Regex("https://tse[0-9]+\\.mm\\.bing\\.net/th/id/[^\"'&\\s<>]+").find(bingHtml)
+            val bingUrl = m?.value?.replace("&amp;", "&")
+            if (!bingUrl.isNullOrBlank()) {
+                tvBoxScrapedUrlCache[clean] = bingUrl
+                return bingUrl
+            }
+        }
+    }
+
+    tvBoxScrapedUrlCache[clean] = ""
+    return null
+}
 
 @Composable
 private fun TvBoxPosterImage(
@@ -241,9 +330,15 @@ private fun TvBoxPosterImage(
     contentDescription: String?,
     modifier: Modifier = Modifier
 ) {
-    val cacheKey = url.ifBlank { "title:${contentDescription.orEmpty()}" }
-    var bmp by remember(cacheKey) { mutableStateOf(if (cacheKey.isNotBlank()) tvBoxImageCache.get(cacheKey) else null) }
-    LaunchedEffect(cacheKey) {
+    val cleanTitle = cleanPosterQueryTitle(contentDescription)
+    val cacheKey = url.ifBlank { "title:$cleanTitle" }
+    var bmp by remember(cacheKey, cleanTitle) {
+        mutableStateOf(
+            (if (cacheKey.isNotBlank()) tvBoxImageCache.get(cacheKey) else null)
+                ?: (if (cleanTitle.isNotBlank()) tvBoxTitlePosterCache.get(cleanTitle) else null)
+        )
+    }
+    LaunchedEffect(cacheKey, cleanTitle) {
         if (bmp == null) {
             val loaded = withContext(Dispatchers.IO) {
                 fun fetchBmp(raw: String): android.graphics.Bitmap? {
@@ -278,29 +373,20 @@ private fun TvBoxPosterImage(
                     return null
                 }
                 var img = fetchBmp(url)
+                if (img == null && cleanTitle.isNotBlank()) {
+                    img = tvBoxTitlePosterCache.get(cleanTitle)
+                }
                 if (img == null && !contentDescription.isNullOrBlank()) {
-                    val suggestUrl = "https://movie.douban.com/j/subject_suggest?q=${java.net.URLEncoder.encode(contentDescription.trim(), "UTF-8")}"
-                    val dbImgUrl = runCatching {
-                        val conn = (URL(suggestUrl).openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 5_000
-                            readTimeout = 6_000
-                            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                            setRequestProperty("Referer", "https://movie.douban.com/")
-                        }
-                        val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
-                        val arr = org.json.JSONArray(jsonStr)
-                        (0 until arr.length()).firstNotNullOfOrNull { idx ->
-                            arr.optJSONObject(idx)?.optString("img")?.trim()?.takeIf { it.startsWith("http") }
-                        }
-                    }.getOrNull()
-                    if (!dbImgUrl.isNullOrBlank()) {
-                        img = fetchBmp(dbImgUrl)
+                    val scraped = scrapePosterUrlMultiChannel(contentDescription)
+                    if (!scraped.isNullOrBlank()) {
+                        img = fetchBmp(scraped)
                     }
                 }
                 img
             }
             if (loaded != null) {
-                tvBoxImageCache.put(cacheKey, loaded)
+                if (cacheKey.isNotBlank()) tvBoxImageCache.put(cacheKey, loaded)
+                if (cleanTitle.isNotBlank()) tvBoxTitlePosterCache.put(cleanTitle, loaded)
                 bmp = loaded
             }
         }

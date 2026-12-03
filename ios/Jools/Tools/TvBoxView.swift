@@ -3624,6 +3624,82 @@ private extension Array {
 
 private final class TvBoxPosterCache {
     static let shared = NSCache<NSString, UIImage>()
+    static let titleCache = NSCache<NSString, UIImage>()
+    static let scrapedUrlLock = NSLock()
+    static var scrapedUrls: [String: String] = [:]
+
+    static func cleanTitle(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        s = s.replacingOccurrences(of: "\\[[^\\]]*\\]|【[^】]*】|\\([^)]*\\)|（[^）]*）", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "\\b(4k|2k|1080p|720p|hd|bd|ts|tc|国语|粤语|中字|双语|抢先版|完结)\\b", with: " ", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func scrapePosterUrl(for rawTitle: String) async -> String? {
+        let clean = cleanTitle(rawTitle)
+        guard !clean.isEmpty else { return nil }
+        scrapedUrlLock.lock()
+        let cached = scrapedUrls[clean]
+        scrapedUrlLock.unlock()
+        if let cached { return cached.isEmpty ? nil : cached }
+
+        let baseNoSeason = clean.replacingOccurrences(of: "第[一二三四五六七八九十百0-9]+[季部辑].*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var queries = [clean]
+        if !baseNoSeason.isEmpty && baseNoSeason != clean { queries.append(baseNoSeason) }
+
+        for q in queries {
+            // 1. 豆瓣影视建议
+            let suggestions = await TvBoxRepository.shared.searchDoubanSuggest(query: q)
+            if let pic = suggestions.first(where: { $0.vodPic.hasPrefix("http") })?.vodPic {
+                scrapedUrlLock.lock(); scrapedUrls[clean] = pic; scrapedUrlLock.unlock()
+                return pic
+            }
+
+            // 2. Bangumi 番剧/动漫库
+            if let enc = q.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+               let url = URL(string: "https://api.bgm.tv/search/subject/\(enc)?type=2&responseGroup=medium&max_results=5") {
+                var req = URLRequest(url: url, timeoutInterval: 5)
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let list = obj["list"] as? [[String: Any]] {
+                    for item in list {
+                        if let imgs = item["images"] as? [String: Any],
+                           let pic = (imgs["large"] as? String ?? imgs["common"] as? String ?? imgs["medium"] as? String),
+                           pic.hasPrefix("http") {
+                            scrapedUrlLock.lock(); scrapedUrls[clean] = pic; scrapedUrlLock.unlock()
+                            return pic
+                        }
+                    }
+                }
+            }
+
+            // 3. Bing 图片海报兜底
+            if let enc = "\(q) 海报".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+               let url = URL(string: "https://cn.bing.com/images/search?q=\(enc)&first=1") {
+                var req = URLRequest(url: url, timeoutInterval: 5)
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+                req.setValue("https://cn.bing.com/", forHTTPHeaderField: "Referer")
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let html = String(data: data, encoding: .utf8),
+                   let rx = try? NSRegularExpression(pattern: "https://tse[0-9]+\\.mm\\.bing\\.net/th/id/[^\"'&\\s<>]+"),
+                   let m = rx.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                   let r = Range(m.range, in: html) {
+                    let pic = String(html[r]).replacingOccurrences(of: "&amp;", with: "&")
+                    scrapedUrlLock.lock(); scrapedUrls[clean] = pic; scrapedUrlLock.unlock()
+                    return pic
+                }
+            }
+        }
+
+        scrapedUrlLock.lock(); scrapedUrls[clean] = ""; scrapedUrlLock.unlock()
+        return nil
+    }
 }
 
 private struct TvBoxPosterImageView: View {
@@ -3647,7 +3723,8 @@ private struct TvBoxPosterImageView: View {
         .task(id: "\(urlString)|\(title)") {
             image = nil
             let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cacheKey = (!trimmed.isEmpty ? trimmed : "title:\(title)") as NSString
+            let cleanTitle = TvBoxPosterCache.cleanTitle(title)
+            let cacheKey = (!trimmed.isEmpty ? trimmed : "title:\(cleanTitle)") as NSString
             if let cached = TvBoxPosterCache.shared.object(forKey: cacheKey) {
                 image = cached
                 return
@@ -3656,18 +3733,22 @@ private struct TvBoxPosterImageView: View {
                let data = await TvBoxRepository.shared.fetchPosterData(urlStr: trimmed),
                let uiImg = UIImage(data: data), uiImg.size.width >= 16, uiImg.size.height >= 16 {
                 TvBoxPosterCache.shared.setObject(uiImg, forKey: cacheKey)
+                if !cleanTitle.isEmpty { TvBoxPosterCache.titleCache.setObject(uiImg, forKey: cleanTitle as NSString) }
                 image = uiImg
                 return
             }
-            let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanTitle.isEmpty {
-                let suggestions = await TvBoxRepository.shared.searchDoubanSuggest(query: cleanTitle)
-                if let pic = suggestions.first(where: { !$0.vodPic.isEmpty })?.vodPic,
-                   let data = await TvBoxRepository.shared.fetchPosterData(urlStr: pic),
-                   let uiImg = UIImage(data: data), uiImg.size.width >= 16, uiImg.size.height >= 16 {
-                    TvBoxPosterCache.shared.setObject(uiImg, forKey: cacheKey)
-                    image = uiImg
-                }
+            if !cleanTitle.isEmpty, let titleHit = TvBoxPosterCache.titleCache.object(forKey: cleanTitle as NSString) {
+                TvBoxPosterCache.shared.setObject(titleHit, forKey: cacheKey)
+                image = titleHit
+                return
+            }
+            if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let pic = await TvBoxPosterCache.scrapePosterUrl(for: title),
+               let data = await TvBoxRepository.shared.fetchPosterData(urlStr: pic),
+               let uiImg = UIImage(data: data), uiImg.size.width >= 16, uiImg.size.height >= 16 {
+                TvBoxPosterCache.shared.setObject(uiImg, forKey: cacheKey)
+                if !cleanTitle.isEmpty { TvBoxPosterCache.titleCache.setObject(uiImg, forKey: cleanTitle as NSString) }
+                image = uiImg
             }
         }
     }
