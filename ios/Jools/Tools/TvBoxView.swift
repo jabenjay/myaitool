@@ -400,15 +400,20 @@ struct TvBoxView: View {
                 if item.isPlaybackLikelyToKeepUp || bufferedAhead >= 2.5 {
                     player.playImmediately(atRate: playbackRate)
                 } else if player.timeControlStatus == .paused {
-                    player.play()
+                    if resolvedStreamURL.hasPrefix("file://") || resolvedStreamURL.hasPrefix("/") {
+                        player.playImmediately(atRate: playbackRate)
+                    } else {
+                        player.play()
+                    }
                 }
             }
         }
+        let isLocalAsset = resolvedStreamURL.hasPrefix("file://") || resolvedStreamURL.hasPrefix("/")
         isPlaying = player.timeControlStatus == .playing
         isBuffering = !userPaused && !showEpisodeDownloadSheet && longPressSeekMode == 0 && (
             player.timeControlStatus == .waitingToPlayAtSpecifiedRate ||
-            (player.timeControlStatus != .playing && !resolvedStreamURL.isEmpty && sniffingURL == nil) ||
-            (player.currentItem?.isPlaybackBufferEmpty == true && player.timeControlStatus != .playing)
+            (player.timeControlStatus != .playing && !resolvedStreamURL.isEmpty && sniffingURL == nil && !(isLocalAsset && player.currentItem?.status == .readyToPlay)) ||
+            (!isLocalAsset && player.currentItem?.isPlaybackBufferEmpty == true && player.timeControlStatus != .playing)
         )
     }
 
@@ -420,18 +425,6 @@ struct TvBoxView: View {
                 playerBox(detail: detail, fullscreenMode: true)
             }
             .statusBarHidden(true)
-            .onChange(of: showDanmakuSearchSheet) { showing in
-                if showing {
-                    wasPlayingBeforeDanmakuSearch = !userPaused
-                    userPaused = true
-                    player.pause()
-                } else if wasPlayingBeforeDanmakuSearch {
-                    wasPlayingBeforeDanmakuSearch = false
-                    userPaused = false
-                    player.play()
-                    player.rate = playbackRate
-                }
-            }
             .sheet(isPresented: $showDanmakuSearchSheet) {
                 TvBoxDanmakuSearchSheet(
                     initialKeyword: selectedDetail?.item.vodName ?? "",
@@ -485,6 +478,20 @@ struct TvBoxView: View {
             }
             .sheet(isPresented: $showHistorySheet) {
                 historySheet
+            }
+            .onChange(of: showDanmakuSearchSheet || showDanmakuStyleSheet) { showing in
+                if showing {
+                    if !wasPlayingBeforeDanmakuSearch {
+                        wasPlayingBeforeDanmakuSearch = !userPaused
+                    }
+                    userPaused = true
+                    player.pause()
+                } else if wasPlayingBeforeDanmakuSearch {
+                    wasPlayingBeforeDanmakuSearch = false
+                    userPaused = false
+                    player.play()
+                    player.rate = playbackRate
+                }
             }
             .sheet(isPresented: Binding(
                 get: { !isFullscreen && showDanmakuSearchSheet },
@@ -2864,8 +2871,10 @@ struct TvBoxView: View {
     }
 
     private func loadStreamInPlayer(urlStr: String, seekSec: Double) {
-        resolvedStreamURL = urlStr
-        guard let url = URL(string: urlStr) else { return }
+        let trimmed = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        resolvedStreamURL = trimmed
+        let parsedUrl: URL? = trimmed.hasPrefix("/") ? URL(fileURLWithPath: trimmed) : URL(string: trimmed)
+        guard let url = parsedUrl else { return }
         if url.isFileURL && url.pathExtension.lowercased() == "ts" {
             let token = activePlaybackToken
             Task { @MainActor in
@@ -2873,13 +2882,14 @@ struct TvBoxView: View {
                       activePlaybackToken == token else { return }
                 let asset = AVURLAsset(url: hlsURL)
                 let item = AVPlayerItem(asset: asset)
-                player.automaticallyWaitsToMinimizeStalling = true
+                item.preferredForwardBufferDuration = 0
+                item.canUseNetworkResourcesForLiveStreamingWhilePaused = false
+                player.automaticallyWaitsToMinimizeStalling = false
                 player.replaceCurrentItem(with: item)
                 if seekSec > 0 {
                     await player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
                 }
                 if !userPaused {
-                    player.play()
                     player.playImmediately(atRate: playbackRate)
                 }
             }
@@ -2893,16 +2903,31 @@ struct TvBoxView: View {
             asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         }
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 600.0
-        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
-        player.automaticallyWaitsToMinimizeStalling = true
+        if url.isFileURL {
+            item.preferredForwardBufferDuration = 0
+            item.canUseNetworkResourcesForLiveStreamingWhilePaused = false
+            player.automaticallyWaitsToMinimizeStalling = false
+        } else {
+            item.preferredForwardBufferDuration = 600.0
+            item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+            player.automaticallyWaitsToMinimizeStalling = true
+        }
         player.replaceCurrentItem(with: item)
         if seekSec > 0 {
-            player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
-        }
-        if !userPaused {
-            player.play()
-            player.playImmediately(atRate: playbackRate)
+            player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600)) { _ in
+                DispatchQueue.main.async {
+                    if !self.userPaused {
+                        self.player.playImmediately(atRate: self.playbackRate)
+                    }
+                }
+            }
+        } else if !userPaused {
+            if url.isFileURL {
+                player.playImmediately(atRate: playbackRate)
+            } else {
+                player.play()
+                player.playImmediately(atRate: playbackRate)
+            }
         }
     }
 

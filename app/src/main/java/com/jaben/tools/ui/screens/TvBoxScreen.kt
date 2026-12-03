@@ -466,7 +466,10 @@ fun TvBoxScreen(
     DisposableEffect(lifecycleOwner, sharedExoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                userPaused = true
+                sharedExoPlayer.playWhenReady = false
                 sharedExoPlayer.pause()
+                localExoPlayer.playWhenReady = false
                 localExoPlayer.pause()
             }
         }
@@ -586,18 +589,21 @@ fun TvBoxScreen(
     var tvShowInGallery by remember { mutableStateOf(repo.getShowDownloadedInGallery()) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showDanmakuSearchDialog by remember { mutableStateOf(false) }
-    var wasPlayingBeforeDanmakuSearch by remember { mutableStateOf(false) }
+    var showDanmakuStyleDialog by remember { mutableStateOf(false) }
+    var wasPlayingBeforeDanmakuModal by remember { mutableStateOf(false) }
 
-    LaunchedEffect(showDanmakuSearchDialog) {
-        if (showDanmakuSearchDialog) {
-            wasPlayingBeforeDanmakuSearch = !userPaused
+    val anyDanmakuModalOpen = showDanmakuSearchDialog || showDanmakuStyleDialog
+    LaunchedEffect(anyDanmakuModalOpen) {
+        if (anyDanmakuModalOpen) {
+            if (!wasPlayingBeforeDanmakuModal) {
+                wasPlayingBeforeDanmakuModal = !userPaused
+            }
             userPaused = true
-        } else if (wasPlayingBeforeDanmakuSearch) {
-            wasPlayingBeforeDanmakuSearch = false
+        } else if (wasPlayingBeforeDanmakuModal) {
+            wasPlayingBeforeDanmakuModal = false
             userPaused = false
         }
     }
-    var showDanmakuStyleDialog by remember { mutableStateOf(false) }
     var watchHistory by remember { mutableStateOf(repo.getWatchHistory()) }
 
     fun triggerDailyWallBackgroundRefreshIfNeeded() {
@@ -3477,6 +3483,8 @@ private fun TvBoxPlayerSection(
     val latestUserPaused by rememberUpdatedState(userPaused)
     val latestInitialSeekMs by rememberUpdatedState(initialSeekMs)
     val latestOnPosForDispose by rememberUpdatedState(onPositionUpdate)
+    val lifecycleOwnerPlayer = LocalLifecycleOwner.current
+    val latestOnUserPausedChange by rememberUpdatedState(onUserPausedChange)
 
     if (isLocalMedia && nativeMediaPlayer != null) {
         DisposableEffect(nativeMediaPlayer, streamUrl) {
@@ -3511,7 +3519,7 @@ private fun TvBoxPlayerSection(
                         }
                     }
                 }
-                if (!latestUserPaused) {
+                if (!latestUserPaused && lifecycleOwnerPlayer.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                     runCatching { mp.start() }
                     isPlaying = true
                 }
@@ -3519,7 +3527,7 @@ private fun TvBoxPlayerSection(
             nativeMediaPlayer.setOnSeekCompleteListener { mp ->
                 isBuffering = false
                 nativeSeekingUntilMs = System.currentTimeMillis() + 250L
-                if (!latestUserPaused && !mp.isPlaying) {
+                if (!latestUserPaused && !mp.isPlaying && lifecycleOwnerPlayer.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                     runCatching { mp.start() }
                     isPlaying = true
                 }
@@ -3588,16 +3596,20 @@ private fun TvBoxPlayerSection(
     }
 
     val latestOnPositionUpdate by rememberUpdatedState(onPositionUpdate)
-    val lifecycleOwnerPlayer = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwnerPlayer, streamUrl, isLocalMedia, nativeMediaPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 val pos = currentPlaybackPosMs()
                 if (pos > 0L) latestOnPositionUpdate(pos)
+                latestOnUserPausedChange(true)
                 if (isLocalMedia && nativeMediaPlayer != null) {
                     runCatching { if (nativeMediaPlayer.isPlaying) nativeMediaPlayer.pause() }
-                    isPlaying = false
                 }
+                runCatching {
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.pause()
+                }
+                isPlaying = false
             }
         }
         lifecycleOwnerPlayer.lifecycle.addObserver(observer)
