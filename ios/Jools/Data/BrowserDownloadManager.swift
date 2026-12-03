@@ -109,6 +109,36 @@ final class BrowserDownloadManager: ObservableObject {
     }
     private var metaURL: URL { downloadsDir.appendingPathComponent("downloads_meta.json") }
     private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var pendingQueue: [(String, URL?)] = []
+
+    var maxConcurrentDownloads: Int {
+        let v = UserDefaults.standard.integer(forKey: "browser_max_concurrent_downloads")
+        return v > 0 ? min(8, max(1, v)) : 3
+    }
+
+    func setMaxConcurrentDownloads(_ count: Int) {
+        UserDefaults.standard.set(min(8, max(1, count)), forKey: "browser_max_concurrent_downloads")
+        drainQueue()
+    }
+
+    private func enqueueOrLaunch(item: BrowserDownloadItem, customSaveDir: URL?) {
+        pendingQueue.removeAll { $0.0 == item.id }
+        if activeTasks.count < maxConcurrentDownloads {
+            enqueueOrLaunch(item: item, customSaveDir: customSaveDir)
+        } else {
+            pendingQueue.append((item.id, customSaveDir))
+        }
+    }
+
+    private func drainQueue() {
+        while activeTasks.count < maxConcurrentDownloads, !pendingQueue.isEmpty {
+            let (nextId, dir) = pendingQueue.removeFirst()
+            if let nextItem = items.first(where: { $0.id == nextId && $0.status == .downloading }),
+               !pausedIds.contains(nextId) {
+                launchTask(item: nextItem, customSaveDir: dir)
+            }
+        }
+    }
     private var pausedIds = Set<String>()
     private var speedSamples: [String: (time: Date, bytes: Int64)] = [:]
 
@@ -547,6 +577,7 @@ final class BrowserDownloadManager: ObservableObject {
                 }
             }
             activeTasks.removeValue(forKey: id)
+            drainQueue()
         }
         activeTasks[id] = task
     }

@@ -962,6 +962,15 @@ final class LegadoBookSourceManager {
     }
 
 
+    func getMaxConcurrentDownloads() -> Int {
+        let v = UserDefaults.standard.integer(forKey: "legado_max_concurrent_downloads")
+        return v > 0 ? min(8, max(1, v)) : 3
+    }
+
+    func setMaxConcurrentDownloads(_ value: Int) {
+        UserDefaults.standard.set(max(1, min(8, value)), forKey: "legado_max_concurrent_downloads")
+    }
+
     func getSearchThreads() -> Int {
         let v = UserDefaults.standard.integer(forKey: "legado_search_threads")
         return (v >= 1 && v <= 256) ? v : 16

@@ -75,6 +75,55 @@ class BrowserDownloadManager(
     private val prefs = context.getSharedPreferences("toolbox_downloads", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = mutableMapOf<String, Job>()
+    private val pendingQueue = mutableListOf<Pair<String, android.net.Uri?>>()
+    private val queueLock = Any()
+
+    fun getMaxConcurrentDownloads(): Int {
+        return context.getSharedPreferences("jools_dl_prefs", Context.MODE_PRIVATE)
+            .getInt("browser_max_concurrent_downloads", 3)
+            .coerceIn(1, 8)
+    }
+
+    fun setMaxConcurrentDownloads(count: Int) {
+        context.getSharedPreferences("jools_dl_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putInt("browser_max_concurrent_downloads", count.coerceIn(1, 8))
+            .apply()
+        drainQueue()
+    }
+
+    private fun enqueueOrLaunch(item: DownloadTaskItem, customTreeUri: android.net.Uri?) {
+        val shouldStartNow: Boolean
+        synchronized(queueLock) {
+            pendingQueue.removeAll { it.first == item.id }
+            if (activeJobs.size < getMaxConcurrentDownloads()) {
+                shouldStartNow = true
+            } else {
+                shouldStartNow = false
+                pendingQueue.add(item.id to customTreeUri)
+            }
+        }
+        if (shouldStartNow) {
+            enqueueOrLaunch(item, customTreeUri)
+        }
+    }
+
+    private fun drainQueue() {
+        val toStart = mutableListOf<Pair<DownloadTaskItem, android.net.Uri?>>()
+        synchronized(queueLock) {
+            val limit = getMaxConcurrentDownloads()
+            while (activeJobs.size + toStart.size < limit && pendingQueue.isNotEmpty()) {
+                val (nextId, treeUri) = pendingQueue.removeAt(0)
+                val nextItem = _items.value.firstOrNull { it.id == nextId && it.status == DownloadStatus.DOWNLOADING }
+                if (nextItem != null && !pausedIds.contains(nextId)) {
+                    toStart.add(nextItem to treeUri)
+                }
+            }
+        }
+        toStart.forEach { (item, treeUri) ->
+            launchDownloadJob(item, treeUri)
+        }
+    }
     private val pausedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val speedSamples = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
 
@@ -232,8 +281,10 @@ class BrowserDownloadManager(
 
     fun pauseDownload(id: String) {
         pausedIds.add(id)
+        synchronized(queueLock) { pendingQueue.removeAll { it.first == id } }
         activeJobs[id]?.cancel()
         activeJobs.remove(id)
+        drainQueue()
         updateItem(id) {
             it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L)
         }
@@ -245,7 +296,7 @@ class BrowserDownloadManager(
         pausedIds.remove(id)
         val updated = existing.copy(status = DownloadStatus.DOWNLOADING, errorMessage = null, speedBytesPerSec = 0L)
         updateItem(id) { updated }
-        launchDownloadJob(updated, null)
+        enqueueOrLaunch(updated, null)
     }
 
     fun retryDownload(id: String) = resumeDownload(id)
@@ -454,6 +505,7 @@ class BrowserDownloadManager(
                     runCatching { segDir.deleteRecursively() }
                 }
                 activeJobs.remove(item.id)
+                drainQueue()
             }
         }
         activeJobs[item.id] = job
@@ -461,8 +513,10 @@ class BrowserDownloadManager(
 
     fun cancelDownload(id: String) {
         pausedIds.remove(id)
+        synchronized(queueLock) { pendingQueue.removeAll { it.first == id } }
         activeJobs[id]?.cancel()
         activeJobs.remove(id)
+        drainQueue()
     }
 
     fun removeRecord(id: String) {

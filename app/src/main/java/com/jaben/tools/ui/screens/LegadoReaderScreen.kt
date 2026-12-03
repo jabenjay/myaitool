@@ -249,6 +249,7 @@ fun LegadoReaderScreen(
     }
     var showSourcesSheet by remember { mutableStateOf(false) }
     var searchThreads by remember { mutableIntStateOf(LegadoBookSourceManager.getSearchThreads(context)) }
+    var maxConcurrentDownloads by remember { mutableIntStateOf(LegadoBookSourceManager.getMaxConcurrentDownloads(context)) }
     var showAddSubMenuDialog by remember { mutableStateOf(false) }
     var showAddSubUrlDialog by remember { mutableStateOf(false) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
@@ -1494,6 +1495,72 @@ fun LegadoReaderScreen(
                                         LegadoBookSourceManager.setSearchThreads(context, t)
                                     },
                                     enabled = searchThreads < 256
+                                ) { Text("+1") }
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("同时最大下载数量", fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                                Text(
+                                    text = "$maxConcurrentDownloads 个",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Text(
+                                text = "控制小说缓存与下载时的最大同时下载任务数（范围 1 ~ 8，默认 3）。",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Slider(
+                                value = maxConcurrentDownloads.toFloat(),
+                                onValueChange = { v ->
+                                    val c = v.roundToInt().coerceIn(1, 8)
+                                    maxConcurrentDownloads = c
+                                    LegadoBookSourceManager.setMaxConcurrentDownloads(context, c)
+                                },
+                                valueRange = 1f..8f
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val c = (maxConcurrentDownloads - 1).coerceIn(1, 8)
+                                        maxConcurrentDownloads = c
+                                        LegadoBookSourceManager.setMaxConcurrentDownloads(context, c)
+                                    },
+                                    enabled = maxConcurrentDownloads > 1
+                                ) { Text("-1") }
+                                TextButton(onClick = {
+                                    maxConcurrentDownloads = 3
+                                    LegadoBookSourceManager.setMaxConcurrentDownloads(context, 3)
+                                }) {
+                                    Text("恢复默认 (3)")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val c = (maxConcurrentDownloads + 1).coerceIn(1, 8)
+                                        maxConcurrentDownloads = c
+                                        LegadoBookSourceManager.setMaxConcurrentDownloads(context, c)
+                                    },
+                                    enabled = maxConcurrentDownloads < 8
                                 ) { Text("+1") }
                             }
                         }

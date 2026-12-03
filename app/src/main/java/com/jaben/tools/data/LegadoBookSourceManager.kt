@@ -1008,6 +1008,18 @@ object LegadoBookSourceManager {
     }
 
 
+    fun getMaxConcurrentDownloads(context: Context): Int {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getInt("legado_max_concurrent_downloads", 3).coerceIn(1, 8)
+    }
+
+    fun setMaxConcurrentDownloads(context: Context, count: Int) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt("legado_max_concurrent_downloads", count.coerceIn(1, 8))
+            .apply()
+    }
+
     fun getSearchThreads(context: Context): Int {
         val prefs = context.getSharedPreferences("jools_legado_prefs", Context.MODE_PRIVATE)
         return prefs.getInt("legado_search_threads", 16).coerceIn(1, 256)

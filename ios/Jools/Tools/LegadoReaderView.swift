@@ -54,6 +54,7 @@ struct LegadoReaderView: View {
     @State private var showSourcesSheet = false
     @State private var settingsTab = 0
     @State private var searchThreads: Int = LegadoBookSourceManager.shared.getSearchThreads()
+    @State private var maxConcurrentDownloads: Int = LegadoBookSourceManager.shared.getMaxConcurrentDownloads()
     @State private var showPasteJsonAlert = false
     @State private var showJsonFileImporter = false
     @State private var showAddSubMenu = false
@@ -951,6 +952,26 @@ struct LegadoReaderView: View {
                             Text("搜索性能")
                         } footer: {
                             Text("同时并发搜索多个书源站点，线程越高搜索越快（范围 1 ~ 256，默认 16）。")
+                        }
+
+                        Section {
+                            Stepper(
+                                "同时最大下载数量：\(maxConcurrentDownloads) 个",
+                                value: Binding(
+                                    get: { maxConcurrentDownloads },
+                                    set: { v in
+                                        let c = max(1, min(8, v))
+                                        maxConcurrentDownloads = c
+                                        LegadoBookSourceManager.shared.setMaxConcurrentDownloads(c)
+                                    }
+                                ),
+                                in: 1...8
+                            )
+                            .font(.system(size: 14))
+                        } header: {
+                            Text("下载并发")
+                        } footer: {
+                            Text("控制小说缓存与下载时的最大同时下载任务数（范围 1 ~ 8，默认 3）。")
                         }
                     }
                 } else {

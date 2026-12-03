@@ -28,6 +28,7 @@ struct DownloaderView: View {
     @State private var showAria2Sheet = false
     @State private var aria2UrlInput = ""
     @State private var aria2SecretInput = ""
+    @State private var maxConcurrentDownloads: Int = UniversalDownloaderEngine.shared.maxConcurrentDownloads
     @State private var shareFileURL: URL? = nil
     @State private var toastMsg: String? = nil
     @State private var isSelectionMode = false
@@ -637,6 +638,25 @@ struct DownloaderView: View {
     private var aria2ConfigSheet: some View {
         NavigationStack {
             Form {
+                Section {
+                    Stepper(
+                        "同时最大下载数量：\(maxConcurrentDownloads) 个",
+                        value: Binding(
+                            get: { maxConcurrentDownloads },
+                            set: { v in
+                                let c = max(1, min(8, v))
+                                maxConcurrentDownloads = c
+                                engine.setMaxConcurrentDownloads(c)
+                            }
+                        ),
+                        in: 1...8
+                    )
+                    .font(.system(size: 14))
+                } header: {
+                    Text("下载并发")
+                } footer: {
+                    Text("控制同时下载的文件数量，超出部分自动排队（范围 1 ~ 8，默认 3）。")
+                }
                 Section("Aria2 JSON-RPC 配置") {
                     TextField("RPC 地址，如 http://192.168.1.10:6800/jsonrpc", text: $aria2UrlInput)
                         .autocapitalization(.none)
@@ -649,7 +669,7 @@ struct DownloaderView: View {
                         .foregroundColor(.secondary)
                 }
             }
-            .navigationTitle("Aria2 设置")
+            .navigationTitle("下载器设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

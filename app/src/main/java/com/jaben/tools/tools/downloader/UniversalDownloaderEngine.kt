@@ -100,6 +100,53 @@ class UniversalDownloaderEngine(
     private val prefs = context.getSharedPreferences("jools_universal_dl", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = mutableMapOf<String, Job>()
+    private val pendingQueue = mutableListOf<String>()
+    private val queueLock = Any()
+
+    fun getMaxConcurrentDownloads(): Int {
+        return context.getSharedPreferences("jools_udl_prefs", Context.MODE_PRIVATE)
+            .getInt("udl_max_concurrent_downloads", 3)
+            .coerceIn(1, 8)
+    }
+
+    fun setMaxConcurrentDownloads(count: Int) {
+        context.getSharedPreferences("jools_udl_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putInt("udl_max_concurrent_downloads", count.coerceIn(1, 8))
+            .apply()
+        drainQueue()
+    }
+
+    private fun enqueueOrLaunchHttp(task: MultiDownloadTask) {
+        val startNow: Boolean
+        synchronized(queueLock) {
+            pendingQueue.removeAll { it == task.id }
+            if (activeJobs.size < getMaxConcurrentDownloads()) {
+                startNow = true
+            } else {
+                startNow = false
+                pendingQueue.add(task.id)
+            }
+        }
+        if (startNow) {
+            enqueueOrLaunchHttp(task)
+        }
+    }
+
+    private fun drainQueue() {
+        val toStart = mutableListOf<MultiDownloadTask>()
+        synchronized(queueLock) {
+            val limit = getMaxConcurrentDownloads()
+            while (activeJobs.size + toStart.size < limit && pendingQueue.isNotEmpty()) {
+                val nextId = pendingQueue.removeAt(0)
+                val nextTask = _tasks.value.firstOrNull { it.id == nextId && it.status == MultiDownloadStatus.DOWNLOADING }
+                if (nextTask != null) {
+                    toStart.add(nextTask)
+                }
+            }
+        }
+        toStart.forEach { launchHttpTask(it) }
+    }
 
     private val _tasks = MutableStateFlow(loadTasks())
     val tasks: StateFlow<List<MultiDownloadTask>> = _tasks.asStateFlow()
@@ -218,6 +265,7 @@ class UniversalDownloaderEngine(
     fun pauseAllActive() {
         val activeIds = _tasks.value.filter { it.status == MultiDownloadStatus.DOWNLOADING }.map { it.id }
         activeIds.forEach { id ->
+            synchronized(queueLock) { pendingQueue.removeAll { it == id } }
             activeJobs[id]?.cancel()
             activeJobs.remove(id)
         }
@@ -298,13 +346,15 @@ class UniversalDownloaderEngine(
             customTreeUriStr = customTreeUri?.toString()
         )
         updateList { listOf(task) + it }
-        launchHttpTask(task)
+        enqueueOrLaunchHttp(task)
         return task
     }
 
     fun pauseTask(id: String) {
+        synchronized(queueLock) { pendingQueue.removeAll { it == id } }
         activeJobs[id]?.cancel()
         activeJobs.remove(id)
+        drainQueue()
         updateTask(id) {
             if (it.status == MultiDownloadStatus.DOWNLOADING) {
                 it.copy(status = MultiDownloadStatus.PAUSED, speedBytesPerSec = 0L)
@@ -341,6 +391,7 @@ class UniversalDownloaderEngine(
                     }
                 }
             }
+            synchronized(queueLock) { pendingQueue.removeAll { it == id } }
             activeJobs[id]?.cancel()
             activeJobs.remove(id)
             runCatching { File(context.cacheDir, "udl_$id").deleteRecursively() }
@@ -419,6 +470,7 @@ class UniversalDownloaderEngine(
                 }
             } finally {
                 activeJobs.remove(task.id)
+                drainQueue()
             }
         }
         activeJobs[task.id] = job

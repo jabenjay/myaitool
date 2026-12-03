@@ -3367,6 +3367,7 @@ private struct TvBoxSettingsSheet: View {
     @State private var draftURL = ""
     @State private var showCloudDriveLogin = false
     @State private var cloudLoggedCount = TvBoxCloudDriveAuthManager.shared.loggedInCount()
+    @State private var maxConcurrentDownloads = BrowserDownloadManager.shared.maxConcurrentDownloads
 
     var body: some View {
         NavigationStack {
@@ -3523,6 +3524,24 @@ private struct TvBoxSettingsSheet: View {
                             Text("下载性能")
                         } footer: {
                             Text("默认多线程并发下载影视分片与资源，线程越高下载越快（范围 1 ~ 16，默认 4）。")
+                        }
+
+                        Section {
+                            Stepper(
+                                "同时最大下载数量：\(maxConcurrentDownloads) 个",
+                                value: Binding(
+                                    get: { maxConcurrentDownloads },
+                                    set: { v in
+                                        let c = max(1, min(8, v))
+                                        maxConcurrentDownloads = c
+                                        BrowserDownloadManager.shared.setMaxConcurrentDownloads(c)
+                                    }
+                                ),
+                                in: 1...8
+                            )
+                            .font(.system(size: 14))
+                        } footer: {
+                            Text("控制同时下载的影视文件数量，超出部分自动排队（范围 1 ~ 8，默认 3）。")
                         }
                     }
                 } else {

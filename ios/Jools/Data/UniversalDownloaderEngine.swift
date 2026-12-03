@@ -93,6 +93,35 @@ final class UniversalDownloaderEngine: ObservableObject {
     private let aria2UrlKey = "jools_aria2_rpc_url"
     private let aria2SecretKey = "jools_aria2_rpc_secret"
     private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var pendingQueue: [String] = []
+
+    var maxConcurrentDownloads: Int {
+        let v = UserDefaults.standard.integer(forKey: "udl_max_concurrent_downloads")
+        return v > 0 ? min(8, max(1, v)) : 3
+    }
+
+    func setMaxConcurrentDownloads(_ count: Int) {
+        UserDefaults.standard.set(min(8, max(1, count)), forKey: "udl_max_concurrent_downloads")
+        drainQueue()
+    }
+
+    private func enqueueOrLaunchHttp(task: MultiDownloadTask) {
+        pendingQueue.removeAll { $0 == task.id }
+        if activeTasks.count < maxConcurrentDownloads {
+            enqueueOrLaunchHttp(task: task)
+        } else {
+            pendingQueue.append(task.id)
+        }
+    }
+
+    private func drainQueue() {
+        while activeTasks.count < maxConcurrentDownloads, !pendingQueue.isEmpty {
+            let nextId = pendingQueue.removeFirst()
+            if let nextTask = tasks.first(where: { $0.id == nextId && $0.status == .downloading }) {
+                launchHttpTask(task: nextTask)
+            }
+        }
+    }
 
     private var downloadsDir: URL {
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -385,6 +414,7 @@ final class UniversalDownloaderEngine: ObservableObject {
                 }
             }
             activeTasks.removeValue(forKey: taskId)
+            drainQueue()
         }
         activeTasks[taskId] = job
     }
