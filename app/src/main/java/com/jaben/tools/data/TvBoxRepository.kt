@@ -762,8 +762,8 @@ class TvBoxRepository(context: Context) {
         fastTimeout: Boolean = false
     ): Pair<List<VodCategory>, List<VodItem>> {
         if (!site.isHttpDirectSupported) {
-            if (site.isAnySupported) {
-                val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
+            if (site.isAnySupported && (site.isXbpqOrXyq || getEnableJarSpider())) {
+                val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
                 val res = spiderManager.homeContent(site, jarUrl)
                 if (res != null) return res
             }
@@ -786,8 +786,8 @@ class TvBoxRepository(context: Context) {
 
     suspend fun fetchCategoryPage(site: TvBoxSite, typeId: String, page: Int): List<VodItem> {
         if (!site.isHttpDirectSupported) {
-            if (site.isAnySupported) {
-                val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
+            if (site.isAnySupported && (site.isXbpqOrXyq || getEnableJarSpider())) {
+                val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
                 return spiderManager.categoryContent(site, jarUrl, typeId, page).orEmpty()
             }
             return emptyList()
@@ -821,6 +821,13 @@ class TvBoxRepository(context: Context) {
 
     fun setShowDownloadedInGallery(show: Boolean) {
         prefs.edit().putBoolean("tvbox_show_in_gallery", show).apply()
+    }
+
+    fun getEnableJarSpider(): Boolean =
+        prefs.getBoolean("tvbox_enable_jar_spider", false)
+
+    fun setEnableJarSpider(enabled: Boolean) {
+        prefs.edit().putBoolean("tvbox_enable_jar_spider", enabled).apply()
     }
 
     private fun normalizeSearchText(text: String): String {
@@ -888,7 +895,8 @@ class TvBoxRepository(context: Context) {
         threads: Int = getSearchThreads(),
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
-        val targets = sites.filter { it.isAnySupported && it.searchable }.take(240)
+        val allowJar = getEnableJarSpider()
+        val targets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq || (allowJar && it.isSpiderPlugin)) && it.searchable }.take(240)
         appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=${threads.coerceIn(32, 64)}")
         if (targets.isEmpty()) return@withContext emptyList()
         val effectiveThreads = threads.coerceIn(32, 64)
@@ -939,7 +947,8 @@ class TvBoxRepository(context: Context) {
         if (!site.isAnySupported || !site.searchable) return emptyList()
         val startMs = System.currentTimeMillis()
         if (!site.isHttpDirectSupported) {
-            val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
+            if (!site.isXbpqOrXyq && !getEnableJarSpider()) return emptyList()
+            val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
             val res = runCatching { spiderManager.searchContent(site, jarUrl, keyword.trim()) }
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
             val items = res.getOrDefault(emptyList())
@@ -1160,15 +1169,15 @@ class TvBoxRepository(context: Context) {
     }
 
     suspend fun resolveSpiderPlayUrl(site: TvBoxSite, flag: String, id: String): String? {
-        if (site.isHttpDirectSupported) return null
+        if (site.isHttpDirectSupported || !getEnableJarSpider()) return null
         val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
         return spiderManager.playerContent(site, jarUrl, flag, id)
     }
 
     suspend fun fetchVodDetail(site: TvBoxSite, vodId: String): VodDetail {
         if (!site.isHttpDirectSupported) {
-            if (site.isAnySupported) {
-                val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
+            if (site.isAnySupported && (site.isXbpqOrXyq || getEnableJarSpider())) {
+                val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
                 val spDetail = spiderManager.detailContent(site, jarUrl, vodId)
                 if (spDetail != null) return spDetail
             }
