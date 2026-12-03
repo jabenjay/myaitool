@@ -1957,6 +1957,8 @@ private data class HomeWeatherSnapshot(
     val feelsLikeC: Int,
     val humidity: Int,
     val windKmh: Int,
+    val pressureHpa: Int = 1013,
+    val cloudCover: Int = 0,
     val icon: String,
     val desc: String,
     val days: List<HomeWeatherDay>
@@ -2253,7 +2255,7 @@ private fun fetchHomeWeatherSnapshot(context: Context): HomeWeatherSnapshot? {
             if (formatted.isNotBlank()) city = formatted
         }
     }
-    val url = "https://api.open-meteo.com/v1/forecast?latitude=$la&longitude=$lo&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
+    val url = "https://api.open-meteo.com/v1/forecast?latitude=$la&longitude=$lo&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,surface_pressure,cloud_cover&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
     val meteoRaw = httpGetTextQuick(url) ?: return null
     return runCatching {
         val root = org.json.JSONObject(meteoRaw)
@@ -2305,6 +2307,8 @@ private fun fetchHomeWeatherSnapshot(context: Context): HomeWeatherSnapshot? {
             feelsLikeC = kotlin.math.round(cur.optDouble("apparent_temperature", 0.0)).toInt(),
             humidity = cur.optInt("relative_humidity_2m", 0),
             windKmh = kotlin.math.round(cur.optDouble("wind_speed_10m", 0.0)).toInt(),
+            pressureHpa = kotlin.math.round(cur.optDouble("surface_pressure", 1013.0)).toInt(),
+            cloudCover = cur.optInt("cloud_cover", 0),
             icon = curIcon,
             desc = curDesc,
             days = days
@@ -2499,6 +2503,7 @@ private fun HomeWeatherForecastDialog(
                     )
                 }
             } else {
+                val today = weather.days.firstOrNull()
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
@@ -2506,21 +2511,47 @@ private fun HomeWeatherForecastDialog(
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(weather.icon, fontSize = 30.sp)
-                            Text("${weather.tempC}°C", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text(weather.desc, fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(weather.icon, fontSize = 32.sp)
+                                Text("${weather.tempC}°C", fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                                Text(weather.desc, fontSize = 14.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (today != null) {
+                                Text(
+                                    text = "今日 ${today.minC}~${today.maxC}°C",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                         Text(
                             text = "体感 ${weather.feelsLikeC}°C · 湿度 ${weather.humidity}% · 风速 ${weather.windKmh} km/h",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (today != null) {
+                            Text(
+                                text = "紫外线 UV ${String.format(java.util.Locale.US, "%.1f", today.uvMax)} · 降水 ${today.precipProb}% (${String.format(java.util.Locale.US, "%.1f", today.precipMm)} mm)",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "气压 ${weather.pressureHpa} hPa · 云量 ${weather.cloudCover}% · 日出 ${today.sunrise} / 日落 ${today.sunset}",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                            )
+                        }
                     }
                 }
                 var expandedDayDate by remember { mutableStateOf<String?>(null) }

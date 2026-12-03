@@ -1320,6 +1320,8 @@ private struct HomeWeatherSnapshot {
     let feelsLikeC: Int
     let humidity: Int
     let windKmh: Int
+    var pressureHpa: Int = 1013
+    var cloudCover: Int = 0
     let icon: String
     let desc: String
     let days: [HomeWeatherDay]
@@ -1627,7 +1629,7 @@ private enum HomeWeatherFetcher {
                 city = revDist
             }
         }
-        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(la)&longitude=\(lo)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
+        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(la)&longitude=\(lo)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,surface_pressure,cloud_cover&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
         guard let root = await getJSON(urlStr),
               let cur = root["current"] as? [String: Any],
               let daily = root["daily"] as? [String: Any],
@@ -1687,6 +1689,8 @@ private enum HomeWeatherFetcher {
             feelsLikeC: Int(((cur["apparent_temperature"] as? Double) ?? 0).rounded()),
             humidity: (cur["relative_humidity_2m"] as? Int) ?? 0,
             windKmh: Int(((cur["wind_speed_10m"] as? Double) ?? 0).rounded()),
+            pressureHpa: Int(((cur["surface_pressure"] as? Double) ?? 1013).rounded()),
+            cloudCover: (cur["cloud_cover"] as? Int) ?? 0,
             icon: curIcon,
             desc: curDesc,
             days: days
@@ -1792,15 +1796,32 @@ private struct HomeWeatherForecastSheet: View {
                     }
 
                     if let w = weather {
+                        let today = w.days.first
                         VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 10) {
-                                Text(w.icon).font(.system(size: 36))
-                                Text("\(w.tempC)°C").font(.system(size: 30, weight: .bold))
-                                Text(w.desc).font(.system(size: 16)).foregroundColor(.secondary)
+                            HStack {
+                                HStack(spacing: 10) {
+                                    Text(w.icon).font(.system(size: 36))
+                                    Text("\(w.tempC)°C").font(.system(size: 30, weight: .bold))
+                                    Text(w.desc).font(.system(size: 16)).foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                if let t = today {
+                                    Text("今日 \(t.minC)~\(t.maxC)°C")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(.accentColor)
+                                }
                             }
                             Text("体感 \(w.feelsLikeC)°C · 湿度 \(w.humidity)% · 风速 \(w.windKmh) km/h")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(.secondary)
+                            if let t = today {
+                                Text("紫外线 UV \(String(format: "%.1f", t.uvMax)) · 降水 \(t.precipProb)% (\(String(format: "%.1f", t.precipMm)) mm)")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                Text("气压 \(w.pressureHpa) hPa · 云量 \(w.cloudCover)% · 日出 \(t.sunrise) / 日落 \(t.sunset)")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
