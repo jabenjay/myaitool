@@ -55,7 +55,7 @@ struct MainTabView: View {
                     case .tool(let tool):
                         switch tool {
                         case .base64: Base64ToolView(prefs: prefs)
-                        case .fileProcessor: FileProcessorView(prefs: prefs)
+                        case .fileProcessor: FileProcessorView(prefs: prefs, initialTab: incomingRouter.consumePreferredFileProcessorTab())
                         case .qrGenerator: QrToolView(prefs: prefs)
                         case .qrScanner: QrScannerView { url in path.append(.browserWithUrl(url)) }
                         case .browser: BrowserView(prefs: prefs, initialUrl: "", onOpenNovelBookshelf: { path.append(.novelBookshelf) }, onOpenDownloader: { path.append(.tool(.downloader)) })
@@ -302,9 +302,21 @@ struct MainTabView: View {
 
                 VStack(spacing: 8) {
                     incomingModuleButton(tool: .pushGit, subtitle: "作为源代码/ZIP 导入到推送列表")
-                    incomingModuleButton(tool: .fileCompressor, subtitle: "导入到文件压缩进行打包处理")
+                    incomingModuleButton(
+                        tool: .fileProcessor,
+                        subtitle: "导入到文件压缩进行打包处理",
+                        titleOverride: "文件压缩",
+                        iconOverride: "archivebox.fill",
+                        action: { incomingRouter.selectFileProcessor(tab: 0) }
+                    )
                     incomingModuleButton(tool: .base64, subtitle: "读取文件内容进行 Base64 编码")
-                    incomingModuleButton(tool: .formatFactory, subtitle: "导入图片或音视频进行格式转换")
+                    incomingModuleButton(
+                        tool: .fileProcessor,
+                        subtitle: "导入图片或音视频进行格式转换",
+                        titleOverride: "格式工厂",
+                        iconOverride: "arrow.triangle.2.circlepath",
+                        action: { incomingRouter.selectFileProcessor(tab: 1) }
+                    )
                 }
             }
             .padding(18)
@@ -316,19 +328,29 @@ struct MainTabView: View {
         }
     }
 
-    private func incomingModuleButton(tool: JoolsToolId, subtitle: String) -> some View {
+    private func incomingModuleButton(
+        tool: JoolsToolId,
+        subtitle: String,
+        titleOverride: String? = nil,
+        iconOverride: String? = nil,
+        action: (() -> Void)? = nil
+    ) -> some View {
         Button {
-            incomingRouter.selectModule(tool)
+            if let action = action {
+                action()
+            } else {
+                incomingRouter.selectModule(tool)
+            }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: tool.systemIcon)
+                Image(systemName: iconOverride ?? tool.systemIcon)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(width: 34, height: 34)
                     .background(LinearGradient(colors: tool.gradientColors, startPoint: .topLeading, endPoint: .bottomTrailing))
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(tool.title)
+                    Text(titleOverride ?? tool.title)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(.primary)
                     Text(subtitle)

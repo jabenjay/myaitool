@@ -21,6 +21,7 @@ final class IncomingFileRouter: ObservableObject {
     static let shared = IncomingFileRouter()
     @Published var pendingFile: IncomingFileItem?
     private var routedFiles: [JoolsToolId: URL] = [:]
+    private var preferredFileProcessorTab: Int = 0
 
     private init() {}
 
@@ -56,6 +57,17 @@ final class IncomingFileRouter: ObservableObject {
         routedFiles[tool] = item.url
         pendingFile = nil
         NotificationCenter.default.post(name: .joolsOpenTool, object: tool)
+    }
+
+    func selectFileProcessor(tab: Int) {
+        preferredFileProcessorTab = tab
+        selectModule(.fileProcessor)
+    }
+
+    func consumePreferredFileProcessorTab() -> Int {
+        let t = preferredFileProcessorTab
+        preferredFileProcessorTab = 0
+        return t
     }
 
     func dismissPending() {

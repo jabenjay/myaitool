@@ -116,6 +116,8 @@ struct FileProcessorView: View {
     @ObservedObject var prefs: AppPreferences
     var initialTab: Int = 0
     @State private var selectedTab: Int = 0
+    @State private var incomingCompressorUrl: URL?
+    @State private var incomingFactoryUrl: URL?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -129,9 +131,9 @@ struct FileProcessorView: View {
             .padding(.bottom, 6)
 
             TabView(selection: $selectedTab) {
-                FileCompressorView(prefs: prefs, embedded: true)
+                FileCompressorView(prefs: prefs, embedded: true, incomingUrl: $incomingCompressorUrl)
                     .tag(0)
-                FormatFactoryView(prefs: prefs, embedded: true)
+                FormatFactoryView(prefs: prefs, embedded: true, incomingUrl: $incomingFactoryUrl)
                     .tag(1)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -139,13 +141,29 @@ struct FileProcessorView: View {
         .joolsPageBackground(prefs)
         .navigationTitle("文件处理")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { selectedTab = initialTab }
+        .onAppear {
+            selectedTab = initialTab
+            if let url = IncomingFileRouter.shared.consumeFile(for: .fileProcessor) {
+                if initialTab == 1 {
+                    incomingFactoryUrl = url
+                } else {
+                    incomingCompressorUrl = url
+                }
+            }
+        }
     }
 }
 
 struct FormatFactoryView: View {
     @ObservedObject var prefs: AppPreferences
     var embedded: Bool = false
+    @Binding var incomingUrl: URL?
+
+    init(prefs: AppPreferences, embedded: Bool = false, incomingUrl: Binding<URL?> = .constant(nil)) {
+        self.prefs = prefs
+        self.embedded = embedded
+        self._incomingUrl = incomingUrl
+    }
     @State private var detectedKind: DetectedMediaKind? = nil
     @State private var selectedAsset: PhotosPickerItem?
     @State private var sourceImage: UIImage?
@@ -238,7 +256,14 @@ struct FormatFactoryView: View {
             }
         }
         .onAppear {
-            if let url = IncomingFileRouter.shared.consumeFile(for: .fileProcessor) {
+            if let url = incomingUrl ?? IncomingFileRouter.shared.consumeFile(for: .fileProcessor) {
+                incomingUrl = nil
+                Task { await detectAndLoadURL(url, displayName: url.lastPathComponent) }
+            }
+        }
+        .onChange(of: incomingUrl) { url in
+            if let url = url {
+                incomingUrl = nil
                 Task { await detectAndLoadURL(url, displayName: url.lastPathComponent) }
             }
         }

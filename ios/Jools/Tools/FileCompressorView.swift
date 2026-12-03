@@ -94,6 +94,13 @@ enum SimpleZipArchive {
 struct FileCompressorView: View {
     @ObservedObject var prefs: AppPreferences
     var embedded: Bool = false
+    @Binding var incomingUrl: URL?
+
+    init(prefs: AppPreferences, embedded: Bool = false, incomingUrl: Binding<URL?> = .constant(nil)) {
+        self.prefs = prefs
+        self.embedded = embedded
+        self._incomingUrl = incomingUrl
+    }
     @State private var tab = 0 // 0: 图片压缩, 1: 文件ZIP打包
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var origImageData: Data?
@@ -204,10 +211,15 @@ struct FileCompressorView: View {
             }
         }
         .onAppear {
-            if let url = (IncomingFileRouter.shared.consumeFile(for: .fileProcessor) ?? IncomingFileRouter.shared.consumeFile(for: .fileCompressor)),
-               let d = try? Data(contentsOf: url) {
-                pickedFiles = [(url.lastPathComponent, d)]
-                zipOutputUrl = nil
+            if let url = incomingUrl ?? IncomingFileRouter.shared.consumeFile(for: .fileProcessor) {
+                incomingUrl = nil
+                loadIncomingFile(url)
+            }
+        }
+        .onChange(of: incomingUrl) { url in
+            if let url = url {
+                incomingUrl = nil
+                loadIncomingFile(url)
             }
         }
         .fileImporter(isPresented: $showFilesImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { res in
@@ -221,6 +233,20 @@ struct FileCompressorView: View {
                 pickedFiles = list
                 zipOutputUrl = nil
             }
+        }
+    }
+
+    private func loadIncomingFile(_ url: URL) {
+        guard let d = try? Data(contentsOf: url) else { return }
+        let ext = url.pathExtension.lowercased()
+        if ["jpg", "jpeg", "png", "heic", "heif", "webp"].contains(ext), UIImage(data: d) != nil {
+            origImageData = d
+            compressedData = nil
+            tab = 0
+        } else {
+            pickedFiles = [(url.lastPathComponent, d)]
+            zipOutputUrl = nil
+            tab = 1
         }
     }
 
