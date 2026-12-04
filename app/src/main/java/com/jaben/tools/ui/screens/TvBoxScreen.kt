@@ -671,6 +671,7 @@ fun TvBoxScreen(
     var fullscreenSourceCandidates by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var isLoadingFullscreenSources by remember { mutableStateOf(false) }
     var resolvedStreamUrl by remember { mutableStateOf("") }
+    var useNativeForUrl by remember(resolvedStreamUrl) { mutableStateOf(false) }
     val activeExoPlayer = if (
         resolvedStreamUrl.startsWith("file://", ignoreCase = true) ||
         resolvedStreamUrl.startsWith("content://", ignoreCase = true)
@@ -1818,6 +1819,8 @@ fun TvBoxScreen(
                 isFullscreen = true,
                 userPaused = userPaused,
                 onUserPausedChange = { userPaused = it },
+                forceNativePlayer = useNativeForUrl,
+                onNativePlayerActivated = { useNativeForUrl = true },
                 danmakuComments = danmakuComments,
                 danmakuSettings = danmakuSettings,
                 danmakuLabel = danmakuLabel,
@@ -2403,6 +2406,8 @@ fun TvBoxScreen(
                                     isFullscreen = false,
                                     userPaused = userPaused,
                                     onUserPausedChange = { userPaused = it },
+                                    forceNativePlayer = useNativeForUrl,
+                                    onNativePlayerActivated = { useNativeForUrl = true },
                                     danmakuComments = danmakuComments,
                                     danmakuSettings = danmakuSettings,
                                     danmakuLabel = danmakuLabel,
@@ -2488,6 +2493,8 @@ fun TvBoxScreen(
                                 isFullscreen = false,
                                 userPaused = userPaused,
                                 onUserPausedChange = { userPaused = it },
+                                forceNativePlayer = useNativeForUrl,
+                                onNativePlayerActivated = { useNativeForUrl = true },
                                 danmakuComments = danmakuComments,
                                 danmakuSettings = danmakuSettings,
                                 danmakuLabel = danmakuLabel,
@@ -3632,6 +3639,8 @@ private fun TvBoxPlayerSection(
     isFullscreen: Boolean,
     userPaused: Boolean = false,
     onUserPausedChange: (Boolean) -> Unit = {},
+    forceNativePlayer: Boolean = false,
+    onNativePlayerActivated: () -> Unit = {},
     danmakuComments: List<DanmakuComment>,
     danmakuSettings: DanmakuSettings,
     danmakuLabel: String,
@@ -3698,12 +3707,18 @@ private fun TvBoxPlayerSection(
     var dragSeekTargetMs by remember { mutableLongStateOf(0L) }
     var isBarSeeking by remember { mutableStateOf(false) }
     var barSliderRatio by remember { mutableFloatStateOf(0f) }
-    var useNativeMediaPlayer by remember(streamUrl) { mutableStateOf(false) }
+    var seekHoldUntilMs by remember { mutableLongStateOf(0L) }
+    var useNativeMediaPlayer by remember(streamUrl) { mutableStateOf(forceNativePlayer) }
+    LaunchedEffect(forceNativePlayer) {
+        if (forceNativePlayer) useNativeMediaPlayer = true
+    }
     var nativeMediaPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     var nativePrepared by remember { mutableStateOf(false) }
     var nativeVideoWidth by remember { mutableIntStateOf(0) }
     var nativeVideoHeight by remember { mutableIntStateOf(0) }
     var nativePendingSeekMs by remember { mutableLongStateOf(0L) }
+    val latestOnPosUpdateImmediate by rememberUpdatedState(onPositionUpdate)
+    val latestOnNativeActivated by rememberUpdatedState(onNativePlayerActivated)
     val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     fun doPlay() {
         if (useNativeMediaPlayer) {
@@ -3719,6 +3734,11 @@ private fun TvBoxPlayerSection(
         }
     }
     fun doPause() {
+        val curPos = if (useNativeMediaPlayer) {
+            val mp = nativeMediaPlayer
+            if (mp != null && nativePrepared) runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPosMs) else currentPosMs
+        } else exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (curPos > 0L) latestOnPosUpdateImmediate(curPos)
         if (useNativeMediaPlayer) {
             val mp = nativeMediaPlayer
             if (mp != null && nativePrepared) {
@@ -3732,17 +3752,22 @@ private fun TvBoxPlayerSection(
     }
     fun doSeekTo(ms: Long) {
         val safe = ms.coerceAtLeast(0L).let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
+        seekHoldUntilMs = System.currentTimeMillis() + 1_200L
+        currentPosMs = safe
+        if (durationMs > 0L) {
+            barSliderRatio = (safe.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        }
+        if (safe > 0L) latestOnPosUpdateImmediate(safe)
         if (useNativeMediaPlayer) {
             val mp = nativeMediaPlayer
             if (mp != null && nativePrepared) {
                 runCatching {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                        mp.seekTo(safe, android.media.MediaPlayer.SEEK_CLOSEST_SYNC)
+                        mp.seekTo(safe, android.media.MediaPlayer.SEEK_CLOSEST)
                     } else {
                         mp.seekTo(safe.toInt())
                     }
                 }
-                currentPosMs = safe
             } else {
                 nativePendingSeekMs = safe
             }
@@ -3859,6 +3884,7 @@ private fun TvBoxPlayerSection(
                     playerError = null
                     nativePendingSeekMs = currentPosMs.coerceAtLeast(initialSeekMs)
                     useNativeMediaPlayer = true
+                    latestOnNativeActivated()
                     return
                 }
                 if (isLocalMedia && latestLocalFallback != null) {
@@ -3932,7 +3958,7 @@ private fun TvBoxPlayerSection(
                     if (resumeAtMs > 0L) {
                         runCatching {
                             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                preparedMp.seekTo(resumeAtMs, android.media.MediaPlayer.SEEK_CLOSEST_SYNC)
+                                preparedMp.seekTo(resumeAtMs, android.media.MediaPlayer.SEEK_CLOSEST)
                             } else {
                                 preparedMp.seekTo(resumeAtMs.toInt())
                             }
@@ -3971,6 +3997,8 @@ private fun TvBoxPlayerSection(
                 }
             }
             onDispose {
+                val cur = if (nativePrepared) runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPosMs) else currentPosMs
+                if (cur > 0L) latestOnPosUpdateImmediate(cur)
                 nativePrepared = false
                 nativeMediaPlayer = null
                 runCatching { mp.stop() }
@@ -4034,7 +4062,8 @@ private fun TvBoxPlayerSection(
         while (true) {
             if (useNativeMediaPlayer) {
                 val mp = nativeMediaPlayer
-                if (!isBarSeeking && !isHorizontalDragging && mp != null && nativePrepared) {
+                val holdActive = System.currentTimeMillis() < seekHoldUntilMs
+                if (!isBarSeeking && !isHorizontalDragging && !holdActive && mp != null && nativePrepared) {
                     val pos = runCatching { mp.currentPosition.toLong().coerceAtLeast(0L) }.getOrDefault(currentPosMs)
                     val dur = runCatching { mp.duration.toLong().coerceAtLeast(0L) }.getOrDefault(durationMs)
                     currentPosMs = pos
@@ -4045,7 +4074,8 @@ private fun TvBoxPlayerSection(
                 isPlaying = npPlaying
                 isBuffering = !nativePrepared
             } else {
-                if (!isBarSeeking && !isHorizontalDragging) {
+                val holdActive = System.currentTimeMillis() < seekHoldUntilMs
+                if (!isBarSeeking && !isHorizontalDragging && !holdActive) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val dur = exoPlayer.duration.coerceAtLeast(0L)
                     currentPosMs = pos
@@ -4064,6 +4094,7 @@ private fun TvBoxPlayerSection(
                         localStallTicks = 0
                         nativePendingSeekMs = currentPosMs.coerceAtLeast(initialSeekMs)
                         useNativeMediaPlayer = true
+                        latestOnNativeActivated()
                     }
                 } else {
                     localStallTicks = 0
