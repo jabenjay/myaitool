@@ -111,6 +111,7 @@ struct ToolboxHomeView: View {
 
     @State private var showStashedSheet: Bool = false
     @State private var weatherLocations: [SavedWeatherLocation] = HomeWeatherFetcher.loadSavedLocations()
+    @State private var weatherSlideDir: Int = 1
     @State private var selectedWeatherIdx: Int = HomeWeatherFetcher.loadSelectedLocationIndex()
     @State private var homeWeather: HomeWeatherSnapshot? = {
         let locs = HomeWeatherFetcher.loadSavedLocations()
@@ -151,60 +152,82 @@ struct ToolboxHomeView: View {
                                     .frame(maxWidth: UIScreen.main.bounds.width * 0.72, alignment: .leading)
                             } else {
                                 HStack(spacing: 4) {
-                                    Button {
+                                    ZStack(alignment: .leading) {
+                                        Group {
+                                            if homeWeather == nil && isLoadingWeather {
+                                                HomeLocatingPulseLabel()
+                                            } else {
+                                                let availW = max(UIScreen.main.bounds.width - 110.0, 140.0)
+                                                let label: String = {
+                                                    if let w = homeWeather {
+                                                        let today = w.days.first
+                                                        let tempRange = today != nil ? "\(today!.minC)~\(today!.maxC)°C" : "\(w.tempC)°C"
+                                                        let cond: String = {
+                                                            if let t = today, t.desc != w.desc, !t.desc.isEmpty, !w.desc.isEmpty {
+                                                                return "\(w.desc)到\(t.desc)"
+                                                            }
+                                                            return w.desc
+                                                        }()
+                                                        let fullText = "\(w.icon) \(w.city) · \(tempRange) \(cond)"
+                                                        let noIconText = "\(w.city) · \(tempRange) \(cond)"
+                                                        let districtOnly: String = {
+                                                            let parts = w.city.split(separator: " ")
+                                                            if parts.count > 1, let last = parts.last { return String(last) }
+                                                            return w.city
+                                                        }()
+                                                        let noCityText = "\(districtOnly) · \(tempRange) \(cond)"
+                                                        let font = UIFont.systemFont(ofSize: 12.5)
+                                                        for cand in [fullText, noIconText, noCityText] {
+                                                            let wPx = (cand as NSString).size(withAttributes: [.font: font]).width
+                                                            if wPx <= availW { return cand }
+                                                        }
+                                                        return noCityText
+                                                    }
+                                                    return "🌤️ 点击查看当地天气"
+                                                }()
+                                                Text(label)
+                                                    .font(.system(size: 12.5))
+                                                    .foregroundColor(.secondary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.tail)
+                                            }
+                                        }
+                                        .id(selectedWeatherIdx)
+                                        .transition(
+                                            .asymmetric(
+                                                insertion: .move(edge: weatherSlideDir >= 0 ? .trailing : .leading).combined(with: .opacity),
+                                                removal: .move(edge: weatherSlideDir >= 0 ? .leading : .trailing).combined(with: .opacity)
+                                            )
+                                        )
+                                    }
+                                    .clipped()
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
                                         showWeatherSheet = true
                                         if homeWeather == nil {
                                             Task { await refreshHomeWeather(force: true) }
                                         }
-                                    } label: {
-                                        if homeWeather == nil && isLoadingWeather {
-                                            HomeLocatingPulseLabel()
-                                        } else {
-                                            let availW = max(UIScreen.main.bounds.width - 110.0, 140.0)
-                                            let label: String = {
-                                                if let w = homeWeather {
-                                                    let today = w.days.first
-                                                    let tempRange = today != nil ? "\(today!.minC)~\(today!.maxC)°C" : "\(w.tempC)°C"
-                                                    let cond: String = {
-                                                        if let t = today, t.desc != w.desc, !t.desc.isEmpty, !w.desc.isEmpty {
-                                                            return "\(w.desc)到\(t.desc)"
-                                                        }
-                                                        return w.desc
-                                                    }()
-                                                    let fullText = "\(w.icon) \(w.city) · \(tempRange) \(cond)"
-                                                    let noIconText = "\(w.city) · \(tempRange) \(cond)"
-                                                    let districtOnly: String = {
-                                                        let parts = w.city.split(separator: " ")
-                                                        if parts.count > 1, let last = parts.last { return String(last) }
-                                                        return w.city
-                                                    }()
-                                                    let noCityText = "\(districtOnly) · \(tempRange) \(cond)"
-                                                    let font = UIFont.systemFont(ofSize: 12.5)
-                                                    for cand in [fullText, noIconText, noCityText] {
-                                                        let wPx = (cand as NSString).size(withAttributes: [.font: font]).width
-                                                        if wPx <= availW { return cand }
-                                                    }
-                                                    return noCityText
-                                                }
-                                                return "🌤️ 点击查看当地天气"
-                                            }()
-                                            Text(label)
-                                                .font(.system(size: 12.5))
-                                                .foregroundColor(.secondary)
-                                                .lineLimit(1)
-                                                .truncationMode(.tail)
-                                        }
                                     }
-                                    .buttonStyle(.plain)
 
                                     if weatherLocations.count > 1 {
-                                        HStack(spacing: 3) {
-                                            ForEach(0..<weatherLocations.count, id: \.self) { dotIdx in
+                                        let totalDots = weatherLocations.count
+                                        let visibleCount = min(totalDots, 3)
+                                        let windowStart = totalDots <= 3 ? 0 : min(max(0, selectedWeatherIdx - 1), totalDots - 3)
+                                        let slotW: CGFloat = 9
+                                        HStack(spacing: 0) {
+                                            ForEach(0..<totalDots, id: \.self) { dotIdx in
+                                                let dist = abs(dotIdx - selectedWeatherIdx)
+                                                let dotSz: CGFloat = dist == 0 ? 6 : (dist == 1 ? 4 : 2.8)
                                                 Circle()
-                                                    .fill(dotIdx == selectedWeatherIdx ? Color.accentColor : Color.secondary.opacity(0.35))
-                                                    .frame(width: dotIdx == selectedWeatherIdx ? 5 : 4, height: dotIdx == selectedWeatherIdx ? 5 : 4)
+                                                    .fill(dist == 0 ? Color.accentColor : Color.secondary.opacity(dist == 1 ? 0.42 : 0.25))
+                                                    .frame(width: dotSz, height: dotSz)
+                                                    .frame(width: slotW, height: 10)
                                             }
                                         }
+                                        .offset(x: -CGFloat(windowStart) * slotW)
+                                        .animation(.easeInOut(duration: 0.24), value: selectedWeatherIdx)
+                                        .frame(width: slotW * CGFloat(visibleCount), height: 10, alignment: .leading)
+                                        .clipped()
                                         .padding(.horizontal, 2)
                                     }
 
@@ -228,19 +251,21 @@ struct ToolboxHomeView: View {
                                         .disabled(isLoadingWeather)
                                     }
                                 }
+                                .padding(.vertical, 6)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
-                                .gesture(
-                                    DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                                .highPriorityGesture(
+                                    DragGesture(minimumDistance: 12, coordinateSpace: .local)
                                         .onEnded { val in
                                             guard weatherLocations.count > 1,
                                                   abs(val.translation.width) > abs(val.translation.height),
-                                                  abs(val.translation.width) > 30 else { return }
+                                                  abs(val.translation.width) > 18 else { return }
                                             let count = weatherLocations.count
-                                            let nextIdx = val.translation.width < 0
+                                            let dir = val.translation.width < 0 ? 1 : -1
+                                            let nextIdx = dir > 0
                                                 ? (selectedWeatherIdx + 1) % count
                                                 : (selectedWeatherIdx - 1 + count) % count
-                                            selectWeatherLocation(index: nextIdx)
+                                            selectWeatherLocation(index: nextIdx, dir: dir)
                                         }
                                 )
                             }
@@ -850,12 +875,15 @@ struct ToolboxHomeView: View {
         return weatherLocations.indices.contains(safeIdx) ? weatherLocations[safeIdx] : .auto
     }
 
-    private func selectWeatherLocation(index: Int) {
+    private func selectWeatherLocation(index: Int, dir: Int = 1) {
         let safeIdx = min(max(0, index), max(0, weatherLocations.count - 1))
-        selectedWeatherIdx = safeIdx
+        weatherSlideDir = dir
+        withAnimation(.easeInOut(duration: 0.26)) {
+            selectedWeatherIdx = safeIdx
+            let loc = weatherLocations.indices.contains(safeIdx) ? weatherLocations[safeIdx] : .auto
+            homeWeather = HomeWeatherFetcher.loadCached(locId: loc.id)
+        }
         HomeWeatherFetcher.saveSelectedLocationIndex(safeIdx)
-        let loc = activeWeatherLocation()
-        homeWeather = HomeWeatherFetcher.loadCached(locId: loc.id)
         Task { await refreshHomeWeather(force: homeWeather == nil) }
     }
 

@@ -448,7 +448,7 @@ fun PocketToolboxApp(
                     val dockExtraPadding = if (visuals.isLiquidGlass) 92.dp else 0.dp
                     HorizontalPager(
                         state = pagerState,
-                        userScrollEnabled = !isHomeDragging,
+                        userScrollEnabled = false,
                         modifier = Modifier.fillMaxSize()
                     ) { page ->
                         when (page) {

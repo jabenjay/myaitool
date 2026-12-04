@@ -29,7 +29,14 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -339,6 +346,7 @@ fun ToolboxHomeScreen(
     var homeGridRootOrigin by remember { mutableStateOf(Offset.Zero) }
     var showStashedSheet by remember { mutableStateOf(false) }
     var weatherLocations by remember { mutableStateOf(loadSavedWeatherLocations(context)) }
+    var weatherSlideDir by remember { mutableIntStateOf(1) }
     var selectedWeatherIdx by remember {
         mutableIntStateOf(loadSelectedWeatherLocationIndex(context).coerceIn(0, (weatherLocations.size - 1).coerceAtLeast(0)))
     }
@@ -545,6 +553,7 @@ fun ToolboxHomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
                                         .pointerInput(weatherLocations.size, selectedWeatherIdx) {
                                             if (weatherLocations.size <= 1) return@pointerInput
                                             var totalDragX = 0f
@@ -556,13 +565,15 @@ fun ToolboxHomeScreen(
                                                 },
                                                 onHorizontalDrag = { change, dragAmount ->
                                                     totalDragX += dragAmount
-                                                    if (!switched && kotlin.math.abs(totalDragX) > 42f) {
+                                                    if (!switched && kotlin.math.abs(totalDragX) > 26f) {
                                                         switched = true
                                                         change.consume()
                                                         val count = weatherLocations.size
                                                         val nextIdx = if (totalDragX < 0f) {
+                                                            weatherSlideDir = 1
                                                             (selectedWeatherIdx + 1) % count
                                                         } else {
+                                                            weatherSlideDir = -1
                                                             (selectedWeatherIdx - 1 + count) % count
                                                         }
                                                         selectedWeatherIdx = nextIdx
@@ -572,14 +583,22 @@ fun ToolboxHomeScreen(
                                             )
                                         }
                                 ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 12.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    AnimatedContent(
+                                        targetState = selectedWeatherIdx,
+                                        transitionSpec = {
+                                            val forward = weatherSlideDir >= 0
+                                            (slideInHorizontally(animationSpec = tween(260)) { fullW ->
+                                                if (forward) fullW else -fullW
+                                            } + fadeIn(animationSpec = tween(220))).togetherWith(
+                                                slideOutHorizontally(animationSpec = tween(260)) { fullW ->
+                                                    if (forward) -fullW else fullW
+                                                } + fadeOut(animationSpec = tween(180))
+                                            )
+                                        },
+                                        label = "weatherCarousel",
                                         modifier = Modifier
                                             .weight(1f, fill = false)
+                                            .clipToBounds()
                                             .clickable {
                                                 showWeatherDialog = true
                                                 if (homeWeather == null) {
@@ -587,23 +606,65 @@ fun ToolboxHomeScreen(
                                                     weatherRefreshTick++
                                                 }
                                             }
-                                    )
+                                    ) { _ ->
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 if (weatherLocations.size > 1) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 2.dp)
+                                    val totalDots = weatherLocations.size
+                                    val visibleCount = totalDots.coerceAtMost(3)
+                                    val windowStart = if (totalDots <= 3) 0 else (selectedWeatherIdx - 1).coerceIn(0, totalDots - 3)
+                                    val slotWidth = 9.dp
+                                    val scrollOffset by animateDpAsState(
+                                        targetValue = -(slotWidth * windowStart),
+                                        animationSpec = tween(durationMillis = 240),
+                                        label = "weatherDotsScroll"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(horizontal = 2.dp)
+                                            .width(slotWidth * visibleCount)
+                                            .height(10.dp)
+                                            .clipToBounds(),
+                                        contentAlignment = Alignment.CenterStart
                                     ) {
-                                        weatherLocations.indices.forEach { dotIdx ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(if (dotIdx == selectedWeatherIdx) 5.dp else 4.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (dotIdx == selectedWeatherIdx) MaterialTheme.colorScheme.primary
-                                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.offset(x = scrollOffset)
+                                        ) {
+                                            for (dotIdx in 0 until totalDots) {
+                                                val dist = kotlin.math.abs(dotIdx - selectedWeatherIdx)
+                                                val dotSize by animateDpAsState(
+                                                    targetValue = when (dist) {
+                                                        0 -> 6.dp
+                                                        1 -> 4.dp
+                                                        else -> 2.8.dp
+                                                    },
+                                                    animationSpec = tween(durationMillis = 220),
+                                                    label = "weatherDotSize"
+                                                )
+                                                Box(
+                                                    modifier = Modifier.width(slotWidth),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(dotSize)
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                if (dist == 0) MaterialTheme.colorScheme.primary
+                                                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                                                    alpha = if (dist == 1) 0.42f else 0.25f
+                                                                )
+                                                            )
                                                     )
-                                            )
+                                                }
+                                            }
                                         }
                                     }
                                 }
