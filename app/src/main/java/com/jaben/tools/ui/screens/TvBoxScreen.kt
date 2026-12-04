@@ -539,13 +539,22 @@ fun TvBoxScreen(
         }
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
+            .setTsExtractorFlags(
+                androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                    androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+            )
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+        val localLoadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(2_000, 15_000, 300, 800)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         val audioAttrs = androidx.media3.common.AudioAttributes.Builder()
             .setUsage(androidx.media3.common.C.USAGE_MEDIA)
             .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(localLoadControl)
             .build()
             .apply {
                 setAudioAttributes(audioAttrs, true)
@@ -3867,6 +3876,8 @@ private fun TvBoxPlayerSection(
 
     LaunchedEffect(exoPlayer, streamUrl, isLocalMedia) {
         var lastSaved = 0L
+        var localStallTicks = 0
+        var localNudgeAttempted = false
         while (true) {
             if (!isBarSeeking && !isHorizontalDragging) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -3881,6 +3892,28 @@ private fun TvBoxPlayerSection(
             }
             isPlaying = exoPlayer.isPlaying
             isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING && !isPlaying
+            if (isLocalMedia && isBuffering && !latestUserPaused && !isBarSeeking && !isHorizontalDragging && streamUrl.isNotBlank()) {
+                localStallTicks++
+                if (localStallTicks == 20 && !localNudgeAttempted) {
+                    localNudgeAttempted = true
+                    val dur = exoPlayer.duration.coerceAtLeast(0L)
+                    val targetPos = (exoPlayer.currentPosition.coerceAtLeast(0L) + 1_500L)
+                        .let { if (dur > 0L) it.coerceAtMost((dur - 500L).coerceAtLeast(0L)) else it }
+                    exoPlayer.seekTo(targetPos)
+                    exoPlayer.playWhenReady = true
+                    exoPlayer.play()
+                } else if (localStallTicks >= 40) {
+                    localStallTicks = 0
+                    if (latestLocalFallback != null) {
+                        isBuffering = false
+                        latestLocalFallback?.invoke()
+                        break
+                    }
+                }
+            } else {
+                localStallTicks = 0
+                if (isPlaying) localNudgeAttempted = false
+            }
             if (isPlaying && currentPosMs - lastSaved > 8_000L) {
                 lastSaved = currentPosMs
                 onPositionUpdate(currentPosMs)

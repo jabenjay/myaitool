@@ -961,6 +961,7 @@ class BrowserDownloadManager(
             val buf = ByteBuffer.allocate(1024 * 1024)
             val info = MediaCodec.BufferInfo()
             val lastPtsByTrack = HashMap<Int, Long>()
+            val ptsOffsetByTrack = HashMap<Int, Long>()
             while (true) {
                 val trackIdx = extractor.sampleTrackIndex
                 if (trackIdx < 0) break
@@ -970,7 +971,16 @@ class BrowserDownloadManager(
                 if (dstTrack != null) {
                     val rawPts = extractor.sampleTime.coerceAtLeast(0L)
                     val prevPts = lastPtsByTrack[dstTrack] ?: -1L
-                    val safePts = if (rawPts <= prevPts) prevPts + 1L else rawPts
+                    var ptsOffset = ptsOffsetByTrack[dstTrack] ?: 0L
+                    var adjPts = rawPts + ptsOffset
+                    if (prevPts >= 0L) {
+                        if (adjPts + 500_000L < prevPts || adjPts - prevPts > 10_000_000L) {
+                            ptsOffset = prevPts + 33_333L - rawPts
+                            ptsOffsetByTrack[dstTrack] = ptsOffset
+                            adjPts = rawPts + ptsOffset
+                        }
+                    }
+                    val safePts = if (adjPts <= prevPts) prevPts + 1L else adjPts
                     lastPtsByTrack[dstTrack] = safePts
                     info.offset = 0
                     info.size = size
