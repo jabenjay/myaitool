@@ -475,9 +475,9 @@ fun TvBoxScreen(
                 }
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
                     if (dataSpec.position == 0L) {
-                        val probeLen = 65536
+                        val probeLen = 524288
                         val probeSpec = dataSpec.buildUpon().setLength(probeLen.toLong()).build()
-                        val totalLen = runCatching { inner.open(probeSpec) }.getOrDefault(-1L)
+                        runCatching { inner.open(probeSpec) }
                         val probeBuf = ByteArray(probeLen)
                         var readTotal = 0
                         while (readTotal < probeLen) {
@@ -487,15 +487,20 @@ fun TvBoxScreen(
                         }
                         runCatching { inner.close() }
                         var foundSync = 0
-                        if (readTotal > 376 && probeBuf[0] != 0x47.toByte()) {
+                        if (readTotal > 376) {
+                            val isDirectTs = readTotal > 376 &&
+                                probeBuf[0] == 0x47.toByte() &&
+                                probeBuf[188] == 0x47.toByte() &&
+                                probeBuf[376] == 0x47.toByte()
                             val isMp4 = readTotal >= 8 && probeBuf[4] == 'f'.code.toByte() && probeBuf[5] == 't'.code.toByte()
                             val isFlv = readTotal >= 3 && probeBuf[0] == 'F'.code.toByte() && probeBuf[1] == 'L'.code.toByte() && probeBuf[2] == 'V'.code.toByte()
                             val isMkv = readTotal >= 4 && probeBuf[0] == 0x1A.toByte() && probeBuf[1] == 0x45.toByte()
-                            if (!isMp4 && !isFlv && !isMkv) {
-                                for (idx in 1 until (readTotal - 376)) {
+                            if (!isDirectTs && !isMp4 && !isFlv && !isMkv) {
+                                for (idx in 0 until (readTotal - 376)) {
                                     if (probeBuf[idx] == 0x47.toByte() &&
                                         probeBuf[idx + 188] == 0x47.toByte() &&
-                                        probeBuf[idx + 376] == 0x47.toByte()
+                                        probeBuf[idx + 376] == 0x47.toByte() &&
+                                        (idx + 564 >= readTotal || probeBuf[idx + 564] == 0x47.toByte())
                                     ) {
                                         foundSync = idx
                                         break
@@ -509,7 +514,10 @@ fun TvBoxScreen(
                         } else dataSpec
                         return inner.open(realSpec)
                     }
-                    return inner.open(dataSpec)
+                    val adjSpec = if (skipOffset > 0L) {
+                        dataSpec.buildUpon().setPosition(dataSpec.position + skipOffset).build()
+                    } else dataSpec
+                    return inner.open(adjSpec)
                 }
                 override fun read(buffer: ByteArray, offset: Int, length: Int): Int = inner.read(buffer, offset, length)
                 override fun getUri(): android.net.Uri? = inner.uri
@@ -1701,19 +1709,32 @@ fun TvBoxScreen(
         }
     }
 
+    fun exitDetailPlayer() {
+        failoverJob?.cancel()
+        failoverJob = null
+        activePlaybackToken++
+        userPaused = true
+        runCatching {
+            sharedExoPlayer.playWhenReady = false
+            sharedExoPlayer.stop()
+            sharedExoPlayer.clearMediaItems()
+        }
+        runCatching {
+            localExoPlayer.playWhenReady = false
+            localExoPlayer.stop()
+            localExoPlayer.clearMediaItems()
+        }
+        selectedDetail = null
+        resolvedStreamUrl = ""
+        sniffingWebUrl = null
+        danmakuComments = emptyList()
+        danmakuLabel = ""
+    }
+
     BackHandler(enabled = isFullscreen || selectedDetail != null || isShowingSearchResults) {
         when {
             isFullscreen -> isFullscreen = false
-            selectedDetail != null -> {
-                failoverJob?.cancel()
-                activePlaybackToken++
-                sharedExoPlayer.stop()
-                sharedExoPlayer.clearMediaItems()
-                selectedDetail = null
-                resolvedStreamUrl = ""
-                sniffingWebUrl = null
-                danmakuComments = emptyList()
-            }
+            selectedDetail != null -> exitDetailPlayer()
             isShowingSearchResults -> {
                 isShowingSearchResults = false
             }
@@ -2109,11 +2130,7 @@ fun TvBoxScreen(
                     navigationIcon = {
                         IconButton(onClick = {
                             if (selectedDetail != null) {
-                                sharedExoPlayer.pause()
-                                selectedDetail = null
-                                resolvedStreamUrl = ""
-                                sniffingWebUrl = null
-                                danmakuComments = emptyList()
+                                exitDetailPlayer()
                             } else if (isShowingSearchResults) {
                                 isShowingSearchResults = false
                             } else {

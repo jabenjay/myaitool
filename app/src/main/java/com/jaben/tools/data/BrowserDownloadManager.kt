@@ -848,12 +848,15 @@ class BrowserDownloadManager(
                                 segBytes = cipher.doFinal(segBytes)
                             }
                         }
-                        if (mapUri == null && segBytes.size > 377 && segBytes[0] != 0x47.toByte()) {
-                            val limit = minOf(segBytes.size - 377, 65536)
+                        if (mapUri == null && segBytes.size > 377 &&
+                            !(segBytes[0] == 0x47.toByte() && segBytes[188] == 0x47.toByte() && segBytes[376] == 0x47.toByte())
+                        ) {
+                            val limit = minOf(segBytes.size - 377, 524288)
                             for (off in 1 until limit) {
                                 if (segBytes[off] == 0x47.toByte() &&
                                     segBytes[off + 188] == 0x47.toByte() &&
-                                    segBytes[off + 376] == 0x47.toByte()
+                                    segBytes[off + 376] == 0x47.toByte() &&
+                                    (off + 564 >= segBytes.size || segBytes[off + 564] == 0x47.toByte())
                                 ) {
                                     segBytes = segBytes.copyOfRange(off, segBytes.size)
                                     break
