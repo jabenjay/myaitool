@@ -577,58 +577,68 @@ struct DownloaderView: View {
             .buttonStyle(.plain)
 
             if isExp {
-                ForEach(Array(sorted.enumerated()), id: \.element.id) { epIdx, epItem in
-                    let _ = fileCheckTick
-                    let epLocalURL = browserDm.localFileURL(for: epItem)
-                    let isEpDeleted = epLocalURL == nil
-                    let epSz = ByteCountFormatter.string(fromByteCount: max(epItem.totalBytes, epItem.downloadedBytes), countStyle: .file)
-                    HStack(spacing: 12) {
-                        Button {
-                            if epLocalURL != nil {
-                                browserDm.pendingTvBoxPlayRequest = (title, sorted, epIdx)
-                                NotificationCenter.default.post(name: .joolsOpenTool, object: JoolsToolId.tvBox)
-                            } else {
-                                toastMsg = "本地文件已删除"
-                            }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(epItem.episodeTitle.isEmpty ? epItem.fileName : epItem.episodeTitle)
-                                        .font(.system(size: 13))
-                                        .strikethrough(isEpDeleted, color: .secondary)
-                                        .foregroundColor(isEpDeleted ? .secondary : .primary)
-                                        .lineLimit(1)
-                                    Text(isEpDeleted ? "\(epSz) · 已删除" : epSz)
-                                        .font(.system(size: 11))
-                                        .foregroundColor(.secondary)
-                                }
-                                Spacer()
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if let u = epLocalURL {
-                            Button {
-                                shareFileURL = u
-                            } label: {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 15))
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                        Button(role: .destructive) {
-                            browserDm.deleteItem(epItem, deleteLocalFile: true)
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 15))
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                    .padding(.leading, 18)
-                    .padding(.vertical, 4)
+                ForEach(sorted.indices, id: \.self) { epIdx in
+                    browserVideoEpisodeRow(epIdx: epIdx, epItem: sorted[epIdx], folderTitle: title, sorted: sorted)
                 }
             }
         }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func browserVideoEpisodeRow(
+        epIdx: Int,
+        epItem: BrowserDownloadItem,
+        folderTitle: String,
+        sorted: [BrowserDownloadItem]
+    ) -> some View {
+        let _ = fileCheckTick
+        let epLocalURL = browserDm.localFileURL(for: epItem)
+        let isEpDeleted = epLocalURL == nil
+        let epSz = ByteCountFormatter.string(fromByteCount: max(epItem.totalBytes, epItem.downloadedBytes), countStyle: .file)
+        HStack(spacing: 12) {
+            Button {
+                if epLocalURL != nil {
+                    browserDm.pendingTvBoxPlayRequest = (folderTitle, sorted, epIdx)
+                    NotificationCenter.default.post(name: .joolsOpenTool, object: JoolsToolId.tvBox)
+                } else {
+                    toastMsg = "本地文件已删除"
+                }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(epItem.episodeTitle.isEmpty ? epItem.fileName : epItem.episodeTitle)
+                            .font(.system(size: 13))
+                            .strikethrough(isEpDeleted, color: .secondary)
+                            .foregroundColor(isEpDeleted ? .secondary : .primary)
+                            .lineLimit(1)
+                        Text(isEpDeleted ? "\(epSz) · 已删除" : epSz)
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if let u = epLocalURL {
+                Button {
+                    shareFileURL = u
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 15))
+                }
+                .buttonStyle(.borderless)
+            }
+            Button(role: .destructive) {
+                browserDm.deleteItem(epItem, deleteLocalFile: true)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 15))
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.leading, 18)
         .padding(.vertical, 4)
     }
 

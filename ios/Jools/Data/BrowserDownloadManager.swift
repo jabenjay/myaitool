@@ -114,7 +114,6 @@ final class BrowserDownloadManager: ObservableObject {
 
     @Published var items: [BrowserDownloadItem] = []
     var pendingTvBoxPlayRequest: (folderTitle: String, items: [BrowserDownloadItem], clickedIndex: Int)? = nil
-    var pendingTvBoxPlayRequest: (folderTitle: String, items: [BrowserDownloadItem], clickedIndex: Int)? = nil
 
     private let fm = FileManager.default
     private var downloadsDir: URL {
