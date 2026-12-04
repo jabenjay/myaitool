@@ -1443,7 +1443,6 @@ fun TvBoxScreen(
         val valid = folderItems.filter { !it.savedUri.isNullOrBlank() }
         val safeIdx = clickedIdx.coerceIn(0, (valid.size - 1).coerceAtLeast(0))
         val clicked = valid.getOrNull(safeIdx) ?: return
-        val clickedUri = clicked.savedUri ?: return
         val localEps = valid.map { d ->
             val epLabel = d.episodeTitle.ifBlank {
                 d.fileName.substringBeforeLast('.').substringAfter('_', d.fileName.substringBeforeLast('.'))
@@ -1475,84 +1474,6 @@ fun TvBoxScreen(
             if (localDm.isNotEmpty()) {
                 danmakuComments = localDm
                 danmakuLabel = "本地弹幕 (${localDm.size}条)"
-            }
-        }
-
-        // Background: load online source lines & all episodes so undownloaded episodes can be streamed directly
-        scope.launch {
-            val allSites = (parsedConfig?.sites.orEmpty() + knownSitesByKey.values + TvBoxRepository.BUILTIN_DIRECT_CMS_SITES)
-                .distinctBy { "${it.key}|${it.effectiveApi}" }
-            val metaItem = valid.firstOrNull { it.vodId.isNotBlank() && (it.siteKey.isNotBlank() || it.siteApi.isNotBlank()) }
-            var targetSite: TvBoxSite? = null
-            var targetVodId: String? = null
-            if (metaItem != null) {
-                targetSite = allSites.firstOrNull { it.effectiveApi == metaItem.siteApi && metaItem.siteApi.isNotBlank() }
-                    ?: allSites.firstOrNull { it.key == metaItem.siteKey && metaItem.siteKey.isNotBlank() }
-                targetVodId = metaItem.vodId
-            }
-            if (targetSite == null || targetVodId.isNullOrBlank()) {
-                val hist = repo.getWatchHistory().firstOrNull {
-                    it.siteKey != "__local__" && it.vodName.equals(folderTitle, ignoreCase = true)
-                }
-                if (hist != null) {
-                    targetSite = allSites.firstOrNull { it.key == hist.siteKey }
-                    targetVodId = hist.vodId
-                }
-            }
-            var onlineDetail: VodDetail? = if (targetSite != null && !targetVodId.isNullOrBlank()) {
-                runCatching { repo.fetchVodDetail(targetSite, targetVodId) }.getOrNull()
-            } else null
-
-            if (onlineDetail == null || onlineDetail.playLines.isEmpty()) {
-                val searchSites = allSites.filter { it.isAnySupported }.take(18)
-                val candidates = runCatching {
-                    repo.searchSitesConcurrently(searchSites, folderTitle, threads = 32)
-                }.getOrDefault(emptyList())
-                val bestCand = candidates.firstOrNull { it.vodName.equals(folderTitle, ignoreCase = true) }
-                    ?: candidates.firstOrNull()
-                if (bestCand != null) {
-                    val candSite = allSites.firstOrNull { it.key == bestCand.siteKey }
-                    if (candSite != null) {
-                        onlineDetail = runCatching { repo.fetchVodDetail(candSite, bestCand.vodId) }.getOrNull()
-                    }
-                }
-            }
-
-            val fetched = onlineDetail ?: return@launch
-            if (fetched.playLines.isEmpty()) return@launch
-            if (selectedDetail?.item?.vodName != folderTitle) return@launch
-
-            val localByKey = LinkedHashMap<String, VodEpisode>()
-            localEps.forEach { lep ->
-                localByKey.putIfAbsent(normalizeEpKey(lep.name), lep)
-            }
-            val usedLocalUrls = HashSet<String>()
-            val primaryOnlineEps = fetched.playLines.first().episodes
-            val mergedEps = primaryOnlineEps.map { oep ->
-                val matchedLocal = localByKey[normalizeEpKey(oep.name)]
-                if (matchedLocal != null) {
-                    usedLocalUrls.add(matchedLocal.url)
-                    VodEpisode(name = oep.name, url = matchedLocal.url)
-                } else {
-                    oep
-                }
-            }.toMutableList()
-            localEps.forEach { lep ->
-                if (lep.url !in usedLocalUrls) {
-                    mergedEps.add(lep)
-                }
-            }
-
-            val newEpIdx = mergedEps.indexOfFirst { it.url == clickedUri }.let { idx ->
-                if (idx >= 0) idx else safeIdx.coerceIn(0, (mergedEps.size - 1).coerceAtLeast(0))
-            }
-            val mergedDetail = VodDetail(
-                item = fetched.item.copy(vodRemarks = "本地已下载 (${localEps.size}/${mergedEps.size}集)"),
-                playLines = listOf(VodPlayLine(flag = "本地文件", episodes = mergedEps)) + fetched.playLines
-            )
-            selectedDetail = mergedDetail
-            if (currentLineIndex == 0) {
-                currentEpisodeIndex = newEpIdx
             }
         }
     }
@@ -4750,41 +4671,43 @@ private fun TvBoxPlayerSection(
                                     Text("选集", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                                 }
                             }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .height(28.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        controlTick++
-                                        onOpenSourcePicker()
-                                    }
-                                    .padding(horizontal = 6.dp)
-                            ) {
-                                Text("换源", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .combinedClickable(
-                                        onClick = {
+                            if (!isLocalMedia) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
                                             controlTick++
-                                            onOpenDownloadDialog()
-                                        },
-                                        onLongClick = {
-                                            controlTick++
-                                            onOpenDownloader()
+                                            onOpenSourcePicker()
                                         }
+                                        .padding(horizontal = 6.dp)
+                                ) {
+                                    Text("换源", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .combinedClickable(
+                                            onClick = {
+                                                controlTick++
+                                                onOpenDownloadDialog()
+                                            },
+                                            onLongClick = {
+                                                controlTick++
+                                                onOpenDownloader()
+                                            }
+                                        )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = "下载集数（长按进入下载管理）",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(17.dp)
                                     )
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = "下载集数（长按进入下载管理）",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp)
-                                )
+                                }
                             }
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -5165,14 +5088,16 @@ private fun TvBoxEpisodeSelectorPane(
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("播放线路", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(detail.playLines) { idx, line ->
-                    FilterChip(
-                        selected = idx == currentLineIndex,
-                        onClick = { onSelectLine(idx) },
-                        label = { Text(line.flag, maxLines = 1) }
-                    )
+            if (detail.item.siteKey != "__local__") {
+                Text("播放线路", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(detail.playLines) { idx, line ->
+                        FilterChip(
+                            selected = idx == currentLineIndex,
+                            onClick = { onSelectLine(idx) },
+                            label = { Text(line.flag, maxLines = 1) }
+                        )
+                    }
                 }
             }
             val episodes = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
@@ -5194,11 +5119,6 @@ private fun TvBoxCollapsibleEpisodeGrid(
     darkOverlay: Boolean,
     onSelectEpisode: (Int) -> Unit
 ) {
-    val hasAnyLocalInLine = episodes.any { ep ->
-        ep.url.startsWith("file://", ignoreCase = true) ||
-            ep.url.startsWith("content://", ignoreCase = true) ||
-            ep.url.startsWith("/")
-    }
     val groupSize = 50
     val activeGroup = (currentEpisodeIndex.coerceAtLeast(0)) / groupSize
     var expandedGroups by remember(episodes.size, currentEpisodeIndex) {
@@ -5259,7 +5179,6 @@ private fun TvBoxCollapsibleEpisodeGrid(
                     indexedEpisodes = episodes.withIndex().toList().subList(start, end),
                     currentEpisodeIndex = currentEpisodeIndex,
                     darkOverlay = darkOverlay,
-                    hasAnyLocalInLine = hasAnyLocalInLine,
                     onSelectEpisode = onSelectEpisode
                 )
             }
@@ -5272,15 +5191,12 @@ private fun TvBoxEpisodeRows(
     indexedEpisodes: List<IndexedValue<VodEpisode>>,
     currentEpisodeIndex: Int,
     darkOverlay: Boolean,
-    hasAnyLocalInLine: Boolean = false,
     onSelectEpisode: (Int) -> Unit
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        val hasAnyLocal = hasAnyLocalInLine
-        val dashedColor = if (darkOverlay) Color.White.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
         val chunked = indexedEpisodes.chunked(4)
         chunked.forEach { rowEps ->
             Row(
@@ -5289,58 +5205,25 @@ private fun TvBoxEpisodeRows(
             ) {
                 rowEps.forEach { (eIdx, ep) ->
                     val selected = eIdx == currentEpisodeIndex
-                    val isLocalCached = ep.url.startsWith("file://", ignoreCase = true) ||
-                        ep.url.startsWith("content://", ignoreCase = true) ||
-                        ep.url.startsWith("/")
-                    val isUndownloadedInLocal = hasAnyLocal && !isLocalCached && !selected
                     Surface(
                         onClick = { onSelectEpisode(eIdx) },
                         shape = RoundedCornerShape(10.dp),
                         color = when {
                             selected -> MaterialTheme.colorScheme.primary
-                            isUndownloadedInLocal -> Color.Transparent
-                            isLocalCached && darkOverlay -> Color.White.copy(alpha = 0.24f)
-                            isLocalCached -> MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                             darkOverlay -> Color.White.copy(alpha = 0.12f)
                             else -> MaterialTheme.colorScheme.surface
                         },
-                        border = when {
-                            isUndownloadedInLocal -> null
-                            darkOverlay -> null
-                            else -> BorderStroke(
-                                1.dp,
-                                when {
-                                    selected -> MaterialTheme.colorScheme.primary
-                                    isLocalCached -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                                    else -> MaterialTheme.colorScheme.outlineVariant
-                                }
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .then(
-                                if (isUndownloadedInLocal) {
-                                    Modifier.drawBehind {
-                                        val r = 10.dp.toPx()
-                                        drawRoundRect(
-                                            color = dashedColor,
-                                            cornerRadius = CornerRadius(r, r),
-                                            style = Stroke(
-                                                width = 1.dp.toPx(),
-                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                                            )
-                                        )
-                                    }
-                                } else Modifier
-                            )
+                        border = if (darkOverlay) null else BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Text(
                             text = ep.name,
                             fontSize = 12.sp,
                             color = when {
                                 selected -> MaterialTheme.colorScheme.onPrimary
-                                isUndownloadedInLocal -> if (darkOverlay) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
-                                isLocalCached && !darkOverlay -> MaterialTheme.colorScheme.onSurface
                                 darkOverlay -> Color.White
                                 else -> MaterialTheme.colorScheme.onSurface
                             },

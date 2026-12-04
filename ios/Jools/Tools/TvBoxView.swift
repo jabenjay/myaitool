@@ -212,7 +212,6 @@ struct TvBoxView: View {
         showDownloadsSheet = false
         let safeIdx = min(max(0, clickedIndex), validPairs.count - 1)
         let clicked = validPairs[safeIdx]
-        let clickedUrlStr = clicked.url.absoluteString
         let localEps = validPairs.map { pair in
             let base = (pair.item.fileName as NSString).deletingPathExtension
             let fallbackEp = base.contains("_") ? String(base.split(separator: "_", maxSplits: 1).last ?? Substring(base)) : base
@@ -247,96 +246,6 @@ struct TvBoxView: View {
             if !localDm.isEmpty {
                 danmakuComments = localDm
                 danmakuLabel = "本地弹幕 (\(localDm.count)条)"
-            }
-        }
-
-        // 后台拉取原片源全部在线线路与完整剧集，未下载集数可直接在线观看
-        Task {
-            var seenSiteIds = Set<String>()
-            var allSites: [TvBoxSite] = []
-            for s in ((parsedConfig?.sites ?? []) + Array(knownSitesByKey.values) + TvBoxRepository.builtinDirectCmsSites) {
-                let k = "\(s.key)|\(s.effectiveApi)"
-                if seenSiteIds.insert(k).inserted {
-                    allSites.append(s)
-                }
-            }
-            var targetSite: TvBoxSite? = nil
-            var targetVodId: String = ""
-            if let meta = validPairs.first(where: { !$0.item.vodId.isEmpty && (!$0.item.siteKey.isEmpty || !$0.item.siteApi.isEmpty) })?.item {
-                targetSite = allSites.first(where: { !$0.effectiveApi.isEmpty && $0.effectiveApi == meta.siteApi })
-                    ?? allSites.first(where: { !$0.key.isEmpty && $0.key == meta.siteKey })
-                targetVodId = meta.vodId
-            }
-            if targetSite == nil || targetVodId.isEmpty {
-                if let hist = repo.watchHistory.first(where: { $0.siteKey != "__local__" && $0.vodName.caseInsensitiveCompare(folderTitle) == .orderedSame }) {
-                    targetSite = allSites.first(where: { $0.key == hist.siteKey })
-                    targetVodId = hist.vodId
-                }
-            }
-
-            var onlineDetail: VodDetail? = nil
-            if let site = targetSite, !targetVodId.isEmpty {
-                onlineDetail = try? await repo.fetchVodDetail(site: site, vodId: targetVodId)
-            }
-            if onlineDetail == nil || onlineDetail?.playLines.isEmpty == true {
-                let searchSites = Array(allSites.filter { $0.isAnySupported }.prefix(18))
-                let candidates = await repo.searchSitesConcurrently(sites: searchSites, keyword: folderTitle, threads: 32)
-                let bestCand = candidates.first(where: { $0.vodName.caseInsensitiveCompare(folderTitle) == .orderedSame }) ?? candidates.first
-                if let cand = bestCand,
-                   let candSite = allSites.first(where: { !$0.effectiveApi.isEmpty && $0.effectiveApi == cand.siteApi })
-                    ?? allSites.first(where: { $0.key == cand.siteKey }) {
-                    onlineDetail = try? await repo.fetchVodDetail(site: candSite, vodId: cand.vodId)
-                }
-            }
-
-            guard let fetched = onlineDetail, !fetched.playLines.isEmpty else { return }
-            guard selectedDetail?.item.vodName == folderTitle else { return }
-
-            var localByKey: [String: VodEpisode] = [:]
-            for lep in localEps {
-                let k = normalizeEpKey(lep.name)
-                if localByKey[k] == nil { localByKey[k] = lep }
-            }
-            var usedLocalUrls = Set<String>()
-            let primaryOnlineEps = fetched.playLines[0].episodes
-            var mergedEps: [VodEpisode] = primaryOnlineEps.map { oep in
-                if let matched = localByKey[normalizeEpKey(oep.name)] {
-                    usedLocalUrls.insert(matched.url)
-                    return VodEpisode(name: oep.name, url: matched.url)
-                }
-                return oep
-            }
-            for lep in localEps where !usedLocalUrls.contains(lep.url) {
-                mergedEps.append(lep)
-            }
-
-            let newEpIdx = mergedEps.firstIndex(where: { $0.url == clickedUrlStr })
-                ?? min(max(0, safeIdx), max(0, mergedEps.count - 1))
-            let updatedItem = VodItem(
-                vodId: fetched.item.vodId,
-                vodName: fetched.item.vodName,
-                vodPic: fetched.item.vodPic,
-                vodRemarks: "本地已下载 (\(localEps.count)/\(mergedEps.count)集)",
-                vodYear: fetched.item.vodYear,
-                vodArea: fetched.item.vodArea,
-                vodActor: fetched.item.vodActor,
-                vodContent: fetched.item.vodContent,
-                typeName: fetched.item.typeName,
-                siteKey: fetched.item.siteKey,
-                siteName: fetched.item.siteName,
-                latencyMs: fetched.item.latencyMs,
-                speedKbps: fetched.item.speedKbps,
-                resolutionLabel: fetched.item.resolutionLabel,
-                siteApi: fetched.item.siteApi,
-                episodeCount: mergedEps.count
-            )
-            let mergedDetail = VodDetail(
-                item: updatedItem,
-                playLines: [VodPlayLine(flag: "本地文件", episodes: mergedEps)] + fetched.playLines
-            )
-            selectedDetail = mergedDetail
-            if currentLineIndex == 0 {
-                currentEpisodeIndex = newEpIdx
             }
         }
     }
@@ -1808,41 +1717,43 @@ struct TvBoxView: View {
                                 }
                             }
 
-                            Button {
-                                showFullscreenEpisodePicker = false
-                                if showFullscreenSourcePicker {
-                                    showFullscreenSourcePicker = false
-                                } else {
-                                    openFullscreenSourcePicker(detail: detail)
+                            if detail.item.siteKey != "__local__" {
+                                Button {
+                                    showFullscreenEpisodePicker = false
+                                    if showFullscreenSourcePicker {
+                                        showFullscreenSourcePicker = false
+                                    } else {
+                                        openFullscreenSourcePicker(detail: detail)
+                                    }
+                                } label: {
+                                    Text("换源")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
                                 }
-                            } label: {
-                                Text("换源")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 3)
-                            }
 
-                            // 倍速左侧添加下载按钮：点击选集下载，长按跳转下载管理
-                            Image(systemName: "arrow.down.to.line")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(width: 28, height: 28)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    showEpisodeDownloadSheet = true
-                                }
-                                .onLongPressGesture(minimumDuration: 0.4) {
-                                    if isFullscreen {
-                                        isFullscreen = false
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                // 倍速左侧添加下载按钮：点击选集下载，长按跳转下载管理
+                                Image(systemName: "arrow.down.to.line")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        showEpisodeDownloadSheet = true
+                                    }
+                                    .onLongPressGesture(minimumDuration: 0.4) {
+                                        if isFullscreen {
+                                            isFullscreen = false
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                                onOpenDownloader?()
+                                            }
+                                        } else {
                                             onOpenDownloader?()
                                         }
-                                    } else {
-                                        onOpenDownloader?()
                                     }
-                                }
+                            }
 
                             Button {
                                 let idx = ((speeds.firstIndex(of: playbackRate) ?? 2) + 1) % speeds.count
@@ -1996,22 +1907,24 @@ struct TvBoxView: View {
 
     private func episodePane(detail: VodDetail) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("播放线路").font(.system(size: 14, weight: .semibold))
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(Array(detail.playLines.enumerated()), id: \.offset) { idx, line in
-                        Button {
-                            playEpisode(detail: detail, lineIdx: idx, epIdx: 0, seekSec: 0)
-                        } label: {
-                            Text(line.flag)
-                                .font(.system(size: 12.5, weight: idx == currentLineIndex ? .semibold : .regular))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(idx == currentLineIndex ? Color.accentColor : Color(.tertiarySystemBackground))
-                                .foregroundColor(idx == currentLineIndex ? .white : .primary)
-                                .clipShape(Capsule())
+            if detail.item.siteKey != "__local__" {
+                Text("播放线路").font(.system(size: 14, weight: .semibold))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(detail.playLines.enumerated()), id: \.offset) { idx, line in
+                            Button {
+                                playEpisode(detail: detail, lineIdx: idx, epIdx: 0, seekSec: 0)
+                            } label: {
+                                Text(line.flag)
+                                    .font(.system(size: 12.5, weight: idx == currentLineIndex ? .semibold : .regular))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(idx == currentLineIndex ? Color.accentColor : Color(.tertiarySystemBackground))
+                                    .foregroundColor(idx == currentLineIndex ? .white : .primary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -5497,37 +5410,20 @@ private struct TvBoxCollapsibleEpisodeGrid: View {
 
     @ViewBuilder
     private func episodeGrid(range: Range<Int>) -> some View {
-        let hasAnyLocal = episodes.contains { $0.url.hasPrefix("file://") || $0.url.hasPrefix("/") }
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
             ForEach(Array(range), id: \.self) { idx in
-                episodeCell(idx: idx, ep: episodes[idx], hasAnyLocal: hasAnyLocal)
+                episodeCell(idx: idx, ep: episodes[idx])
             }
         }
     }
 
     @ViewBuilder
-    private func episodeCell(idx: Int, ep: VodEpisode, hasAnyLocal: Bool) -> some View {
+    private func episodeCell(idx: Int, ep: VodEpisode) -> some View {
         let sel = idx == currentEpisodeIndex
-        let isLocalCached = ep.url.hasPrefix("file://") || ep.url.hasPrefix("/")
-        let isUndownloadedInLocal = hasAnyLocal && !isLocalCached && !sel
-        let bgColor: Color = {
-            if sel { return Color.accentColor }
-            if isUndownloadedInLocal { return Color.clear }
-            if hasAnyLocal && isLocalCached {
-                return darkOverlay ? Color.white.opacity(0.24) : Color.accentColor.opacity(0.16)
-            }
-            return darkOverlay ? Color.white.opacity(0.12) : Color(.systemBackground)
-        }()
-        let fgColor: Color = {
-            if sel { return .white }
-            if isUndownloadedInLocal {
-                return darkOverlay ? Color.white.opacity(0.75) : Color.secondary
-            }
-            return darkOverlay ? .white : .primary
-        }()
-        let dashedStrokeColor: Color = isUndownloadedInLocal
-            ? (darkOverlay ? Color.white.opacity(0.45) : Color.secondary.opacity(0.45))
-            : Color.clear
+        let bgColor: Color = sel
+            ? Color.accentColor
+            : (darkOverlay ? Color.white.opacity(0.12) : Color(.systemBackground))
+        let fgColor: Color = sel ? .white : (darkOverlay ? .white : .primary)
 
         Button {
             onSelectEpisode(idx)
@@ -5540,10 +5436,6 @@ private struct TvBoxCollapsibleEpisodeGrid: View {
                 .background(bgColor)
                 .foregroundColor(fgColor)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(dashedStrokeColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                )
         }
         .buttonStyle(.plain)
     }
