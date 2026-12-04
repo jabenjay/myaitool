@@ -38,6 +38,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -337,7 +338,12 @@ fun ToolboxHomeScreen(
     var folderExitedToHome by remember { mutableStateOf(false) }
     var homeGridRootOrigin by remember { mutableStateOf(Offset.Zero) }
     var showStashedSheet by remember { mutableStateOf(false) }
-    var homeWeather by remember { mutableStateOf<HomeWeatherSnapshot?>(loadCachedHomeWeather(context)) }
+    var weatherLocations by remember { mutableStateOf(loadSavedWeatherLocations(context)) }
+    var selectedWeatherIdx by remember {
+        mutableIntStateOf(loadSelectedWeatherLocationIndex(context).coerceIn(0, (weatherLocations.size - 1).coerceAtLeast(0)))
+    }
+    val activeWeatherLoc = weatherLocations.getOrElse(selectedWeatherIdx) { SavedWeatherLocation.AUTO }
+    var homeWeather by remember { mutableStateOf<HomeWeatherSnapshot?>(loadCachedHomeWeather(context, activeWeatherLoc.id)) }
     var isLoadingWeather by remember { mutableStateOf(false) }
     var showWeatherDialog by remember { mutableStateOf(false) }
     var weatherRefreshTick by remember { mutableIntStateOf(0) }
@@ -367,19 +373,21 @@ fun ToolboxHomeScreen(
         }
     }
 
-    LaunchedEffect(weatherRefreshTick) {
+    LaunchedEffect(activeWeatherLoc.id, weatherRefreshTick) {
+        val cachedForLoc = loadCachedHomeWeather(context, activeWeatherLoc.id)
+        homeWeather = cachedForLoc
         val force = forceWeatherRefresh
         forceWeatherRefresh = false
-        if (!force && !shouldRefreshHomeWeather(context) && homeWeather != null) {
+        if (!force && !shouldRefreshHomeWeather(context, activeWeatherLoc.id) && cachedForLoc != null) {
             return@LaunchedEffect
         }
         isLoadingWeather = true
         val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            fetchHomeWeatherSnapshot(context)
+            fetchHomeWeatherSnapshot(context, activeWeatherLoc)
         }
         if (fetched != null) {
             homeWeather = fetched
-            saveCachedHomeWeather(context, fetched)
+            saveCachedHomeWeather(context, activeWeatherLoc.id, fetched)
         }
         isLoadingWeather = false
     }
@@ -535,7 +543,34 @@ fun ToolboxHomeScreen(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pointerInput(weatherLocations.size, selectedWeatherIdx) {
+                                            if (weatherLocations.size <= 1) return@pointerInput
+                                            var totalDragX = 0f
+                                            var switched = false
+                                            detectHorizontalDragGestures(
+                                                onDragStart = {
+                                                    totalDragX = 0f
+                                                    switched = false
+                                                },
+                                                onHorizontalDrag = { change, dragAmount ->
+                                                    totalDragX += dragAmount
+                                                    if (!switched && kotlin.math.abs(totalDragX) > 42f) {
+                                                        switched = true
+                                                        change.consume()
+                                                        val count = weatherLocations.size
+                                                        val nextIdx = if (totalDragX < 0f) {
+                                                            (selectedWeatherIdx + 1) % count
+                                                        } else {
+                                                            (selectedWeatherIdx - 1 + count) % count
+                                                        }
+                                                        selectedWeatherIdx = nextIdx
+                                                        saveSelectedWeatherLocationIndex(context, nextIdx)
+                                                    }
+                                                }
+                                            )
+                                        }
                                 ) {
                                     Text(
                                         text = label,
@@ -553,6 +588,25 @@ fun ToolboxHomeScreen(
                                                 }
                                             }
                                     )
+                                if (weatherLocations.size > 1) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 2.dp)
+                                    ) {
+                                        weatherLocations.indices.forEach { dotIdx ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(if (dotIdx == selectedWeatherIdx) 5.dp else 4.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (dotIdx == selectedWeatherIdx) MaterialTheme.colorScheme.primary
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                                    )
+                                            )
+                                        }
+                                    }
+                                }
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
@@ -1706,6 +1760,43 @@ fun ToolboxHomeScreen(
         HomeWeatherForecastDialog(
             weather = homeWeather,
             isLoading = isLoadingWeather,
+            locations = weatherLocations,
+            selectedIndex = selectedWeatherIdx,
+            onSelectLocation = { idx ->
+                val safeIdx = idx.coerceIn(0, (weatherLocations.size - 1).coerceAtLeast(0))
+                selectedWeatherIdx = safeIdx
+                saveSelectedWeatherLocationIndex(context, safeIdx)
+            },
+            onAddLocation = { cand ->
+                val newLoc = SavedWeatherLocation(
+                    id = "${cand.lat}_${cand.lon}",
+                    name = cand.displayName,
+                    lat = cand.lat,
+                    lon = cand.lon
+                )
+                val existingIdx = weatherLocations.indexOfFirst { it.id == newLoc.id || it.name == newLoc.name }
+                if (existingIdx >= 0) {
+                    selectedWeatherIdx = existingIdx
+                    saveSelectedWeatherLocationIndex(context, existingIdx)
+                } else {
+                    val updated = weatherLocations + newLoc
+                    weatherLocations = updated
+                    saveWeatherLocations(context, updated)
+                    val idx = updated.lastIndex
+                    selectedWeatherIdx = idx
+                    saveSelectedWeatherLocationIndex(context, idx)
+                }
+            },
+            onRemoveLocation = { idx ->
+                if (idx > 0 && idx < weatherLocations.size) {
+                    val updated = weatherLocations.toMutableList().apply { removeAt(idx) }
+                    weatherLocations = updated
+                    saveWeatherLocations(context, updated)
+                    val nextIdx = selectedWeatherIdx.coerceIn(0, (updated.size - 1).coerceAtLeast(0))
+                    selectedWeatherIdx = nextIdx
+                    saveSelectedWeatherLocationIndex(context, nextIdx)
+                }
+            },
             onRefresh = { forceWeatherRefresh = true; weatherRefreshTick++ },
             onDismiss = { showWeatherDialog = false }
         )
@@ -2168,15 +2259,82 @@ private data class WeatherLocationCandidate(
     val lon: Double
 )
 
-private fun shouldRefreshHomeWeather(context: Context): Boolean {
+private data class SavedWeatherLocation(
+    val id: String,
+    val name: String,
+    val lat: Double?,
+    val lon: Double?
+) {
+    val isAuto: Boolean get() = id == "__auto__"
+    companion object {
+        val AUTO = SavedWeatherLocation("__auto__", "当前定位", null, null)
+    }
+}
+
+private fun loadSavedWeatherLocations(context: Context): List<SavedWeatherLocation> {
     val prefs = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
-    val lastMs = prefs.getLong("weather_last_fetch_ms", 0L)
-    val hasCache = !prefs.getString("weather_cache_json", null).isNullOrBlank()
+    val raw = prefs.getString("weather_locations_json", null)
+    val list = mutableListOf(SavedWeatherLocation.AUTO)
+    if (!raw.isNullOrBlank()) {
+        runCatching {
+            val arr = org.json.JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                val name = obj.optString("name").trim()
+                if (id.isBlank() || id == "__auto__" || name.isBlank()) continue
+                val lat = obj.optDouble("lat", Double.NaN)
+                val lon = obj.optDouble("lon", Double.NaN)
+                if (!lat.isNaN() && !lon.isNaN()) {
+                    list.add(SavedWeatherLocation(id, name, lat, lon))
+                }
+            }
+        }
+    } else {
+        val legacy = loadCustomWeatherLocation(context)
+        if (legacy != null) {
+            list.add(SavedWeatherLocation("${legacy.second}_${legacy.third}", legacy.first, legacy.second, legacy.third))
+            saveWeatherLocations(context, list)
+        }
+    }
+    return list
+}
+
+private fun saveWeatherLocations(context: Context, list: List<SavedWeatherLocation>) {
+    val arr = org.json.JSONArray()
+    list.filter { !it.isAuto && it.lat != null && it.lon != null }.forEach { loc ->
+        arr.put(org.json.JSONObject().apply {
+            put("id", loc.id)
+            put("name", loc.name)
+            put("lat", loc.lat)
+            put("lon", loc.lon)
+        })
+    }
+    context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE).edit()
+        .putString("weather_locations_json", arr.toString())
+        .apply()
+}
+
+private fun loadSelectedWeatherLocationIndex(context: Context): Int {
+    return context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
+        .getInt("weather_selected_idx", 0)
+}
+
+private fun saveSelectedWeatherLocationIndex(context: Context, idx: Int) {
+    context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE).edit()
+        .putInt("weather_selected_idx", idx.coerceAtLeast(0))
+        .apply()
+}
+
+private fun shouldRefreshHomeWeather(context: Context, locId: String = "__auto__"): Boolean {
+    val prefs = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
+    val lastMs = prefs.getLong("weather_last_fetch_ms_$locId", 0L)
+    val hasCache = !prefs.getString("weather_cache_json_$locId", null).isNullOrBlank()
     if (!hasCache) return true
     return System.currentTimeMillis() - lastMs >= 60L * 60L * 1000L
 }
 
-private fun saveCachedHomeWeather(context: Context, snap: HomeWeatherSnapshot) {
+private fun saveCachedHomeWeather(context: Context, locId: String, snap: HomeWeatherSnapshot) {
     runCatching {
         val root = org.json.JSONObject().apply {
             put("city", snap.city)
@@ -2210,15 +2368,16 @@ private fun saveCachedHomeWeather(context: Context, snap: HomeWeatherSnapshot) {
             put("days", arr)
         }
         context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE).edit()
-            .putString("weather_cache_json", root.toString())
-            .putLong("weather_last_fetch_ms", System.currentTimeMillis())
+            .putString("weather_cache_json_$locId", root.toString())
+            .putLong("weather_last_fetch_ms_$locId", System.currentTimeMillis())
             .apply()
     }
 }
 
-private fun loadCachedHomeWeather(context: Context): HomeWeatherSnapshot? {
-    val raw = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
-        .getString("weather_cache_json", null)
+private fun loadCachedHomeWeather(context: Context, locId: String = "__auto__"): HomeWeatherSnapshot? {
+    val prefs = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
+    val raw = prefs.getString("weather_cache_json_$locId", null)
+        ?: if (locId == "__auto__") prefs.getString("weather_cache_json", null) else null
     if (raw.isNullOrBlank()) return null
     return runCatching {
         val o = org.json.JSONObject(raw)
@@ -2342,16 +2501,15 @@ private fun searchWeatherDistricts(context: Context, query: String): List<Weathe
     return results
 }
 
-private fun fetchHomeWeatherSnapshot(context: Context): HomeWeatherSnapshot? {
+private fun fetchHomeWeatherSnapshot(context: Context, target: SavedWeatherLocation = SavedWeatherLocation.AUTO): HomeWeatherSnapshot? {
     var lat: Double? = null
     var lon: Double? = null
     var city = "本地"
 
-    val custom = loadCustomWeatherLocation(context)
-    if (custom != null) {
-        city = custom.first
-        lat = custom.second
-        lon = custom.third
+    if (!target.isAuto && target.lat != null && target.lon != null) {
+        city = target.name
+        lat = target.lat
+        lon = target.lon
     }
 
     val deviceLoc = if (lat == null || lon == null) resolveDeviceLocation(context) else null
@@ -2475,6 +2633,11 @@ private fun fetchHomeWeatherSnapshot(context: Context): HomeWeatherSnapshot? {
 private fun HomeWeatherForecastDialog(
     weather: HomeWeatherSnapshot?,
     isLoading: Boolean,
+    locations: List<SavedWeatherLocation>,
+    selectedIndex: Int,
+    onSelectLocation: (Int) -> Unit,
+    onAddLocation: (WeatherLocationCandidate) -> Unit,
+    onRemoveLocation: (Int) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -2593,17 +2756,44 @@ private fun HomeWeatherForecastDialog(
                             }
                         }
 
-                        TextButton(
-                            onClick = {
-                                saveCustomWeatherLocation(context, null, null, null)
-                                showLocationPicker = false
-                                onRefresh()
-                            },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("恢复当前自动定位", fontSize = 13.sp)
+                        if (locations.isNotEmpty()) {
+                            Text("已添加地区（首页左右滑动可切换）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            androidx.compose.foundation.lazy.LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(locations.size) { idx ->
+                                    val loc = locations[idx]
+                                    val isSel = idx == selectedIndex
+                                    FilterChip(
+                                        selected = isSel,
+                                        onClick = {
+                                            onSelectLocation(idx)
+                                            showLocationPicker = false
+                                        },
+                                        label = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                if (loc.isAuto) {
+                                                    Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                }
+                                                Text(loc.name, fontSize = 12.5.sp, maxLines = 1)
+                                                if (!loc.isAuto) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "删除地区",
+                                                        modifier = Modifier
+                                                            .size(14.dp)
+                                                            .clickable { onRemoveLocation(idx) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
                         }
 
                         if (isSearching) {
@@ -2626,9 +2816,8 @@ private fun HomeWeatherForecastDialog(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .clickable {
-                                                saveCustomWeatherLocation(context, cand.displayName, cand.lat, cand.lon)
+                                                onAddLocation(cand)
                                                 showLocationPicker = false
-                                                onRefresh()
                                             }
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {

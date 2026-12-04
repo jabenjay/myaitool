@@ -2107,6 +2107,13 @@ fun TvBoxScreen(
             ) {
                 val isTablet = maxWidth >= 600.dp
                 val isWideTablet = maxWidth >= 820.dp
+                val videoExts = setOf("mp4", "mkv", "ts", "mov", "m4v", "avi", "flv", "webm", "wmv", "3gp", "mpg", "mpeg", "rmvb", "rm", "vob", "m3u8")
+                val videoDownloads = allDownloadItems.filter { item ->
+                    val ext = item.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    item.subFolder == "Videos" ||
+                        item.mimeType.startsWith("video/", ignoreCase = true) ||
+                        ext in videoExts
+                }
 
                 if (showDownloadsDialog) {
                     androidx.compose.ui.window.Dialog(
@@ -2588,13 +2595,6 @@ fun TvBoxScreen(
                     }
                 } else {
                     // 浏览主界面（影视库 | 已下载）
-                    val videoExts = setOf("mp4", "mkv", "ts", "mov", "m4v", "avi", "flv", "webm", "wmv", "3gp", "mpg", "mpeg", "rmvb", "rm", "vob", "m3u8")
-                    val videoDownloads = allDownloadItems.filter { item ->
-                        val ext = item.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                        item.subFolder == "Videos" ||
-                            item.mimeType.startsWith("video/", ignoreCase = true) ||
-                            ext in videoExts
-                    }
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (!isShowingSearchResults || homeTab == 1) {
                             TabRow(

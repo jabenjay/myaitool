@@ -110,7 +110,14 @@ struct ToolboxHomeView: View {
     @FocusState private var isFolderTitleFocused: Bool
 
     @State private var showStashedSheet: Bool = false
-    @State private var homeWeather: HomeWeatherSnapshot? = HomeWeatherFetcher.loadCached()
+    @State private var weatherLocations: [SavedWeatherLocation] = HomeWeatherFetcher.loadSavedLocations()
+    @State private var selectedWeatherIdx: Int = HomeWeatherFetcher.loadSelectedLocationIndex()
+    @State private var homeWeather: HomeWeatherSnapshot? = {
+        let locs = HomeWeatherFetcher.loadSavedLocations()
+        let idx = min(max(0, HomeWeatherFetcher.loadSelectedLocationIndex()), max(0, locs.count - 1))
+        let id = locs.indices.contains(idx) ? locs[idx].id : SavedWeatherLocation.auto.id
+        return HomeWeatherFetcher.loadCached(locId: id)
+    }()
     @State private var isLoadingWeather: Bool = false
     @State private var showWeatherSheet: Bool = false
     @Environment(\.scenePhase) private var scenePhase
@@ -190,6 +197,17 @@ struct ToolboxHomeView: View {
                                     }
                                     .buttonStyle(.plain)
 
+                                    if weatherLocations.count > 1 {
+                                        HStack(spacing: 3) {
+                                            ForEach(0..<weatherLocations.count, id: \.self) { dotIdx in
+                                                Circle()
+                                                    .fill(dotIdx == selectedWeatherIdx ? Color.accentColor : Color.secondary.opacity(0.35))
+                                                    .frame(width: dotIdx == selectedWeatherIdx ? 5 : 4, height: dotIdx == selectedWeatherIdx ? 5 : 4)
+                                            }
+                                        }
+                                        .padding(.horizontal, 2)
+                                    }
+
                                     if !(homeWeather == nil && isLoadingWeather) {
                                         Button {
                                             Task { await refreshHomeWeather(force: true) }
@@ -211,6 +229,20 @@ struct ToolboxHomeView: View {
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                                        .onEnded { val in
+                                            guard weatherLocations.count > 1,
+                                                  abs(val.translation.width) > abs(val.translation.height),
+                                                  abs(val.translation.width) > 30 else { return }
+                                            let count = weatherLocations.count
+                                            let nextIdx = val.translation.width < 0
+                                                ? (selectedWeatherIdx + 1) % count
+                                                : (selectedWeatherIdx - 1 + count) % count
+                                            selectWeatherLocation(index: nextIdx)
+                                        }
+                                )
                             }
                         }
 
@@ -436,6 +468,33 @@ struct ToolboxHomeView: View {
             HomeWeatherForecastSheet(
                 weather: homeWeather,
                 isLoading: isLoadingWeather,
+                locations: weatherLocations,
+                selectedIndex: selectedWeatherIdx,
+                onSelectLocation: { idx in
+                    selectWeatherLocation(index: idx)
+                },
+                onAddLocation: { cand in
+                    let newLoc = SavedWeatherLocation(
+                        id: "\(cand.lat)_\(cand.lon)",
+                        name: cand.displayName,
+                        lat: cand.lat,
+                        lon: cand.lon
+                    )
+                    if let existing = weatherLocations.firstIndex(where: { $0.id == newLoc.id || $0.name == newLoc.name }) {
+                        selectWeatherLocation(index: existing)
+                    } else {
+                        weatherLocations.append(newLoc)
+                        HomeWeatherFetcher.saveLocations(weatherLocations)
+                        selectWeatherLocation(index: weatherLocations.count - 1)
+                    }
+                },
+                onRemoveLocation: { idx in
+                    guard idx > 0, idx < weatherLocations.count else { return }
+                    weatherLocations.remove(at: idx)
+                    HomeWeatherFetcher.saveLocations(weatherLocations)
+                    let safeIdx = min(max(0, selectedWeatherIdx), max(0, weatherLocations.count - 1))
+                    selectWeatherLocation(index: safeIdx)
+                },
                 onRefresh: { Task { await refreshHomeWeather(force: true) } }
             )
             .presentationDetents([.medium, .large])
@@ -786,16 +845,35 @@ struct ToolboxHomeView: View {
     }
 
     @MainActor
+    private func activeWeatherLocation() -> SavedWeatherLocation {
+        let safeIdx = min(max(0, selectedWeatherIdx), max(0, weatherLocations.count - 1))
+        return weatherLocations.indices.contains(safeIdx) ? weatherLocations[safeIdx] : .auto
+    }
+
+    private func selectWeatherLocation(index: Int) {
+        let safeIdx = min(max(0, index), max(0, weatherLocations.count - 1))
+        selectedWeatherIdx = safeIdx
+        HomeWeatherFetcher.saveSelectedLocationIndex(safeIdx)
+        let loc = activeWeatherLocation()
+        homeWeather = HomeWeatherFetcher.loadCached(locId: loc.id)
+        Task { await refreshHomeWeather(force: homeWeather == nil) }
+    }
+
     private func refreshHomeWeather(force: Bool = false) async {
-        guard !isLoadingWeather else { return }
-        if !force && !HomeWeatherFetcher.shouldRefresh() && homeWeather != nil {
+        let loc = activeWeatherLocation()
+        let cached = HomeWeatherFetcher.loadCached(locId: loc.id)
+        if !force && !HomeWeatherFetcher.shouldRefresh(locId: loc.id) && cached != nil {
+            homeWeather = cached
             return
         }
+        guard !isLoadingWeather else { return }
         isLoadingWeather = true
-        let fetched = await HomeWeatherFetcher.fetch()
-        if let fetched {
+        let fetched = await HomeWeatherFetcher.fetch(target: loc)
+        if let fetched, activeWeatherLocation().id == loc.id {
             homeWeather = fetched
-            HomeWeatherFetcher.saveCached(fetched)
+            HomeWeatherFetcher.saveCached(fetched, locId: loc.id)
+        } else if let fetched {
+            HomeWeatherFetcher.saveCached(fetched, locId: loc.id)
         }
         isLoadingWeather = false
     }
@@ -1366,27 +1444,74 @@ private struct HomeWeatherSnapshot: Codable {
     let days: [HomeWeatherDay]
 }
 
+private struct SavedWeatherLocation: Identifiable, Codable, Equatable {
+    let id: String
+    let name: String
+    let lat: Double?
+    let lon: Double?
+
+    var isAuto: Bool { id == "__auto__" }
+    static let auto = SavedWeatherLocation(id: "__auto__", name: "当前定位", lat: nil, lon: nil)
+}
+
 private enum HomeWeatherFetcher {
     private static let cacheDataKey = "jools_home_weather_cache_json"
     private static let lastFetchTsKey = "jools_home_weather_last_fetch_ts"
+    private static let locationsKey = "jools_weather_locations_json"
+    private static let selectedIdxKey = "jools_weather_selected_idx"
 
-    static func shouldRefresh() -> Bool {
+    static func loadSavedLocations() -> [SavedWeatherLocation] {
+        var list: [SavedWeatherLocation] = [.auto]
         let ud = UserDefaults.standard
-        guard ud.data(forKey: cacheDataKey) != nil else { return true }
-        let last = ud.double(forKey: lastFetchTsKey)
-        return Date().timeIntervalSince1970 - last >= 3600
+        if let data = ud.data(forKey: locationsKey),
+           let decoded = try? JSONDecoder().decode([SavedWeatherLocation].self, from: data) {
+            for loc in decoded where !loc.isAuto && loc.lat != nil && loc.lon != nil {
+                list.append(loc)
+            }
+        } else if let legacy = loadCustomLocation() {
+            let migrated = SavedWeatherLocation(id: "\(legacy.1)_\(legacy.2)", name: legacy.0, lat: legacy.1, lon: legacy.2)
+            list.append(migrated)
+            saveLocations(list)
+        }
+        return list
     }
 
-    static func saveCached(_ snap: HomeWeatherSnapshot) {
-        if let data = try? JSONEncoder().encode(snap) {
-            let ud = UserDefaults.standard
-            ud.set(data, forKey: cacheDataKey)
-            ud.set(Date().timeIntervalSince1970, forKey: lastFetchTsKey)
+    static func saveLocations(_ list: [SavedWeatherLocation]) {
+        let custom = list.filter { !$0.isAuto && $0.lat != nil && $0.lon != nil }
+        if let data = try? JSONEncoder().encode(custom) {
+            UserDefaults.standard.set(data, forKey: locationsKey)
         }
     }
 
-    static func loadCached() -> HomeWeatherSnapshot? {
-        guard let data = UserDefaults.standard.data(forKey: cacheDataKey) else { return nil }
+    static func loadSelectedLocationIndex() -> Int {
+        UserDefaults.standard.integer(forKey: selectedIdxKey)
+    }
+
+    static func saveSelectedLocationIndex(_ idx: Int) {
+        UserDefaults.standard.set(max(0, idx), forKey: selectedIdxKey)
+    }
+
+    static func shouldRefresh(locId: String = "__auto__") -> Bool {
+        let ud = UserDefaults.standard
+        let last = ud.double(forKey: "\(lastFetchTsKey)_\(locId)")
+        let hasCache = ud.data(forKey: "\(cacheDataKey)_\(locId)") != nil
+        if !hasCache { return true }
+        return Date().timeIntervalSince1970 - last >= 3600
+    }
+
+    static func saveCached(_ snap: HomeWeatherSnapshot, locId: String = "__auto__") {
+        if let data = try? JSONEncoder().encode(snap) {
+            let ud = UserDefaults.standard
+            ud.set(data, forKey: "\(cacheDataKey)_\(locId)")
+            ud.set(Date().timeIntervalSince1970, forKey: "\(lastFetchTsKey)_\(locId)")
+        }
+    }
+
+    static func loadCached(locId: String = "__auto__") -> HomeWeatherSnapshot? {
+        let ud = UserDefaults.standard
+        let data = ud.data(forKey: "\(cacheDataKey)_\(locId)")
+            ?? (locId == "__auto__" ? ud.data(forKey: cacheDataKey) : nil)
+        guard let data else { return nil }
         return try? JSONDecoder().decode(HomeWeatherSnapshot.self, from: data)
     }
     static func mapWmo(_ code: Int) -> (String, String) {
@@ -1637,15 +1762,15 @@ private enum HomeWeatherFetcher {
         return results
     }
 
-    static func fetch() async -> HomeWeatherSnapshot? {
+    static func fetch(target: SavedWeatherLocation = .auto) async -> HomeWeatherSnapshot? {
         var lat: Double?
         var lon: Double?
         var city = "本地"
 
-        if let custom = loadCustomLocation() {
-            city = custom.0
-            lat = custom.1
-            lon = custom.2
+        if !target.isAuto, let la = target.lat, let lo = target.lon {
+            city = target.name
+            lat = la
+            lon = lo
         }
 
         if lat == nil || lon == nil, let loc = await LocationFixHelper.shared.requestLocation() {
@@ -1762,6 +1887,11 @@ private enum HomeWeatherFetcher {
 private struct HomeWeatherForecastSheet: View {
     let weather: HomeWeatherSnapshot?
     let isLoading: Bool
+    let locations: [SavedWeatherLocation]
+    let selectedIndex: Int
+    let onSelectLocation: (Int) -> Void
+    let onAddLocation: (HomeWeatherFetcher.WeatherLocationCandidate) -> Void
+    let onRemoveLocation: (Int) -> Void
     let onRefresh: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -1804,13 +1934,49 @@ private struct HomeWeatherForecastSheet: View {
                                 .disabled(isSearching || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
 
-                            Button {
-                                HomeWeatherFetcher.saveCustomLocation(name: nil, lat: nil, lon: nil)
-                                showLocationPicker = false
-                                onRefresh()
-                            } label: {
-                                Label("恢复当前自动定位", systemImage: "location.fill")
-                                    .font(.system(size: 13, weight: .medium))
+                            if !locations.isEmpty {
+                                Text("已添加地区（首页左右滑动可切换）")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(Array(locations.enumerated()), id: \.element.id) { idx, loc in
+                                            let isSel = idx == selectedIndex
+                                            HStack(spacing: 4) {
+                                                Button {
+                                                    onSelectLocation(idx)
+                                                    showLocationPicker = false
+                                                } label: {
+                                                    HStack(spacing: 4) {
+                                                        if loc.isAuto {
+                                                            Image(systemName: "location.fill")
+                                                                .font(.system(size: 11))
+                                                        }
+                                                        Text(loc.name)
+                                                            .font(.system(size: 12.5, weight: isSel ? .semibold : .regular))
+                                                            .lineLimit(1)
+                                                    }
+                                                }
+                                                .buttonStyle(.plain)
+                                                if !loc.isAuto {
+                                                    Button {
+                                                        onRemoveLocation(idx)
+                                                    } label: {
+                                                        Image(systemName: "xmark.circle.fill")
+                                                            .font(.system(size: 13))
+                                                            .foregroundColor(isSel ? .white.opacity(0.85) : .secondary)
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(isSel ? Color.accentColor : Color(.tertiarySystemGroupedBackground))
+                                            .foregroundColor(isSel ? .white : .primary)
+                                            .clipShape(Capsule())
+                                        }
+                                    }
+                                }
                             }
 
                             if isSearching {
@@ -1825,9 +1991,8 @@ private struct HomeWeatherForecastSheet: View {
                                 VStack(spacing: 6) {
                                     ForEach(searchResults) { cand in
                                         Button {
-                                            HomeWeatherFetcher.saveCustomLocation(name: cand.displayName, lat: cand.lat, lon: cand.lon)
+                                            onAddLocation(cand)
                                             showLocationPicker = false
-                                            onRefresh()
                                         } label: {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(cand.displayName)
