@@ -67,6 +67,7 @@ struct TvBoxView: View {
     @State private var playbackRate: Float = 1.0
     @State private var showPlayerControls = true
     @State private var isFullscreen = false
+    @State private var fillZoomMode = false
     @State private var isVerticalDragging = false
     @State private var dragStartBrightness: CGFloat = UIScreen.main.brightness
     @State private var dragStartVolume: Float = AVAudioSession.sharedInstance().outputVolume
@@ -1290,7 +1291,9 @@ struct TvBoxView: View {
         ZStack {
             Color.black
                 .ignoresSafeArea(edges: fullscreenMode ? .all : [])
-            TvBoxAVPlayerSurface(player: player)
+            TvBoxAVPlayerSurface(player: player, videoGravity: fillZoomMode ? .resizeAspectFill : .resizeAspect)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
                 .ignoresSafeArea(edges: fullscreenMode ? .all : [])
 
             if danmakuMgr.settings.enabled && !danmakuComments.isEmpty {
@@ -1815,6 +1818,14 @@ struct TvBoxView: View {
                                 Text(playbackRate == 1.0 ? "1x" : "\(String(format: "%.2g", playbackRate))x")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundColor(.white)
+                            }
+                            Button {
+                                fillZoomMode.toggle()
+                            } label: {
+                                Text(fillZoomMode ? "填充" : "适应")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
                             }
                             Button {
                                 isFullscreen = !fullscreenMode
@@ -2440,19 +2451,42 @@ struct TvBoxView: View {
         searchResultItems = []
         Task {
             isSearchingVod = true
-            let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
-            for s in httpSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
-            let orderedSites: [TvBoxSite]
+            let cachedSites = repo.collectCachedHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
+            for s in cachedSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
+            let orderedCached: [TvBoxSite]
             if let cur = activeSite, cur.isAnySupported {
-                orderedSites = [cur] + httpSites.filter { $0.key != cur.key }
+                orderedCached = [cur] + cachedSites.filter { $0.key != cur.key }
             } else {
-                orderedSites = httpSites
+                orderedCached = cachedSites
             }
-            var results = await repo.searchSitesConcurrently(sites: orderedSites, keyword: q) { partial in
+
+            async let extraSitesTask = repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
+
+            var results = await repo.searchSitesConcurrently(sites: orderedCached, keyword: q, threads: 48) { partial in
                 if activeSearchKeyword == q && !partial.isEmpty {
                     searchResultItems = partial
                 }
             }
+
+            let allSites = await extraSitesTask
+            for s in allSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
+            let cachedApis = Set(orderedCached.map { $0.effectiveApi })
+            let extraSites = allSites.filter { !cachedApis.contains($0.effectiveApi) }
+            if !extraSites.isEmpty && activeSearchKeyword == q {
+                let extraResults = await repo.searchSitesConcurrently(sites: extraSites, keyword: q, threads: 48) { partial in
+                    if activeSearchKeyword == q && !partial.isEmpty {
+                        let merged = results + partial
+                        var seen = Set<String>()
+                        searchResultItems = merged.filter { seen.insert("\($0.siteKey)_\($0.vodId)_\($0.vodName)").inserted }
+                    }
+                }
+                if !extraResults.isEmpty {
+                    let combined = results + extraResults
+                    var seen = Set<String>()
+                    results = combined.filter { seen.insert("\($0.siteKey)_\($0.vodId)_\($0.vodName)").inserted }
+                }
+            }
+
             if results.isEmpty {
                 results = await repo.searchDoubanSuggest(query: q)
             }
@@ -2462,7 +2496,7 @@ struct TvBoxView: View {
             isSearchingVod = false
             if !results.isEmpty && activeSearchKeyword == q {
                 isProbingMetrics = true
-                let enriched = await repo.probeSearchResultsMetrics(items: results, sites: orderedSites, keyword: q)
+                let enriched = await repo.probeSearchResultsMetrics(items: results, sites: allSites, keyword: q)
                 if activeSearchKeyword == q {
                     searchResultItems = enriched
                     isProbingMetrics = false
@@ -2537,11 +2571,18 @@ struct TvBoxView: View {
             .padding(.horizontal, 14)
             .padding(.top, 4)
 
-            if !isSearchingVod && !searchResultItems.isEmpty {
-                Text("共 \(filteredItems.count) 条")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 16)
+            if !searchResultItems.isEmpty {
+                HStack(spacing: 6) {
+                    if isSearchingVod {
+                        ProgressView().controlSize(.mini)
+                        Text("已搜到 \(filteredItems.count) 条，正在继续搜索...")
+                    } else {
+                        Text("共 \(filteredItems.count) 条")
+                    }
+                }
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 16)
             }
 
             if isSearchingVod && searchResultItems.isEmpty {
@@ -3086,15 +3127,24 @@ struct TvBoxView: View {
                       activePlaybackToken == token else { return }
                 let asset = AVURLAsset(url: hlsURL)
                 let item = AVPlayerItem(asset: asset)
-                item.preferredForwardBufferDuration = 0
+                item.preferredForwardBufferDuration = 12.0
                 item.canUseNetworkResourcesForLiveStreamingWhilePaused = false
-                player.automaticallyWaitsToMinimizeStalling = false
+                player.automaticallyWaitsToMinimizeStalling = true
                 player.replaceCurrentItem(with: item)
+                var waitedMs = 0
+                while item.status == .unknown && waitedMs < 3500 && activePlaybackToken == token {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    waitedMs += 50
+                }
+                guard activePlaybackToken == token else { return }
                 if seekSec > 0 {
                     await player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
                 }
                 if !userPaused {
-                    player.playImmediately(atRate: playbackRate)
+                    player.play()
+                    if playbackRate != 1.0 {
+                        player.rate = playbackRate
+                    }
                 }
             }
             return
@@ -3147,17 +3197,21 @@ struct TvBoxView: View {
 
 private struct TvBoxAVPlayerSurface: UIViewRepresentable {
     let player: AVPlayer
+    var videoGravity: AVLayerVideoGravity = .resizeAspect
 
     func makeUIView(context: Context) -> PlayerContainerView {
         let view = PlayerContainerView()
         view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.videoGravity = videoGravity
         return view
     }
 
     func updateUIView(_ uiView: PlayerContainerView, context: Context) {
         if uiView.playerLayer.player !== player {
             uiView.playerLayer.player = player
+        }
+        if uiView.playerLayer.videoGravity != videoGravity {
+            uiView.playerLayer.videoGravity = videoGravity
         }
     }
 
@@ -4950,7 +5004,12 @@ private final class LocalTsHlsServer: @unchecked Sendable {
     }
 
     private func startIfNeeded() async -> UInt16 {
-        let currentPort: UInt16 = lock.withLock { boundPort }
+        let currentPort: UInt16 = lock.withLock {
+            if let l = listener, l.state == .ready, boundPort > 0 {
+                return boundPort
+            }
+            return 0
+        }
         if currentPort > 0 { return currentPort }
 
         return await withCheckedContinuation { cont in
@@ -4980,6 +5039,11 @@ private final class LocalTsHlsServer: @unchecked Sendable {
                             cont.resume(returning: p)
                         }
                     case .failed, .cancelled:
+                        self.lock.withLock {
+                            self.listener = nil
+                            self.boundPort = 0
+                            self.tokenByPath.removeAll()
+                        }
                         if !resumed {
                             resumed = true
                             cont.resume(returning: 0)

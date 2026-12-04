@@ -6,6 +6,8 @@ struct DownloaderView: View {
     let onOpenInBrowser: (String) -> Void
 
     @StateObject private var engine = UniversalDownloaderEngine.shared
+    @ObservedObject private var browserDm = BrowserDownloadManager.shared
+    @State private var expandedVideoFolders: Set<String> = []
 
     @State private var selectedMode: DownloaderSourceMode = {
         let raw = UserDefaults.standard.string(forKey: "jools_downloader_mode") ?? ""
@@ -43,6 +45,30 @@ struct DownloaderView: View {
         case 1: return engine.tasks.filter { $0.status == .completed }
         default: return engine.tasks.filter { $0.status != .completed }
         }
+    }
+
+    private var videoBrowserItems: [BrowserDownloadItem] {
+        let exts: Set<String> = ["mp4", "mkv", "ts", "mov", "m4v", "avi", "flv", "webm", "wmv", "3gp", "mpg", "mpeg"]
+        return browserDm.items.filter { item in
+            let ext = (item.fileName as NSString).pathExtension.lowercased()
+            return !item.vodTitle.isEmpty || item.mimeType.lowercased().hasPrefix("video/") || exts.contains(ext)
+        }
+    }
+
+    private var activeVideoItems: [BrowserDownloadItem] {
+        videoBrowserItems.filter { $0.status != .completed }
+    }
+
+    private var doneVideoFolders: [(title: String, items: [BrowserDownloadItem])] {
+        let done = videoBrowserItems.filter { $0.status == .completed }
+        let grouped = Dictionary(grouping: done) { item -> String in
+            if !item.vodTitle.isEmpty { return item.vodTitle }
+            let base = (item.fileName as NSString).deletingPathExtension
+            if base.contains("_") { return String(base.split(separator: "_", maxSplits: 1).first ?? Substring(base)) }
+            return base
+        }
+        return grouped.map { (title: $0.key, items: $0.value) }
+            .sorted { ($0.items.map(\.createdAt).max() ?? 0) > ($1.items.map(\.createdAt).max() ?? 0) }
     }
 
     var body: some View {
@@ -355,8 +381,8 @@ struct DownloaderView: View {
     }
 
     private var filterTabBar: some View {
-        let activeCount = engine.tasks.filter { $0.status != .completed }.count
-        let doneCount = engine.tasks.filter { $0.status == .completed }.count
+        let activeCount = engine.tasks.filter { $0.status != .completed }.count + activeVideoItems.count
+        let doneCount = engine.tasks.filter { $0.status == .completed }.count + videoBrowserItems.filter { $0.status == .completed }.count
         return VStack(spacing: 8) {
             Picker("", selection: $filterTab) {
                 Text("进行中 (\(activeCount))").tag(0)
@@ -411,8 +437,11 @@ struct DownloaderView: View {
     }
 
     private var taskListSection: some View {
-        Group {
-            if filteredTasks.isEmpty {
+        let isEmptyTab = filterTab == 0
+            ? (filteredTasks.isEmpty && activeVideoItems.isEmpty)
+            : (filteredTasks.isEmpty && doneVideoFolders.isEmpty)
+        return Group {
+            if isEmptyTab {
                 Spacer()
                 Text("暂无下载任务，支持 HTTP / M3U8 / 磁力 / eD2k")
                     .font(.system(size: 13))
@@ -420,6 +449,15 @@ struct DownloaderView: View {
                 Spacer()
             } else {
                 List {
+                    if filterTab == 0 {
+                        ForEach(activeVideoItems) { vItem in
+                            browserVideoActiveRow(vItem)
+                        }
+                    } else {
+                        ForEach(doneVideoFolders, id: \.title) { folder in
+                            browserVideoFolderRow(title: folder.title, items: folder.items)
+                        }
+                    }
                     ForEach(filteredTasks) { task in
                         taskRow(task)
                     }
@@ -437,6 +475,126 @@ struct DownloaderView: View {
                 )
             }
         }
+    }
+
+    private func browserVideoActiveRow(_ vItem: BrowserDownloadItem) -> some View {
+        let pct = vItem.totalBytes > 0 ? min(100, Int((Double(vItem.downloadedBytes) / Double(vItem.totalBytes)) * 100)) : 0
+        let title = (!vItem.vodTitle.isEmpty && !vItem.episodeTitle.isEmpty)
+            ? "\(vItem.vodTitle) · \(vItem.episodeTitle)"
+            : vItem.fileName
+        let speedStr = (vItem.status == .downloading && vItem.speedBytesPerSec > 0)
+            ? " · \(ByteCountFormatter.string(fromByteCount: vItem.speedBytesPerSec, countStyle: .file))/s"
+            : ""
+        let subText: String = {
+            switch vItem.status {
+            case .downloading: return "下载中 \(pct)%\(speedStr)"
+            case .paused: return "已暂停 \(pct)%"
+            case .failed: return vItem.errorMessage ?? "下载失败"
+            case .completed: return "已完成"
+            }
+        }()
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: vItem.status == .failed ? "exclamationmark.circle.fill" : "film")
+                    .font(.system(size: 20))
+                    .foregroundColor(vItem.status == .failed ? .red : .accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .lineLimit(1)
+                    Text(subText)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(vItem.status == .failed ? .red : .secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if vItem.status == .downloading {
+                    Button("暂停") { browserDm.pauseDownload(vItem) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .lineLimit(1)
+                } else {
+                    Button("继续") { browserDm.resumeDownload(vItem) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .lineLimit(1)
+                }
+                Button("删除", role: .destructive) { browserDm.deleteItem(vItem, deleteLocalFile: true) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .lineLimit(1)
+            }
+            if vItem.status == .downloading, vItem.totalBytes > 0 {
+                ProgressView(value: min(1.0, Double(vItem.downloadedBytes) / Double(vItem.totalBytes)))
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func browserVideoFolderRow(title: String, items: [BrowserDownloadItem]) -> some View {
+        let isExp = expandedVideoFolders.contains(title)
+        let totalSz = items.reduce(Int64(0)) { $0 + max($1.totalBytes, $1.downloadedBytes) }
+        let szStr = ByteCountFormatter.string(fromByteCount: totalSz, countStyle: .file)
+        let sorted = items.sorted {
+            ($0.episodeTitle.isEmpty ? $0.fileName : $0.episodeTitle)
+                .localizedStandardCompare($1.episodeTitle.isEmpty ? $1.fileName : $1.episodeTitle) == .orderedAscending
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if isExp { expandedVideoFolders.remove(title) } else { expandedVideoFolders.insert(title) }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 20))
+                        .foregroundColor(.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Text("共 \(items.count) 集 · \(szStr)")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: isExp ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            if isExp {
+                ForEach(sorted) { epItem in
+                    let epSz = ByteCountFormatter.string(fromByteCount: max(epItem.totalBytes, epItem.downloadedBytes), countStyle: .file)
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(epItem.episodeTitle.isEmpty ? epItem.fileName : epItem.episodeTitle)
+                                .font(.system(size: 13))
+                                .lineLimit(1)
+                            Text(epSz)
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if let u = browserDm.localFileURL(for: epItem) {
+                            Button("分享") { shareFileURL = u }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .lineLimit(1)
+                        }
+                        Button("删除", role: .destructive) { browserDm.deleteItem(epItem, deleteLocalFile: true) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .lineLimit(1)
+                    }
+                    .padding(.leading, 18)
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     private func taskRow(_ task: MultiDownloadTask) -> some View {

@@ -105,6 +105,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jaben.tools.data.BrowserDownloadManager
+import com.jaben.tools.data.DownloadStatus
+import com.jaben.tools.data.DownloadTaskItem
 import com.jaben.tools.data.OutputStorageHelper
 import com.jaben.tools.data.ProxyManager
 import com.jaben.tools.tools.downloader.DownloaderSourceMode
@@ -127,6 +130,7 @@ fun DownloaderScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val engine = remember(context, proxyManager) { UniversalDownloaderEngine.getInstance(context, proxyManager) }
+    val browserDm = remember(context, proxyManager) { BrowserDownloadManager(context, proxyManager) }
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
@@ -140,6 +144,15 @@ fun DownloaderScreen(
         }
     }
     val tasks by engine.tasks.collectAsState()
+    val browserItems by browserDm.items.collectAsState()
+    val videoBrowserItems = remember(browserItems) {
+        val exts = setOf("mp4", "mkv", "ts", "mov", "m4v", "avi", "flv", "webm", "wmv", "3gp", "mpg", "mpeg")
+        browserItems.filter { item ->
+            val ext = item.fileName.substringAfterLast('.', "").lowercase()
+            item.vodTitle.isNotBlank() || item.mimeType.startsWith("video/", ignoreCase = true) || ext in exts
+        }
+    }
+    var expandedVideoFolders by remember { mutableStateOf(setOf<String>()) }
 
     val dlPrefs = remember { context.getSharedPreferences("jools_downloader_prefs", Context.MODE_PRIVATE) }
     var selectedMode by remember {
@@ -623,8 +636,22 @@ fun DownloaderScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             // 1DM-style Status Tabs + 勾选管理按钮
-            val activeCount = tasks.count { it.status != MultiDownloadStatus.COMPLETED }
-            val doneCount = tasks.count { it.status == MultiDownloadStatus.COMPLETED }
+            val activeVideoItems = remember(videoBrowserItems) {
+                videoBrowserItems.filter { it.status != DownloadStatus.COMPLETED }
+            }
+            val doneVideoItems = remember(videoBrowserItems) {
+                videoBrowserItems.filter { it.status == DownloadStatus.COMPLETED }
+            }
+            val doneVideoFolders = remember(doneVideoItems) {
+                doneVideoItems.groupBy { item ->
+                    item.vodTitle.ifBlank {
+                        val base = item.fileName.substringBeforeLast('.')
+                        if (base.contains("_")) base.substringBefore("_") else base
+                    }
+                }.entries.sortedByDescending { entry -> entry.value.maxOfOrNull { it.createdAtMs } ?: 0L }
+            }
+            val activeCount = tasks.count { it.status != MultiDownloadStatus.COMPLETED } + activeVideoItems.size
+            val doneCount = tasks.count { it.status == MultiDownloadStatus.COMPLETED } + doneVideoItems.size
             TabRow(
                 selectedTabIndex = filterTab,
                 modifier = Modifier.fillMaxWidth()
@@ -688,7 +715,12 @@ fun DownloaderScreen(
                 }
             }
 
-            if (filteredTasks.isEmpty()) {
+            val isCurrentTabEmpty = if (filterTab == 0) {
+                filteredTasks.isEmpty() && activeVideoItems.isEmpty()
+            } else {
+                filteredTasks.isEmpty() && doneVideoFolders.isEmpty()
+            }
+            if (isCurrentTabEmpty) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -712,6 +744,148 @@ fun DownloaderScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (filterTab == 0 && activeVideoItems.isNotEmpty()) {
+                        items(activeVideoItems, key = { "bv_${it.id}" }) { vItem ->
+                            val pct = if (vItem.totalBytes > 0L) ((vItem.downloadedBytes * 100L) / vItem.totalBytes).toInt().coerceIn(0, 100) else 0
+                            val statusText = when (vItem.status) {
+                                DownloadStatus.DOWNLOADING -> if (vItem.speedBytesPerSec > 0L) "${pct}% · ${android.text.format.Formatter.formatFileSize(context, vItem.speedBytesPerSec)}/s" else "下载中 ${pct}%"
+                                DownloadStatus.PAUSED -> "已暂停 ${pct}%"
+                                DownloadStatus.FAILED -> vItem.errorMessage?.ifBlank { null } ?: "下载失败"
+                                DownloadStatus.COMPLETED -> "已完成"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (vItem.vodTitle.isNotBlank() && vItem.episodeTitle.isNotBlank()) "${vItem.vodTitle} · ${vItem.episodeTitle}" else vItem.fileName,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = statusText,
+                                                fontSize = 11.5.sp,
+                                                color = if (vItem.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (vItem.status == DownloadStatus.DOWNLOADING) {
+                                            TextButton(onClick = { browserDm.pauseDownload(vItem.id) }) { Text("暂停", fontSize = 12.sp, maxLines = 1) }
+                                        } else {
+                                            TextButton(onClick = { browserDm.resumeDownload(vItem.id) }) { Text("继续", fontSize = 12.sp, maxLines = 1) }
+                                        }
+                                        TextButton(onClick = { browserDm.removeRecord(vItem.id) }) {
+                                            Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error, maxLines = 1)
+                                        }
+                                    }
+                                    if (vItem.status == DownloadStatus.DOWNLOADING) {
+                                        LinearProgressIndicator(
+                                            progress = { if (vItem.totalBytes > 0L) (vItem.downloadedBytes.toFloat() / vItem.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f },
+                                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (filterTab == 1 && doneVideoFolders.isNotEmpty()) {
+                        items(doneVideoFolders, key = { "bf_${it.first}" }) { (folderTitle, eps) ->
+                            val isExp = folderTitle in expandedVideoFolders
+                            val totalSz = eps.sumOf { maxOf(it.totalBytes, it.downloadedBytes) }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                expandedVideoFolders = if (isExp) expandedVideoFolders - folderTitle else expandedVideoFolders + folderTitle
+                                            }
+                                    ) {
+                                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(folderTitle, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                "共 ${eps.size} 集 · ${android.text.format.Formatter.formatFileSize(context, totalSz)}",
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = if (isExp) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isExp) {
+                                        eps.sortedBy { it.episodeTitle.ifBlank { it.fileName } }.forEach { epItem ->
+                                            val sz = maxOf(epItem.totalBytes, epItem.downloadedBytes)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth().padding(start = 8.dp)
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        epItem.episodeTitle.ifBlank { epItem.fileName },
+                                                        fontSize = 13.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        android.text.format.Formatter.formatFileSize(context, sz),
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                TextButton(onClick = {
+                                                    val uriStr = epItem.savedUri
+                                                    if (!uriStr.isNullOrBlank()) {
+                                                        runCatching {
+                                                            val uri = Uri.parse(uriStr)
+                                                            val openUri = if (uri.scheme == "file" || uriStr.startsWith("/")) {
+                                                                val f = java.io.File(uri.path ?: uriStr)
+                                                                androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                                                            } else uri
+                                                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                                setDataAndType(openUri, "video/*")
+                                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            }
+                                                            context.startActivity(Intent.createChooser(intent, "播放视频"))
+                                                        }.onFailure {
+                                                            Toast.makeText(context, "未找到可用的视频播放器", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    }
+                                                }) { Text("打开", fontSize = 12.sp, maxLines = 1) }
+                                                TextButton(onClick = {
+                                                    runCatching {
+                                                        epItem.savedUri?.let { u ->
+                                                            if (u.startsWith("file://") || u.startsWith("/")) {
+                                                                java.io.File(Uri.parse(u).path ?: u).delete()
+                                                            }
+                                                        }
+                                                    }
+                                                    browserDm.removeRecord(epItem.id)
+                                                }) { Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error, maxLines = 1) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(filteredTasks, key = { it.id }) { task ->
                         DownloaderTaskCard(
                             task = task,

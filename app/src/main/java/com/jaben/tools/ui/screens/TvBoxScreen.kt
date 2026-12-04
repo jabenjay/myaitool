@@ -4241,7 +4241,10 @@ private fun TvBoxPlayerSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f, fill = false)
+                        ) {
                             IconButton(
                                 onClick = {
                                     controlTick++
@@ -4253,7 +4256,7 @@ private fun TvBoxPlayerSection(
                                         doPlay()
                                     }
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(28.dp)
                             ) {
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -4262,42 +4265,54 @@ private fun TvBoxPlayerSection(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
-                            IconButton(onClick = { controlTick++; onNextEpisode() }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { controlTick++; onNextEpisode() }, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Rounded.SkipNext, contentDescription = "下一集", tint = Color.White, modifier = Modifier.size(20.dp))
                             }
                             Text(
-                                text = "${formatMs(currentPosMs)} / ${formatMs(durationMs)}",
+                                text = "${formatMs(currentPosMs)}/${formatMs(durationMs)}",
                                 color = Color.White,
-                                fontSize = 11.sp
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             if (isFullscreen && onOpenEpisodePicker != null) {
-                                TextButton(
-                                    onClick = {
-                                        controlTick++
-                                        onOpenEpisodePicker()
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            controlTick++
+                                            onOpenEpisodePicker()
+                                        }
+                                        .padding(horizontal = 6.dp)
                                 ) {
-                                    Text("选集", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text("选集", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                                 }
-                            }
-                            TextButton(
-                                onClick = {
-                                    controlTick++
-                                    onOpenSourcePicker()
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Text("换源", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        controlTick++
+                                        onOpenSourcePicker()
+                                    }
+                                    .padding(horizontal = 6.dp)
+                            ) {
+                                Text("换源", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .combinedClickable(
                                         onClick = {
@@ -4314,34 +4329,40 @@ private fun TvBoxPlayerSection(
                                     imageVector = Icons.Rounded.Download,
                                     contentDescription = "下载集数（长按进入下载管理）",
                                     tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
-                            TextButton(
-                                onClick = {
-                                    controlTick++
-                                    val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
-                                    val next = speeds[nextIdx]
-                                    playbackSpeed = next
-                                    exoPlayer.setPlaybackSpeed(next)
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                modifier = Modifier.height(30.dp)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        controlTick++
+                                        val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
+                                        val next = speeds[nextIdx]
+                                        playbackSpeed = next
+                                        exoPlayer.setPlaybackSpeed(next)
+                                    }
+                                    .padding(horizontal = 5.dp)
                             ) {
                                 val speedLabel = if (playbackSpeed == 1.0f) "1x" else "${playbackSpeed}x"
-                                Text(speedLabel, color = Color.White, fontSize = 11.5.sp, maxLines = 1)
+                                Text(speedLabel, color = Color.White, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                             }
-                            TextButton(
-                                onClick = {
-                                    controlTick++
-                                    fillZoomMode = !fillZoomMode
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                modifier = Modifier.height(30.dp)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        controlTick++
+                                        fillZoomMode = !fillZoomMode
+                                    }
+                                    .padding(horizontal = 5.dp)
                             ) {
                                 Text(if (fillZoomMode) "填充" else "适应", color = Color.White, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                             }
-                            IconButton(onClick = { controlTick++; onToggleFullscreen() }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { controlTick++; onToggleFullscreen() }, modifier = Modifier.size(28.dp)) {
                                 Icon(
                                     imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                                     contentDescription = "全屏切换",
