@@ -446,7 +446,41 @@ fun TvBoxScreen(
             sc.init(null, tm, java.security.SecureRandom())
             sc.socketFactory
         }.getOrNull()
+        val safeDns = object : okhttp3.Dns {
+            private val cache = java.util.concurrent.ConcurrentHashMap<String, List<java.net.InetAddress>>()
+            override fun lookup(hostname: String): List<java.net.InetAddress> {
+                val sys = runCatching { okhttp3.Dns.SYSTEM.lookup(hostname) }.getOrNull().orEmpty()
+                    .filter { !it.isAnyLocalAddress && !it.isLoopbackAddress }
+                if (sys.isNotEmpty()) return sys
+                cache[hostname]?.let { if (it.isNotEmpty()) return it }
+                val dohList = runCatching {
+                    val conn = java.net.URL("https://223.5.5.5/resolve?name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=A")
+                        .openConnection() as java.net.HttpURLConnection
+                    conn.connectTimeout = 2500
+                    conn.readTimeout = 2500
+                    val text = conn.inputStream.bufferedReader().readText()
+                    val ans = org.json.JSONObject(text).optJSONArray("Answer") ?: return@runCatching emptyList()
+                    buildList {
+                        for (i in 0 until ans.length()) {
+                            val obj = ans.optJSONObject(i) ?: continue
+                            if (obj.optInt("type") == 1) {
+                                val ip = obj.optString("data").trim()
+                                if (ip.isNotBlank() && ip != "0.0.0.0" && ip != "127.0.0.1") {
+                                    add(java.net.InetAddress.getByName(ip))
+                                }
+                            }
+                        }
+                    }
+                }.getOrNull().orEmpty()
+                if (dohList.isNotEmpty()) {
+                    cache[hostname] = dohList
+                    return dohList
+                }
+                throw java.net.UnknownHostException("DNS blocked or unreachable: $hostname")
+            }
+        }
         val okClientBuilder = okhttp3.OkHttpClient.Builder()
+            .dns(safeDns)
             .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)

@@ -435,7 +435,8 @@ class BrowserDownloadManager(
                                 remuxTsToMp4(rawTsFile, tempFile)
                             }.onFailure { err ->
                                 AppLogManager.log("DOWNLOAD", "TS->MP4封装失败，回退保存TS: ${err.message}")
-                            }.isSuccess && tempFile.exists() && tempFile.length() > 1024L
+                            }.isSuccess && tempFile.exists() && tempFile.length() > 1024L &&
+                                (rawTsFile.length() <= 1024L * 1024L || tempFile.length() >= (rawTsFile.length() * 0.35).toLong())
                             if (remuxOk) {
                                 finalMime = "video/mp4"
                                 if (finalFileName.lowercase().endsWith(".ts") || finalFileName.lowercase().endsWith(".m3u8")) {
@@ -808,7 +809,10 @@ class BrowserDownloadManager(
         var curKeyUri: String? = null
         var curKeyIv: String? = null
         var mapUri: String? = null
-        val segments = mutableListOf<HlsSegment>()
+        var pendingDur = 0.0
+        var totalSegsParsed = 0
+        data class SegBlock(val items: MutableList<HlsSegment> = mutableListOf(), var durSec: Double = 0.0)
+        val blocks = mutableListOf(SegBlock())
 
         for (rawLine in mediaText.lines()) {
             val line = rawLine.trim()
@@ -816,6 +820,14 @@ class BrowserDownloadManager(
             when {
                 line.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> {
                     mediaSeq = line.substringAfter(":").trim().toLongOrNull() ?: 0L
+                }
+                line.startsWith("#EXT-X-DISCONTINUITY") -> {
+                    if (blocks.last().items.isNotEmpty()) {
+                        blocks.add(SegBlock())
+                    }
+                }
+                line.startsWith("#EXTINF:") -> {
+                    pendingDur = line.substringAfter(":").substringBefore(",").trim().toDoubleOrNull() ?: 0.0
                 }
                 line.startsWith("#EXT-X-KEY:") -> {
                     val method = parseAttrValue(line, "METHOD")?.uppercase() ?: "NONE"
@@ -838,16 +850,38 @@ class BrowserDownloadManager(
                 }
                 !line.startsWith("#") -> {
                     val segUrl = URL(base, line).toString()
-                    segments.add(
+                    val curBlock = blocks.last()
+                    curBlock.items.add(
                         HlsSegment(
                             url = segUrl,
-                            seq = mediaSeq + segments.size,
+                            seq = mediaSeq + totalSegsParsed,
                             keyUri = curKeyUri,
                             keyIvHex = curKeyIv
                         )
                     )
+                    curBlock.durSec += if (pendingDur > 0.0) pendingDur else 4.0
+                    pendingDur = 0.0
+                    totalSegsParsed++
                 }
             }
+        }
+
+        val nonEmptyBlocks = blocks.filter { it.items.isNotEmpty() }
+        val segments: List<HlsSegment> = if (nonEmptyBlocks.size >= 2) {
+            val maxDur = nonEmptyBlocks.maxOf { it.durSec }
+            if (maxDur >= 180.0) {
+                val kept = nonEmptyBlocks.filter { !(it.durSec <= 95.0 && it.durSec < maxDur * 0.15) }
+                val finalBlocks = kept.ifEmpty { nonEmptyBlocks }
+                val droppedCount = nonEmptyBlocks.sumOf { it.items.size } - finalBlocks.sumOf { it.items.size }
+                if (droppedCount > 0) {
+                    AppLogManager.log("DOWNLOAD", "已自动过滤 M3U8 插播广告分片 $droppedCount 个")
+                }
+                finalBlocks.flatMap { it.items }
+            } else {
+                nonEmptyBlocks.flatMap { it.items }
+            }
+        } else {
+            nonEmptyBlocks.flatMap { it.items }
         }
 
         if (segments.isEmpty()) {

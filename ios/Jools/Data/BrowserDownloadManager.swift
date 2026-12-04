@@ -839,13 +839,24 @@ final class BrowserDownloadManager: ObservableObject {
         var curKeyUri: URL?
         var curKeyIv: String?
         var mapUri: URL?
-        var segments: [(url: URL, seq: UInt64, keyUri: URL?, ivHex: String?)] = []
+        var pendingDur: Double = 0
+        var totalSegsParsed: UInt64 = 0
+        typealias SegTuple = (url: URL, seq: UInt64, keyUri: URL?, ivHex: String?)
+        var blocks: [(items: [SegTuple], durSec: Double)] = [([], 0)]
 
         for rawLine in mediaText.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty { continue }
             if line.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
                 mediaSeq = UInt64(line.replacingOccurrences(of: "#EXT-X-MEDIA-SEQUENCE:", with: "").trimmingCharacters(in: .whitespaces)) ?? 0
+            } else if line.hasPrefix("#EXT-X-DISCONTINUITY") {
+                if !blocks[blocks.count - 1].items.isEmpty {
+                    blocks.append(([], 0))
+                }
+            } else if line.hasPrefix("#EXTINF:") {
+                let after = line.replacingOccurrences(of: "#EXTINF:", with: "")
+                let numStr = after.split(separator: ",").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+                pendingDur = Double(numStr) ?? 0
             } else if line.hasPrefix("#EXT-X-KEY:") {
                 let method = (parseHlsAttr(line, key: "METHOD") ?? "NONE").uppercased()
                 if method == "NONE" {
@@ -863,9 +874,26 @@ final class BrowserDownloadManager: ObservableObject {
                 }
             } else if !line.hasPrefix("#") {
                 if let segUrl = URL(string: line, relativeTo: mediaUrl)?.absoluteURL {
-                    segments.append((segUrl, mediaSeq + UInt64(segments.count), curKeyUri, curKeyIv))
+                    blocks[blocks.count - 1].items.append((segUrl, mediaSeq + totalSegsParsed, curKeyUri, curKeyIv))
+                    blocks[blocks.count - 1].durSec += (pendingDur > 0 ? pendingDur : 4.0)
+                    pendingDur = 0
+                    totalSegsParsed += 1
                 }
             }
+        }
+
+        let nonEmptyBlocks = blocks.filter { !$0.items.isEmpty }
+        let segments: [SegTuple]
+        if nonEmptyBlocks.count >= 2 {
+            let maxDur = nonEmptyBlocks.map(\.durSec).max() ?? 0
+            if maxDur >= 180.0 {
+                let kept = nonEmptyBlocks.filter { !($0.durSec <= 95.0 && $0.durSec < maxDur * 0.15) }
+                segments = (kept.isEmpty ? nonEmptyBlocks : kept).flatMap { $0.items }
+            } else {
+                segments = nonEmptyBlocks.flatMap { $0.items }
+            }
+        } else {
+            segments = nonEmptyBlocks.flatMap { $0.items }
         }
 
         guard !segments.isEmpty else {
