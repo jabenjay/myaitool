@@ -5206,7 +5206,6 @@ private fun TvBoxCollapsibleEpisodeGrid(
             indexedEpisodes = episodes.withIndex().toList(),
             currentEpisodeIndex = currentEpisodeIndex,
             darkOverlay = darkOverlay,
-            hasAnyLocalInLine = hasAnyLocalInLine,
             onSelectEpisode = onSelectEpisode
         )
         return
