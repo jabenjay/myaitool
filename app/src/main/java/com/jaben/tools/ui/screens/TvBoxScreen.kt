@@ -3698,24 +3698,80 @@ private fun TvBoxPlayerSection(
     var dragSeekTargetMs by remember { mutableLongStateOf(0L) }
     var isBarSeeking by remember { mutableStateOf(false) }
     var barSliderRatio by remember { mutableFloatStateOf(0f) }
+    var useNativeMediaPlayer by remember(streamUrl) { mutableStateOf(false) }
+    var nativeMediaPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var nativePrepared by remember { mutableStateOf(false) }
+    var nativeVideoWidth by remember { mutableIntStateOf(0) }
+    var nativeVideoHeight by remember { mutableIntStateOf(0) }
+    var nativePendingSeekMs by remember { mutableLongStateOf(0L) }
     val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     fun doPlay() {
-        exoPlayer.playWhenReady = true
-        exoPlayer.play()
+        if (useNativeMediaPlayer) {
+            val mp = nativeMediaPlayer
+            if (mp != null && nativePrepared) {
+                runCatching { mp.start() }
+                isPlaying = true
+                isBuffering = false
+            }
+        } else {
+            exoPlayer.playWhenReady = true
+            exoPlayer.play()
+        }
     }
     fun doPause() {
-        exoPlayer.playWhenReady = false
-        exoPlayer.pause()
+        if (useNativeMediaPlayer) {
+            val mp = nativeMediaPlayer
+            if (mp != null && nativePrepared) {
+                runCatching { if (mp.isPlaying) mp.pause() }
+            }
+            isPlaying = false
+        } else {
+            exoPlayer.playWhenReady = false
+            exoPlayer.pause()
+        }
     }
     fun doSeekTo(ms: Long) {
         val safe = ms.coerceAtLeast(0L).let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
-        exoPlayer.seekTo(safe)
+        if (useNativeMediaPlayer) {
+            val mp = nativeMediaPlayer
+            if (mp != null && nativePrepared) {
+                runCatching {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        mp.seekTo(safe, android.media.MediaPlayer.SEEK_CLOSEST_SYNC)
+                    } else {
+                        mp.seekTo(safe.toInt())
+                    }
+                }
+                currentPosMs = safe
+            } else {
+                nativePendingSeekMs = safe
+            }
+        } else {
+            exoPlayer.seekTo(safe)
+        }
     }
     fun doSetSpeed(spd: Float) {
-        exoPlayer.setPlaybackSpeed(spd)
+        if (useNativeMediaPlayer) {
+            val mp = nativeMediaPlayer
+            if (mp != null && nativePrepared) {
+                runCatching { mp.playbackParams = mp.playbackParams.setSpeed(spd) }
+            }
+        } else {
+            exoPlayer.setPlaybackSpeed(spd)
+        }
     }
-    fun currentPlaybackPosMs(): Long = exoPlayer.currentPosition
-    fun isCurrentlyPlaying(): Boolean = exoPlayer.isPlaying
+    fun currentPlaybackPosMs(): Long = if (useNativeMediaPlayer) {
+        val mp = nativeMediaPlayer
+        if (mp != null && nativePrepared) runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPosMs) else currentPosMs
+    } else {
+        exoPlayer.currentPosition
+    }
+    fun isCurrentlyPlaying(): Boolean = if (useNativeMediaPlayer) {
+        val mp = nativeMediaPlayer
+        mp != null && nativePrepared && runCatching { mp.isPlaying }.getOrDefault(false)
+    } else {
+        exoPlayer.isPlaying
+    }
 
     LaunchedEffect(seekOverlayTick) {
         if (seekOverlaySide != 0) {
@@ -3799,6 +3855,12 @@ private fun TvBoxPlayerSection(
             }
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
+                if (isLocalMedia && !useNativeMediaPlayer) {
+                    playerError = null
+                    nativePendingSeekMs = currentPosMs.coerceAtLeast(initialSeekMs)
+                    useNativeMediaPlayer = true
+                    return
+                }
                 if (isLocalMedia && latestLocalFallback != null) {
                     playerError = null
                     latestLocalFallback?.invoke()
@@ -3827,19 +3889,99 @@ private fun TvBoxPlayerSection(
             prevUserPausedProp = userPaused
             if (streamUrl.isNotBlank()) {
                 if (userPaused) {
-                    exoPlayer.playWhenReady = false
-                    exoPlayer.pause()
+                    doPause()
                 } else {
-                    exoPlayer.playWhenReady = true
-                    exoPlayer.play()
+                    doPlay()
                 }
+            }
+        }
+    }
+
+    DisposableEffect(useNativeMediaPlayer, streamUrl) {
+        if (!useNativeMediaPlayer || streamUrl.isBlank()) {
+            onDispose { }
+        } else {
+            runCatching {
+                exoPlayer.playWhenReady = false
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+            }
+            isBuffering = true
+            nativePrepared = false
+            val resumeAtMs = if (nativePendingSeekMs > 0L) nativePendingSeekMs else currentPosMs.coerceAtLeast(initialSeekMs)
+            val mp = android.media.MediaPlayer()
+            nativeMediaPlayer = mp
+            runCatching {
+                mp.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                mp.setDataSource(context, android.net.Uri.parse(streamUrl))
+                mp.setOnVideoSizeChangedListener { _, w, h ->
+                    if (w > 0 && h > 0) {
+                        nativeVideoWidth = w
+                        nativeVideoHeight = h
+                    }
+                }
+                mp.setOnPreparedListener { preparedMp ->
+                    nativePrepared = true
+                    isBuffering = false
+                    durationMs = runCatching { preparedMp.duration.toLong().coerceAtLeast(0L) }.getOrDefault(0L)
+                    if (resumeAtMs > 0L) {
+                        runCatching {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                preparedMp.seekTo(resumeAtMs, android.media.MediaPlayer.SEEK_CLOSEST_SYNC)
+                            } else {
+                                preparedMp.seekTo(resumeAtMs.toInt())
+                            }
+                        }
+                        currentPosMs = resumeAtMs
+                    }
+                    if (playbackSpeed != 1.0f) {
+                        runCatching { preparedMp.playbackParams = preparedMp.playbackParams.setSpeed(playbackSpeed) }
+                    }
+                    if (!latestUserPaused) {
+                        runCatching { preparedMp.start() }
+                        isPlaying = true
+                    }
+                }
+                mp.setOnCompletionListener {
+                    isPlaying = false
+                    isBuffering = false
+                }
+                mp.setOnErrorListener { _, _, _ ->
+                    isBuffering = false
+                    isPlaying = false
+                    if (latestLocalFallback != null) {
+                        latestLocalFallback?.invoke()
+                    } else {
+                        playerError = "本地视频播放失败"
+                    }
+                    true
+                }
+                mp.prepareAsync()
+            }.onFailure {
+                isBuffering = false
+                if (latestLocalFallback != null) {
+                    latestLocalFallback?.invoke()
+                } else {
+                    playerError = "本地视频打开失败"
+                }
+            }
+            onDispose {
+                nativePrepared = false
+                nativeMediaPlayer = null
+                runCatching { mp.stop() }
+                runCatching { mp.release() }
             }
         }
     }
 
     LaunchedEffect(exoPlayer, streamUrl, isLocalMedia) {
         playerError = null
-        if (streamUrl.isNotBlank()) {
+        if (streamUrl.isNotBlank() && !useNativeMediaPlayer) {
             val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
             if (currentUri != streamUrl) {
                 playbackSpeed = 1.0f
@@ -3868,8 +4010,12 @@ private fun TvBoxPlayerSection(
                 if (pos > 0L) latestOnPositionUpdate(pos)
                 latestOnUserPausedChange(true)
                 runCatching {
-                    exoPlayer.playWhenReady = false
-                    exoPlayer.pause()
+                    if (useNativeMediaPlayer) {
+                        nativeMediaPlayer?.let { if (nativePrepared && it.isPlaying) it.pause() }
+                    } else {
+                        exoPlayer.playWhenReady = false
+                        exoPlayer.pause()
+                    }
                 }
                 isPlaying = false
             }
@@ -3882,47 +4028,46 @@ private fun TvBoxPlayerSection(
         }
     }
 
-    LaunchedEffect(exoPlayer, streamUrl, isLocalMedia) {
+    LaunchedEffect(exoPlayer, streamUrl, isLocalMedia, useNativeMediaPlayer) {
         var lastSaved = 0L
         var localStallTicks = 0
-        var localNudgeAttempted = false
         while (true) {
-            if (!isBarSeeking && !isHorizontalDragging) {
-                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val dur = exoPlayer.duration.coerceAtLeast(0L)
-                currentPosMs = pos
-                durationMs = dur
-                barSliderRatio = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
-            }
-            if (!latestUserPaused && !exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY && streamUrl.isNotBlank() && !isSniffing && !isBarSeeking && !isHorizontalDragging) {
-                exoPlayer.playWhenReady = true
-                exoPlayer.play()
-            }
-            isPlaying = exoPlayer.isPlaying
-            isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING && !isPlaying
-            if (isLocalMedia && isBuffering && !latestUserPaused && !isBarSeeking && !isHorizontalDragging && streamUrl.isNotBlank()) {
-                localStallTicks++
-                if (localStallTicks == 15 && !localNudgeAttempted) {
-                    localNudgeAttempted = true
+            if (useNativeMediaPlayer) {
+                val mp = nativeMediaPlayer
+                if (!isBarSeeking && !isHorizontalDragging && mp != null && nativePrepared) {
+                    val pos = runCatching { mp.currentPosition.toLong().coerceAtLeast(0L) }.getOrDefault(currentPosMs)
+                    val dur = runCatching { mp.duration.toLong().coerceAtLeast(0L) }.getOrDefault(durationMs)
+                    currentPosMs = pos
+                    if (dur > 0L) durationMs = dur
+                    barSliderRatio = if (durationMs > 0L) (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                }
+                val npPlaying = mp != null && nativePrepared && runCatching { mp.isPlaying }.getOrDefault(false)
+                isPlaying = npPlaying
+                isBuffering = !nativePrepared
+            } else {
+                if (!isBarSeeking && !isHorizontalDragging) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val dur = exoPlayer.duration.coerceAtLeast(0L)
-                    val targetPos = (exoPlayer.currentPosition.coerceAtLeast(0L) + 2_000L)
-                        .let { if (dur > 0L) it.coerceAtMost((dur - 500L).coerceAtLeast(0L)) else it }
-                    exoPlayer.seekTo(targetPos)
+                    currentPosMs = pos
+                    durationMs = dur
+                    barSliderRatio = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+                }
+                if (!latestUserPaused && !exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY && streamUrl.isNotBlank() && !isSniffing && !isBarSeeking && !isHorizontalDragging) {
                     exoPlayer.playWhenReady = true
                     exoPlayer.play()
-                } else if (localStallTicks >= 30) {
-                    localStallTicks = 0
-                    isBuffering = false
-                    if (latestLocalFallback != null) {
-                        latestLocalFallback?.invoke()
-                    } else {
-                        playerError = "本地视频索引异常，建议删除后重新下载"
-                    }
-                    break
                 }
-            } else {
-                localStallTicks = 0
-                if (isPlaying) localNudgeAttempted = false
+                isPlaying = exoPlayer.isPlaying
+                isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING && !isPlaying
+                if (isLocalMedia && isBuffering && !latestUserPaused && !isBarSeeking && !isHorizontalDragging && streamUrl.isNotBlank()) {
+                    localStallTicks++
+                    if (localStallTicks >= 12) {
+                        localStallTicks = 0
+                        nativePendingSeekMs = currentPosMs.coerceAtLeast(initialSeekMs)
+                        useNativeMediaPlayer = true
+                    }
+                } else {
+                    localStallTicks = 0
+                }
             }
             if (isPlaying && currentPosMs - lastSaved > 8_000L) {
                 lastSaved = currentPosMs
@@ -3948,28 +4093,84 @@ private fun TvBoxPlayerSection(
         } else {
             AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    resizeMode = activeResizeMode
-                    keepScreenOn = true
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
+        if (useNativeMediaPlayer) {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                val boxW = maxWidth
+                val boxH = maxHeight
+                val videoRatio = if (nativeVideoWidth > 0 && nativeVideoHeight > 0) {
+                    nativeVideoWidth.toFloat() / nativeVideoHeight.toFloat()
+                } else {
+                    16f / 9f
                 }
-            },
-            update = { pv ->
-                if (pv.player !== exoPlayer) pv.player = exoPlayer
-                if (pv.resizeMode != activeResizeMode) {
-                    pv.resizeMode = activeResizeMode
-                    pv.requestLayout()
+                val boxRatio = if (boxH.value > 0f) boxW.value / boxH.value else 16f / 9f
+                val videoModifier = if (fillZoomMode) {
+                    if (videoRatio > boxRatio) {
+                        Modifier.fillMaxHeight().aspectRatio(videoRatio)
+                    } else {
+                        Modifier.fillMaxWidth().aspectRatio(videoRatio)
+                    }
+                } else {
+                    if (videoRatio > boxRatio) {
+                        Modifier.fillMaxWidth().aspectRatio(videoRatio)
+                    } else {
+                        Modifier.fillMaxHeight().aspectRatio(videoRatio)
+                    }
                 }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+                AndroidView(
+                    factory = { ctx ->
+                        android.view.TextureView(ctx).apply {
+                            keepScreenOn = true
+                            surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                                    runCatching { nativeMediaPlayer?.setSurface(android.view.Surface(st)) }
+                                }
+                                override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
+                                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                                    runCatching { nativeMediaPlayer?.setSurface(null) }
+                                    return true
+                                }
+                                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                            }
+                        }
+                    },
+                    update = { tvView ->
+                        val st = tvView.surfaceTexture
+                        val mp = nativeMediaPlayer
+                        if (st != null && mp != null && tvView.tag !== mp) {
+                            tvView.tag = mp
+                            runCatching { mp.setSurface(android.view.Surface(st)) }
+                        }
+                    },
+                    modifier = videoModifier
+                )
+            }
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = exoPlayer
+                        useController = false
+                        resizeMode = activeResizeMode
+                        keepScreenOn = true
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                update = { pv ->
+                    if (pv.player !== exoPlayer) pv.player = exoPlayer
+                    if (pv.resizeMode != activeResizeMode) {
+                        pv.resizeMode = activeResizeMode
+                        pv.requestLayout()
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         if (danmakuSettings.enabled && danmakuComments.isNotEmpty()) {
             TvBoxDanmakuOverlay(

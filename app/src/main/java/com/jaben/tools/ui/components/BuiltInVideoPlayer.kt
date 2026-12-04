@@ -172,6 +172,7 @@ fun BuiltInVideoPlayerOverlay(
     initialCenterXRatio: Float = 0.5f,
     initialCenterYRatio: Float = 0.36f,
     webViewBounds: androidx.compose.ui.geometry.Rect? = null,
+    initialFullscreen: Boolean = false,
     onDownloadVideo: (String) -> Unit,
     onClose: () -> Unit
 ) {
@@ -180,7 +181,7 @@ fun BuiltInVideoPlayerOverlay(
     val scope = rememberCoroutineScope()
     val activity = remember(context) { context.findHostActivity() }
 
-    var isFullscreen by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(initialFullscreen) }
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
     var isFullscreenLandscape by remember { mutableStateOf(true) }
@@ -288,6 +289,7 @@ fun BuiltInVideoPlayerOverlay(
 
     BackHandler(enabled = true) {
         when {
+            isFullscreen && initialFullscreen -> closePlayer()
             isFullscreen -> {
                 isFullscreen = false
                 applyFullscreenSystemUi(false)

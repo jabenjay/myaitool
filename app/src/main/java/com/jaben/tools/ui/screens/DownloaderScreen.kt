@@ -115,6 +115,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jaben.tools.data.BrowserDownloadManager
+import com.jaben.tools.ui.components.BuiltInVideoPlayerOverlay
 import com.jaben.tools.data.DownloadStatus
 import com.jaben.tools.data.DownloadTaskItem
 import com.jaben.tools.data.OutputStorageHelper
@@ -206,6 +207,7 @@ fun DownloaderScreen(
 
     var filterTab by remember { mutableIntStateOf(0) } // 0: 进行中, 1: 已下载
     var fileCheckTick by remember { mutableIntStateOf(0) }
+    var playingLocalVideo by remember { mutableStateOf<Pair<String, String>?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -863,7 +865,22 @@ fun DownloaderScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(start = 8.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        val uriStr = epItem.savedUri
+                                                        if (!epExists || uriStr.isNullOrBlank()) {
+                                                            Toast.makeText(context, "本地文件已删除", Toast.LENGTH_SHORT).show()
+                                                        } else {
+                                                            val playUri = if (uriStr.startsWith("/")) Uri.fromFile(java.io.File(uriStr)).toString() else uriStr
+                                                            val epTitle = if (epItem.vodTitle.isNotBlank() && epItem.episodeTitle.isNotBlank()) {
+                                                                "${epItem.vodTitle} · ${epItem.episodeTitle}"
+                                                            } else {
+                                                                epItem.episodeTitle.ifBlank { epItem.fileName }
+                                                            }
+                                                            playingLocalVideo = playUri to epTitle
+                                                        }
+                                                    }
+                                                    .padding(start = 8.dp, top = 4.dp, bottom = 4.dp)
                                                     .alpha(if (epExists) 1f else 0.55f)
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
@@ -882,43 +899,65 @@ fun DownloaderScreen(
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
                                                 }
-                                                TextButton(onClick = {
-                                                    val uriStr = epItem.savedUri
-                                                    if (!uriStr.isNullOrBlank()) {
-                                                        runCatching {
-                                                            val uri = Uri.parse(uriStr)
-                                                            val openUri = if (uri.scheme == "file" || uriStr.startsWith("/")) {
-                                                                val f = java.io.File(uri.path ?: uriStr)
-                                                                androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
-                                                            } else uri
-                                                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                                setDataAndType(openUri, "video/*")
-                                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                            }
-                                                            context.startActivity(Intent.createChooser(intent, "播放视频"))
-                                                        }.onFailure {
-                                                            Toast.makeText(context, "未找到可用的视频播放器", Toast.LENGTH_SHORT).show()
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    if (epExists) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                val uriStr = epItem.savedUri
+                                                                if (!uriStr.isNullOrBlank()) {
+                                                                    runCatching {
+                                                                        val uri = Uri.parse(uriStr)
+                                                                        val openUri = if (uri.scheme == "file" || uriStr.startsWith("/")) {
+                                                                            val f = java.io.File(uri.path ?: uriStr)
+                                                                            androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                                                                        } else uri
+                                                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                                            setDataAndType(openUri, "video/*")
+                                                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                                        }
+                                                                        context.startActivity(Intent.createChooser(intent, "用其他应用打开"))
+                                                                    }.onFailure {
+                                                                        Toast.makeText(context, "未找到可用应用", Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                }
+                                                            },
+                                                            modifier = Modifier.size(30.dp)
+                                                        ) {
+                                                            Icon(Icons.Rounded.Share, contentDescription = "分享", modifier = Modifier.size(17.dp))
                                                         }
                                                     }
-                                                }) { Text("打开", fontSize = 12.sp, maxLines = 1) }
-                                                TextButton(onClick = {
-                                                    runCatching {
-                                                        epItem.savedUri?.let { u ->
-                                                            if (u.startsWith("file://") || u.startsWith("/")) {
-                                                                val tf = java.io.File(Uri.parse(u).path ?: u)
-                                                                val pDir = tf.parentFile
-                                                                tf.delete()
-                                                                if (pDir != null && pDir.isDirectory &&
-                                                                    (pDir.absolutePath.contains("/TvBoxVideos/") || pDir.absolutePath.contains("/Videos/")) &&
-                                                                    pDir.listFiles().isNullOrEmpty()
-                                                                ) {
-                                                                    pDir.delete()
+                                                    IconButton(
+                                                        onClick = {
+                                                            runCatching {
+                                                                epItem.savedUri?.let { u ->
+                                                                    if (u.startsWith("file://") || u.startsWith("/")) {
+                                                                        val tf = java.io.File(Uri.parse(u).path ?: u)
+                                                                        val pDir = tf.parentFile
+                                                                        tf.delete()
+                                                                        if (pDir != null && pDir.isDirectory &&
+                                                                            (pDir.absolutePath.contains("/TvBoxVideos/") || pDir.absolutePath.contains("/Videos/")) &&
+                                                                            pDir.listFiles().isNullOrEmpty()
+                                                                        ) {
+                                                                            pDir.delete()
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
-                                                        }
+                                                            browserDm.removeRecord(epItem.id)
+                                                        },
+                                                        modifier = Modifier.size(30.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.DeleteOutline,
+                                                            contentDescription = "删除",
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
                                                     }
-                                                    browserDm.removeRecord(epItem.id)
-                                                }) { Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error, maxLines = 1) }
+                                                }
                                             }
                                         }
                                     }
@@ -1009,6 +1048,18 @@ fun DownloaderScreen(
                 }
             }
         }
+    }
+
+    playingLocalVideo?.let { (videoUrl, videoTitle) ->
+        BuiltInVideoPlayerOverlay(
+            videoUrl = videoUrl,
+            pageUrl = "",
+            pageTitle = videoTitle,
+            userAgent = "",
+            initialFullscreen = true,
+            onDownloadVideo = {},
+            onClose = { playingLocalVideo = null }
+        )
     }
 
     if (pendingDeleteIds.isNotEmpty()) {
