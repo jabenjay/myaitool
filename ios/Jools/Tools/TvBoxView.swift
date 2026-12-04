@@ -1315,7 +1315,7 @@ struct TvBoxView: View {
             TvBoxAVPlayerSurface(player: player, videoGravity: fillZoomMode ? .resizeAspectFill : .resizeAspect)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-                .ignoresSafeArea(edges: fullscreenMode ? (fillZoomMode ? .all : [.top, .bottom]) : [])
+                .ignoresSafeArea(edges: fullscreenMode ? .all : [])
 
             if danmakuMgr.settings.enabled && !danmakuComments.isEmpty {
                 TvBoxDanmakuCanvasView(

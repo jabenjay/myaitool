@@ -3909,9 +3909,7 @@ private fun TvBoxPlayerSection(
                     pv.requestLayout()
                 }
             },
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (isFullscreen && !fillZoomMode) Modifier.displayCutoutPadding() else Modifier)
+            modifier = Modifier.fillMaxSize()
         )
 
         if (danmakuSettings.enabled && danmakuComments.isNotEmpty()) {
