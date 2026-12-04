@@ -962,6 +962,7 @@ class BrowserDownloadManager(
             val info = MediaCodec.BufferInfo()
             val lastPtsByTrack = HashMap<Int, Long>()
             val ptsOffsetByTrack = HashMap<Int, Long>()
+            var bFrameCount = 0
             while (true) {
                 val trackIdx = extractor.sampleTrackIndex
                 if (trackIdx < 0) break
@@ -978,6 +979,11 @@ class BrowserDownloadManager(
                             ptsOffset = prevPts + 33_333L - rawPts
                             ptsOffsetByTrack[dstTrack] = ptsOffset
                             adjPts = rawPts + ptsOffset
+                        } else if (adjPts < prevPts) {
+                            bFrameCount++
+                            if (bFrameCount > 5) {
+                                throw IllegalStateException("包含B帧重排，保留TS原流以保证满帧流畅播放")
+                            }
                         }
                     }
                     val safePts = if (adjPts <= prevPts) prevPts + 1L else adjPts

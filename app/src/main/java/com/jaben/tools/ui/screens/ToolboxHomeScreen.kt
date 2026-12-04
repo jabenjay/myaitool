@@ -45,6 +45,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -192,6 +196,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -1851,13 +1856,31 @@ fun ToolboxHomeScreen(
                 }
             },
             onRemoveLocation = { idx ->
-                if (idx > 0 && idx < weatherLocations.size) {
+                if (idx in weatherLocations.indices && !weatherLocations[idx].isAuto) {
+                    val activeId = weatherLocations.getOrNull(selectedWeatherIdx)?.id
                     val updated = weatherLocations.toMutableList().apply { removeAt(idx) }
                     weatherLocations = updated
                     saveWeatherLocations(context, updated)
-                    val nextIdx = selectedWeatherIdx.coerceIn(0, (updated.size - 1).coerceAtLeast(0))
+                    val nextIdx = updated.indexOfFirst { it.id == activeId }
+                        .takeIf { it >= 0 }
+                        ?: selectedWeatherIdx.coerceIn(0, (updated.size - 1).coerceAtLeast(0))
                     selectedWeatherIdx = nextIdx
                     saveSelectedWeatherLocationIndex(context, nextIdx)
+                }
+            },
+            onMoveLocation = { fromIdx, toIdx ->
+                if (fromIdx in weatherLocations.indices && toIdx in weatherLocations.indices && fromIdx != toIdx) {
+                    val activeId = weatherLocations.getOrNull(selectedWeatherIdx)?.id
+                    val updated = weatherLocations.toMutableList()
+                    val moved = updated.removeAt(fromIdx)
+                    updated.add(toIdx, moved)
+                    weatherLocations = updated
+                    saveWeatherLocations(context, updated)
+                    val nextIdx = updated.indexOfFirst { it.id == activeId }
+                    if (nextIdx >= 0) {
+                        selectedWeatherIdx = nextIdx
+                        saveSelectedWeatherLocationIndex(context, nextIdx)
+                    }
                 }
             },
             onRefresh = { forceWeatherRefresh = true; weatherRefreshTick++ },
@@ -2337,7 +2360,8 @@ private data class SavedWeatherLocation(
 private fun loadSavedWeatherLocations(context: Context): List<SavedWeatherLocation> {
     val prefs = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
     val raw = prefs.getString("weather_locations_json", null)
-    val list = mutableListOf(SavedWeatherLocation.AUTO)
+    val list = mutableListOf<SavedWeatherLocation>()
+    var hasAuto = false
     if (!raw.isNullOrBlank()) {
         runCatching {
             val arr = org.json.JSONArray(raw)
@@ -2345,7 +2369,14 @@ private fun loadSavedWeatherLocations(context: Context): List<SavedWeatherLocati
                 val obj = arr.optJSONObject(i) ?: continue
                 val id = obj.optString("id").trim()
                 val name = obj.optString("name").trim()
-                if (id.isBlank() || id == "__auto__" || name.isBlank()) continue
+                if (id == "__auto__") {
+                    if (!hasAuto) {
+                        list.add(SavedWeatherLocation.AUTO)
+                        hasAuto = true
+                    }
+                    continue
+                }
+                if (id.isBlank() || name.isBlank()) continue
                 val lat = obj.optDouble("lat", Double.NaN)
                 val lon = obj.optDouble("lon", Double.NaN)
                 if (!lat.isNaN() && !lon.isNaN()) {
@@ -2356,22 +2387,34 @@ private fun loadSavedWeatherLocations(context: Context): List<SavedWeatherLocati
     } else {
         val legacy = loadCustomWeatherLocation(context)
         if (legacy != null) {
+            list.add(SavedWeatherLocation.AUTO)
+            hasAuto = true
             list.add(SavedWeatherLocation("${legacy.second}_${legacy.third}", legacy.first, legacy.second, legacy.third))
             saveWeatherLocations(context, list)
         }
+    }
+    if (!hasAuto) {
+        list.add(0, SavedWeatherLocation.AUTO)
     }
     return list
 }
 
 private fun saveWeatherLocations(context: Context, list: List<SavedWeatherLocation>) {
     val arr = org.json.JSONArray()
-    list.filter { !it.isAuto && it.lat != null && it.lon != null }.forEach { loc ->
-        arr.put(org.json.JSONObject().apply {
-            put("id", loc.id)
-            put("name", loc.name)
-            put("lat", loc.lat)
-            put("lon", loc.lon)
-        })
+    list.forEach { loc ->
+        if (loc.isAuto) {
+            arr.put(org.json.JSONObject().apply {
+                put("id", loc.id)
+                put("name", loc.name)
+            })
+        } else if (loc.lat != null && loc.lon != null) {
+            arr.put(org.json.JSONObject().apply {
+                put("id", loc.id)
+                put("name", loc.name)
+                put("lat", loc.lat)
+                put("lon", loc.lon)
+            })
+        }
     }
     context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE).edit()
         .putString("weather_locations_json", arr.toString())
@@ -2701,6 +2744,7 @@ private fun HomeWeatherForecastDialog(
     onSelectLocation: (Int) -> Unit,
     onAddLocation: (WeatherLocationCandidate) -> Unit,
     onRemoveLocation: (Int) -> Unit,
+    onMoveLocation: (Int, Int) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -2820,41 +2864,121 @@ private fun HomeWeatherForecastDialog(
                         }
 
                         if (locations.isNotEmpty()) {
-                            Text("已添加地区（首页左右滑动可切换）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            androidx.compose.foundation.lazy.LazyRow(
+                            Text("已添加地区（长按拖动可调序，首页同步）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val locScrollState = rememberScrollState()
+                            val chipBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
+                            var draggingLocId by remember { mutableStateOf<String?>(null) }
+                            var dragOffsetX by remember { mutableFloatStateOf(0f) }
+                            val latestLocations by rememberUpdatedState(locations)
+                            val latestOnMove by rememberUpdatedState(onMoveLocation)
+                            Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(locScrollState)
                             ) {
-                                items(locations.size) { idx ->
-                                    val loc = locations[idx]
+                                locations.forEachIndexed { idx, loc ->
                                     val isSel = idx == selectedIndex
-                                    FilterChip(
-                                        selected = isSel,
-                                        onClick = {
-                                            onSelectLocation(idx)
-                                            showLocationPicker = false
-                                        },
-                                        label = {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                if (loc.isAuto) {
-                                                    Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    val isDragging = draggingLocId == loc.id
+                                    androidx.compose.runtime.key(loc.id) {
+                                        Box(
+                                            modifier = Modifier
+                                                .zIndex(if (isDragging) 10f else 0f)
+                                                .onGloballyPositioned { coords ->
+                                                    val pos = coords.positionInParent().x
+                                                    val w = coords.size.width.toFloat()
+                                                    chipBounds[loc.id] = pos to (pos + w)
                                                 }
-                                                Text(loc.name, fontSize = 12.5.sp, maxLines = 1)
-                                                if (!loc.isAuto) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Close,
-                                                        contentDescription = "删除地区",
-                                                        modifier = Modifier
-                                                            .size(14.dp)
-                                                            .clickable { onRemoveLocation(idx) }
+                                                .offset {
+                                                    IntOffset(
+                                                        x = if (isDragging) dragOffsetX.roundToInt() else 0,
+                                                        y = 0
                                                     )
                                                 }
-                                            }
+                                                .graphicsLayer {
+                                                    scaleX = if (isDragging) 1.06f else 1f
+                                                    scaleY = if (isDragging) 1.06f else 1f
+                                                    alpha = if (isDragging) 0.92f else 1f
+                                                }
+                                                .pointerInput(loc.id) {
+                                                    detectDragGesturesAfterLongPress(
+                                                        onDragStart = {
+                                                            draggingLocId = loc.id
+                                                            dragOffsetX = 0f
+                                                        },
+                                                        onDragEnd = {
+                                                            draggingLocId = null
+                                                            dragOffsetX = 0f
+                                                        },
+                                                        onDragCancel = {
+                                                            draggingLocId = null
+                                                            dragOffsetX = 0f
+                                                        },
+                                                        onDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            dragOffsetX += dragAmount.x
+                                                            val curList = latestLocations
+                                                            val curIdx = curList.indexOfFirst { it.id == loc.id }
+                                                            val curBounds = chipBounds[loc.id]
+                                                            if (curIdx >= 0 && curBounds != null) {
+                                                                val curCenter = (curBounds.first + curBounds.second) / 2f + dragOffsetX
+                                                                if (dragOffsetX > 0f && curIdx < curList.lastIndex) {
+                                                                    val nextLoc = curList[curIdx + 1]
+                                                                    val nb = chipBounds[nextLoc.id]
+                                                                    if (nb != null) {
+                                                                        val nextMid = (nb.first + nb.second) / 2f
+                                                                        if (curCenter > nextMid) {
+                                                                            latestOnMove(curIdx, curIdx + 1)
+                                                                            dragOffsetX -= (nb.second - nb.first)
+                                                                        }
+                                                                    }
+                                                                } else if (dragOffsetX < 0f && curIdx > 0) {
+                                                                    val prevLoc = curList[curIdx - 1]
+                                                                    val pb = chipBounds[prevLoc.id]
+                                                                    if (pb != null) {
+                                                                        val prevMid = (pb.first + pb.second) / 2f
+                                                                        if (curCenter < prevMid) {
+                                                                            latestOnMove(curIdx, curIdx - 1)
+                                                                            dragOffsetX += (pb.second - pb.first)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                        ) {
+                                            FilterChip(
+                                                selected = isSel,
+                                                onClick = {
+                                                    if (draggingLocId == null) {
+                                                        onSelectLocation(idx)
+                                                        showLocationPicker = false
+                                                    }
+                                                },
+                                                label = {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        if (loc.isAuto) {
+                                                            Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                        }
+                                                        Text(loc.name, fontSize = 12.5.sp, maxLines = 1)
+                                                        if (!loc.isAuto) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Close,
+                                                                contentDescription = "删除地区",
+                                                                modifier = Modifier
+                                                                    .size(14.dp)
+                                                                    .clickable { onRemoveLocation(idx) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            )
                                         }
-                                    )
+                                    }
                                 }
                             }
                         }

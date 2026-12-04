@@ -513,11 +513,26 @@ struct ToolboxHomeView: View {
                     }
                 },
                 onRemoveLocation: { idx in
-                    guard idx > 0, idx < weatherLocations.count else { return }
+                    guard weatherLocations.indices.contains(idx), !weatherLocations[idx].isAuto else { return }
+                    let activeId = activeWeatherLocation().id
                     weatherLocations.remove(at: idx)
                     HomeWeatherFetcher.saveLocations(weatherLocations)
-                    let safeIdx = min(max(0, selectedWeatherIdx), max(0, weatherLocations.count - 1))
-                    selectWeatherLocation(index: safeIdx)
+                    let nextIdx = weatherLocations.firstIndex(where: { $0.id == activeId })
+                        ?? min(max(0, selectedWeatherIdx), max(0, weatherLocations.count - 1))
+                    selectWeatherLocation(index: nextIdx)
+                },
+                onMoveLocation: { fromIdx, toIdx in
+                    guard weatherLocations.indices.contains(fromIdx),
+                          weatherLocations.indices.contains(toIdx),
+                          fromIdx != toIdx else { return }
+                    let activeId = activeWeatherLocation().id
+                    let moved = weatherLocations.remove(at: fromIdx)
+                    weatherLocations.insert(moved, at: toIdx)
+                    HomeWeatherFetcher.saveLocations(weatherLocations)
+                    if let nextIdx = weatherLocations.firstIndex(where: { $0.id == activeId }) {
+                        selectedWeatherIdx = nextIdx
+                        HomeWeatherFetcher.saveSelectedLocationIndex(nextIdx)
+                    }
                 },
                 onRefresh: { Task { await refreshHomeWeather(force: true) } }
             )
@@ -1488,24 +1503,37 @@ private enum HomeWeatherFetcher {
     private static let selectedIdxKey = "jools_weather_selected_idx"
 
     static func loadSavedLocations() -> [SavedWeatherLocation] {
-        var list: [SavedWeatherLocation] = [.auto]
+        var list: [SavedWeatherLocation] = []
+        var hasAuto = false
         let ud = UserDefaults.standard
         if let data = ud.data(forKey: locationsKey),
            let decoded = try? JSONDecoder().decode([SavedWeatherLocation].self, from: data) {
-            for loc in decoded where !loc.isAuto && loc.lat != nil && loc.lon != nil {
-                list.append(loc)
+            for loc in decoded {
+                if loc.isAuto {
+                    if !hasAuto {
+                        list.append(.auto)
+                        hasAuto = true
+                    }
+                } else if loc.lat != nil && loc.lon != nil {
+                    list.append(loc)
+                }
             }
         } else if let legacy = loadCustomLocation() {
+            list.append(.auto)
+            hasAuto = true
             let migrated = SavedWeatherLocation(id: "\(legacy.1)_\(legacy.2)", name: legacy.0, lat: legacy.1, lon: legacy.2)
             list.append(migrated)
             saveLocations(list)
+        }
+        if !hasAuto {
+            list.insert(.auto, at: 0)
         }
         return list
     }
 
     static func saveLocations(_ list: [SavedWeatherLocation]) {
-        let custom = list.filter { !$0.isAuto && $0.lat != nil && $0.lon != nil }
-        if let data = try? JSONEncoder().encode(custom) {
+        let valid = list.filter { $0.isAuto || ($0.lat != nil && $0.lon != nil) }
+        if let data = try? JSONEncoder().encode(valid) {
             UserDefaults.standard.set(data, forKey: locationsKey)
         }
     }
@@ -1919,6 +1947,7 @@ private struct HomeWeatherForecastSheet: View {
     let onSelectLocation: (Int) -> Void
     let onAddLocation: (HomeWeatherFetcher.WeatherLocationCandidate) -> Void
     let onRemoveLocation: (Int) -> Void
+    let onMoveLocation: (Int, Int) -> Void
     let onRefresh: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -1928,6 +1957,7 @@ private struct HomeWeatherForecastSheet: View {
     @State private var hasSearched = false
     @State private var searchResults: [HomeWeatherFetcher.WeatherLocationCandidate] = []
     @State private var expandedDayId: String? = nil
+    @State private var draggingLocId: String? = nil
 
     private func runDistrictSearch() {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1962,7 +1992,7 @@ private struct HomeWeatherForecastSheet: View {
                             }
 
                             if !locations.isEmpty {
-                                Text("已添加地区（首页左右滑动可切换）")
+                                Text("已添加地区（长按拖动可调序，首页同步）")
                                     .font(.system(size: 12))
                                     .foregroundColor(.secondary)
                                 ScrollView(.horizontal, showsIndicators: false) {
@@ -2001,8 +2031,20 @@ private struct HomeWeatherForecastSheet: View {
                                             .background(isSel ? Color.accentColor : Color(.tertiarySystemGroupedBackground))
                                             .foregroundColor(isSel ? .white : .primary)
                                             .clipShape(Capsule())
+                                            .opacity(draggingLocId == loc.id ? 0.5 : 1.0)
+                                            .onDrag {
+                                                draggingLocId = loc.id
+                                                return NSItemProvider(object: loc.id as NSString)
+                                            }
+                                            .onDrop(of: [.text], delegate: WeatherLocationDropDelegate(
+                                                targetId: loc.id,
+                                                locations: locations,
+                                                draggingId: $draggingLocId,
+                                                onMove: onMoveLocation
+                                            ))
                                         }
                                     }
+                                    .animation(.spring(response: 0.25, dampingFraction: 0.8), value: locations.map(\.id))
                                 }
                             }
 
@@ -2234,5 +2276,31 @@ private struct HomeLocatingPulseLabel: View {
                 pulse = true
             }
         }
+    }
+}
+
+private struct WeatherLocationDropDelegate: DropDelegate {
+    let targetId: String
+    let locations: [SavedWeatherLocation]
+    @Binding var draggingId: String?
+    let onMove: (Int, Int) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let dragId = draggingId,
+              dragId != targetId,
+              let fromIdx = locations.firstIndex(where: { $0.id == dragId }),
+              let toIdx = locations.firstIndex(where: { $0.id == targetId }) else { return }
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+            onMove(fromIdx, toIdx)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingId = nil
+        return true
     }
 }

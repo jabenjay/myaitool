@@ -4121,27 +4121,24 @@ private fun TvBoxPlayerSection(
                 }
                 AndroidView(
                     factory = { ctx ->
-                        android.view.TextureView(ctx).apply {
+                        android.view.SurfaceView(ctx).apply {
                             keepScreenOn = true
-                            surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
-                                override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
-                                    runCatching { nativeMediaPlayer?.setSurface(android.view.Surface(st)) }
+                            holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                                    runCatching { nativeMediaPlayer?.setDisplay(holder) }
                                 }
-                                override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {}
-                                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
-                                    runCatching { nativeMediaPlayer?.setSurface(null) }
-                                    return true
+                                override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {}
+                                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                                    runCatching { nativeMediaPlayer?.setDisplay(null) }
                                 }
-                                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
-                            }
+                            })
                         }
                     },
-                    update = { tvView ->
-                        val st = tvView.surfaceTexture
+                    update = { sv ->
                         val mp = nativeMediaPlayer
-                        if (st != null && mp != null && tvView.tag !== mp) {
-                            tvView.tag = mp
-                            runCatching { mp.setSurface(android.view.Surface(st)) }
+                        if (sv.holder.surface.isValid && mp != null && sv.tag !== mp) {
+                            sv.tag = mp
+                            runCatching { mp.setDisplay(sv.holder) }
                         }
                     },
                     modifier = videoModifier
