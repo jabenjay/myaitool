@@ -45,6 +45,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -3859,7 +3860,9 @@ private fun TvBoxPlayerSection(
                     pv.requestLayout()
                 }
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (isFullscreen && !fillZoomMode) Modifier.displayCutoutPadding() else Modifier)
         )
 
         if (danmakuSettings.enabled && danmakuComments.isNotEmpty()) {
