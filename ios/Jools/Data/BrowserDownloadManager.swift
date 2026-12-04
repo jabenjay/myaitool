@@ -1115,7 +1115,7 @@ final class BrowserDownloadManager: ObservableObject {
         if deleteLocalFile, let local = localFileURL(for: item) {
             try? fm.removeItem(at: local)
             let parent = local.deletingLastPathComponent()
-            if parent.path.contains("/TvBoxVideos/"),
+            if (parent.path.contains("/Videos/") || parent.path.contains("/TvBoxVideos/")),
                let contents = try? fm.contentsOfDirectory(atPath: parent.path),
                contents.isEmpty {
                 try? fm.removeItem(at: parent)
@@ -1130,6 +1130,12 @@ final class BrowserDownloadManager: ObservableObject {
         for item in toRemove {
             if let local = localFileURL(for: item) {
                 try? fm.removeItem(at: local)
+                let parent = local.deletingLastPathComponent()
+                if (parent.path.contains("/Videos/") || parent.path.contains("/TvBoxVideos/")),
+                   let contents = try? fm.contentsOfDirectory(atPath: parent.path),
+                   contents.isEmpty {
+                    try? fm.removeItem(at: parent)
+                }
             }
         }
         items.removeAll { $0.status != .downloading }

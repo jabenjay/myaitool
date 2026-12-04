@@ -1,5 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import AVKit
+import AVFoundation
 
 struct DownloaderView: View {
     @ObservedObject var prefs: AppPreferences
@@ -32,6 +34,7 @@ struct DownloaderView: View {
     @State private var aria2SecretInput = ""
     @State private var maxConcurrentDownloads: Int = UniversalDownloaderEngine.shared.maxConcurrentDownloads
     @State private var shareFileURL: URL? = nil
+    @State private var playingVideoURL: URL? = nil
     @State private var toastMsg: String? = nil
     @State private var isSelectionMode = false
     @State private var isInputCardCollapsed = false
@@ -150,6 +153,13 @@ struct DownloaderView: View {
             set: { if $0 == nil { shareFileURL = nil } }
         )) { item in
             DownloaderActivitySheet(activityItems: [item.url])
+        }
+        .fullScreenCover(item: Binding(
+            get: { playingVideoURL.map { IdentifiableURL(url: $0) } },
+            set: { if $0 == nil { playingVideoURL = nil } }
+        )) { item in
+            DownloaderAVPlayerSheet(url: item.url)
+                .ignoresSafeArea()
         }
         .alert(toastMsg ?? "", isPresented: Binding(get: { toastMsg != nil }, set: { if !$0 { toastMsg = nil } })) {
             Button("确定", role: .cancel) {}
@@ -477,6 +487,20 @@ struct DownloaderView: View {
         }
     }
 
+    private func playLocalVideo(url: URL) {
+        if url.pathExtension.lowercased() == "ts" {
+            Task {
+                if let hlsURL = await LocalTsHlsServer.shared.url(for: url) {
+                    await MainActor.run { playingVideoURL = hlsURL }
+                } else {
+                    await MainActor.run { playingVideoURL = url }
+                }
+            }
+        } else {
+            playingVideoURL = url
+        }
+    }
+
     private func browserVideoActiveRow(_ vItem: BrowserDownloadItem) -> some View {
         let pct = vItem.totalBytes > 0 ? min(100, Int((Double(vItem.downloadedBytes) / Double(vItem.totalBytes)) * 100)) : 0
         let title = (!vItem.vodTitle.isEmpty && !vItem.episodeTitle.isEmpty)
@@ -571,29 +595,48 @@ struct DownloaderView: View {
             if isExp {
                 ForEach(sorted) { epItem in
                     let epSz = ByteCountFormatter.string(fromByteCount: max(epItem.totalBytes, epItem.downloadedBytes), countStyle: .file)
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(epItem.episodeTitle.isEmpty ? epItem.fileName : epItem.episodeTitle)
-                                .font(.system(size: 13))
-                                .lineLimit(1)
-                            Text(epSz)
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
+                    HStack(spacing: 12) {
+                        Button {
+                            if let u = browserDm.localFileURL(for: epItem) {
+                                playLocalVideo(url: u)
+                            } else {
+                                toastMsg = "本地文件不存在"
+                            }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(epItem.episodeTitle.isEmpty ? epItem.fileName : epItem.episodeTitle)
+                                        .font(.system(size: 13))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Text(epSz)
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
                         }
-                        Spacer()
+                        .buttonStyle(.plain)
                         if let u = browserDm.localFileURL(for: epItem) {
-                            Button("分享") { shareFileURL = u }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .lineLimit(1)
+                            Button {
+                                shareFileURL = u
+                            } label: {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 15))
+                            }
+                            .buttonStyle(.borderless)
                         }
-                        Button("删除", role: .destructive) { browserDm.deleteItem(epItem, deleteLocalFile: true) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .lineLimit(1)
+                        Button(role: .destructive) {
+                            browserDm.deleteItem(epItem, deleteLocalFile: true)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 15))
+                        }
+                        .buttonStyle(.borderless)
                     }
                     .padding(.leading, 18)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 4)
                 }
             }
         }
@@ -663,6 +706,14 @@ struct DownloaderView: View {
                         .buttonStyle(.borderless)
                     }
                 }
+                if !isP2p && task.status == .completed, let localURL = engine.resolvedLocalURL(for: task) {
+                    Button {
+                        shareFileURL = localURL
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.borderless)
+                }
                 if !task.url.isEmpty {
                     Button {
                         UIPasteboard.general.string = task.url
@@ -725,17 +776,6 @@ struct DownloaderView: View {
                     .controlSize(.small)
                     .lineLimit(1)
                 }
-            } else if task.status == .completed, let localURL = engine.resolvedLocalURL(for: task) {
-                HStack {
-                    Spacer()
-                    Button("分享 / 打开") {
-                        shareFileURL = localURL
-                    }
-                    .font(.system(size: 12))
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .lineLimit(1)
-                }
             }
         }
         .padding(.vertical, 4)
@@ -747,6 +787,8 @@ struct DownloaderView: View {
                 } else {
                     selectedTaskIds.insert(task.id)
                 }
+            } else if !isP2p && task.status == .completed, let localURL = engine.resolvedLocalURL(for: task) {
+                shareFileURL = localURL
             }
         }
         .onLongPressGesture(minimumDuration: 0.4) {
@@ -858,4 +900,26 @@ private struct DownloaderActivitySheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+private struct DownloaderAVPlayerSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let vc = AVPlayerViewController()
+        let player = AVPlayer(url: url)
+        vc.player = player
+        vc.allowsPictureInPicturePlayback = true
+        player.play()
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
+        uiViewController.player?.pause()
+        uiViewController.player = nil
+    }
 }

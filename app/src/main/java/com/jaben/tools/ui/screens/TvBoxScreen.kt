@@ -550,7 +550,7 @@ fun TvBoxScreen(
             .apply {
                 setAudioAttributes(audioAttrs, true)
                 playWhenReady = true
-                setSeekParameters(SeekParameters.EXACT)
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
             }
     }
 
@@ -2335,7 +2335,15 @@ fun TvBoxScreen(
                                             runCatching {
                                                 val u = android.net.Uri.parse(dlItem.savedUri)
                                                 if (u.scheme == "file" && u.path != null) {
-                                                    File(u.path!!).delete()
+                                                    val tf = File(u.path!!)
+                                                    val pDir = tf.parentFile
+                                                    tf.delete()
+                                                    if (pDir != null && pDir.isDirectory &&
+                                                        (pDir.absolutePath.contains("/TvBoxVideos/") || pDir.absolutePath.contains("/Videos/")) &&
+                                                        pDir.listFiles().isNullOrEmpty()
+                                                    ) {
+                                                        pDir.delete()
+                                                    }
                                                 } else if (u.scheme == "content") {
                                                     context.contentResolver.delete(u, null, null)
                                                 }
@@ -2804,7 +2812,15 @@ fun TvBoxScreen(
                                         runCatching {
                                             val u = android.net.Uri.parse(dlItem.savedUri)
                                             if (u.scheme == "file" && u.path != null) {
-                                                File(u.path!!).delete()
+                                                val tf = File(u.path!!)
+                                                    val pDir = tf.parentFile
+                                                    tf.delete()
+                                                    if (pDir != null && pDir.isDirectory &&
+                                                        (pDir.absolutePath.contains("/TvBoxVideos/") || pDir.absolutePath.contains("/Videos/")) &&
+                                                        pDir.listFiles().isNullOrEmpty()
+                                                    ) {
+                                                        pDir.delete()
+                                                    }
                                             } else if (u.scheme == "content") {
                                                 context.contentResolver.delete(u, null, null)
                                             }
@@ -6641,20 +6657,26 @@ private fun TvBoxDownloadedTab(
                                     }
                                 }
                                 if (item.status == DownloadStatus.DOWNLOADING) {
-                                    FilledTonalButton(
+                                    IconButton(
                                         onClick = { onPauseDownload(item) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(30.dp)
+                                        modifier = Modifier.size(30.dp)
                                     ) {
-                                        Text("暂停", fontSize = 11.5.sp, maxLines = 1)
+                                        Icon(
+                                            imageVector = Icons.Rounded.Pause,
+                                            contentDescription = "暂停",
+                                            modifier = Modifier.size(19.dp)
+                                        )
                                     }
                                 } else {
-                                    FilledTonalButton(
+                                    IconButton(
                                         onClick = { onResumeDownload(item) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(30.dp)
+                                        modifier = Modifier.size(30.dp)
                                     ) {
-                                        Text(if (item.status == DownloadStatus.FAILED) "重试" else "继续", fontSize = 11.5.sp, maxLines = 1)
+                                        Icon(
+                                            imageVector = if (item.status == DownloadStatus.FAILED) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (item.status == DownloadStatus.FAILED) "重试" else "继续",
+                                            modifier = Modifier.size(19.dp)
+                                        )
                                     }
                                 }
                                 IconButton(

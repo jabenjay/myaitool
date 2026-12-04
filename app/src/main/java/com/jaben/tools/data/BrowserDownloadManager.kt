@@ -970,7 +970,7 @@ class BrowserDownloadManager(
                 if (dstTrack != null) {
                     val rawPts = extractor.sampleTime.coerceAtLeast(0L)
                     val prevPts = lastPtsByTrack[dstTrack] ?: -1L
-                    val safePts = if (rawPts < prevPts) prevPts else rawPts
+                    val safePts = if (rawPts <= prevPts) prevPts + 1L else rawPts
                     lastPtsByTrack[dstTrack] = safePts
                     info.offset = 0
                     info.size = size

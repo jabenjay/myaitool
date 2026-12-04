@@ -4737,13 +4737,19 @@ private struct TvBoxDownloadedTabView: View {
                                     }
                                     Spacer(minLength: 4)
                                     if item.status == .downloading {
-                                        Button("暂停") { onPauseDownload(item) }
-                                            .font(.system(size: 12, weight: .medium))
-                                            .buttonStyle(.bordered)
+                                        Button { onPauseDownload(item) } label: {
+                                            Image(systemName: "pause.fill")
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .frame(width: 28, height: 28)
+                                        }
+                                        .buttonStyle(.borderless)
                                     } else {
-                                        Button(item.status == .failed ? "重试" : "继续") { onResumeDownload(item) }
-                                            .font(.system(size: 12, weight: .medium))
-                                            .buttonStyle(.borderedProminent)
+                                        Button { onResumeDownload(item) } label: {
+                                            Image(systemName: item.status == .failed ? "arrow.clockwise" : "play.fill")
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .frame(width: 28, height: 28)
+                                        }
+                                        .buttonStyle(.borderless)
                                     }
                                     Button(role: .destructive) {
                                         deleteLocalFile = true
@@ -5031,7 +5037,7 @@ private struct TvBoxMarqueeText: View {
 }
 
 
-private final class LocalTsHlsServer: @unchecked Sendable {
+final class LocalTsHlsServer: @unchecked Sendable {
     static let shared = LocalTsHlsServer()
 
     private let queue = DispatchQueue(label: "com.jaben.jools.localtshls")

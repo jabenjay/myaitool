@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -744,8 +745,8 @@ fun DownloaderScreen(
                         .nestedScroll(collapseNestedScroll)
                         .isolatedVerticalBounce()
                         .weight(1f)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (filterTab == 0 && activeVideoItems.isNotEmpty()) {
                         items(activeVideoItems, key = { "bv_${it.id}" }) { vItem ->
@@ -762,7 +763,7 @@ fun DownloaderScreen(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
@@ -810,7 +811,7 @@ fun DownloaderScreen(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
@@ -879,7 +880,15 @@ fun DownloaderScreen(
                                                     runCatching {
                                                         epItem.savedUri?.let { u ->
                                                             if (u.startsWith("file://") || u.startsWith("/")) {
-                                                                java.io.File(Uri.parse(u).path ?: u).delete()
+                                                                val tf = java.io.File(Uri.parse(u).path ?: u)
+                                                                val pDir = tf.parentFile
+                                                                tf.delete()
+                                                                if (pDir != null && pDir.isDirectory &&
+                                                                    (pDir.absolutePath.contains("/TvBoxVideos/") || pDir.absolutePath.contains("/Videos/")) &&
+                                                                    pDir.listFiles().isNullOrEmpty()
+                                                                ) {
+                                                                    pDir.delete()
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -945,6 +954,24 @@ fun DownloaderScreen(
                                     context.startActivity(i)
                                 }.onFailure {
                                     Toast.makeText(context, "无法打开该文件", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onShareFile = {
+                                val uriStr = task.savedUri ?: return@DownloaderTaskCard
+                                runCatching {
+                                    val uri = Uri.parse(uriStr)
+                                    val shareUri = if (uri.scheme == "file" || uriStr.startsWith("/")) {
+                                        val f = java.io.File(uri.path ?: uriStr)
+                                        androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                                    } else uri
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = task.mimeType.ifBlank { "*/*" }
+                                        putExtra(Intent.EXTRA_STREAM, shareUri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "分享文件"))
+                                }.onFailure {
+                                    Toast.makeText(context, "无法分享该文件", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         )
@@ -1135,7 +1162,8 @@ private fun DownloaderTaskCard(
     onCopy: () -> Unit,
     onOpenP2pExternal: () -> Unit,
     onPushAria2: () -> Unit,
-    onOpenFile: () -> Unit
+    onOpenFile: () -> Unit,
+    onShareFile: () -> Unit
 ) {
     val context = LocalContext.current
     val isP2p = task.linkType == "MAGNET" || task.linkType == "ED2K"
@@ -1182,12 +1210,12 @@ private fun DownloaderTaskCard(
             )
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (isSelectionMode) {
                     Checkbox(
@@ -1255,28 +1283,38 @@ private fun DownloaderTaskCard(
                         )
                     }
                 }
-                if (!isP2p) {
-                    if (task.status == MultiDownloadStatus.DOWNLOADING) {
-                        IconButton(onClick = onPause, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.Pause, contentDescription = "暂停", modifier = Modifier.size(18.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (!isP2p) {
+                        if (task.status == MultiDownloadStatus.DOWNLOADING) {
+                            IconButton(onClick = onPause, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.Pause, contentDescription = "暂停", modifier = Modifier.size(18.dp))
+                            }
+                        } else if (task.status == MultiDownloadStatus.PAUSED) {
+                            IconButton(onClick = onResume, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "继续", modifier = Modifier.size(18.dp))
+                            }
+                        } else if (task.status == MultiDownloadStatus.FAILED) {
+                            IconButton(onClick = onResume, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "重新下载", modifier = Modifier.size(18.dp))
+                            }
                         }
-                    } else if (task.status == MultiDownloadStatus.PAUSED) {
-                        IconButton(onClick = onResume, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = "继续", modifier = Modifier.size(18.dp))
-                        }
-                    } else if (task.status == MultiDownloadStatus.FAILED) {
-                        IconButton(onClick = onResume, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "重新下载", modifier = Modifier.size(18.dp))
+                        if (canOpenFile) {
+                            IconButton(onClick = onShareFile, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.Share, contentDescription = "分享", modifier = Modifier.size(17.dp))
+                            }
                         }
                     }
-                }
-                if (task.url.isNotBlank()) {
-                    IconButton(onClick = onCopy, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "复制链接", modifier = Modifier.size(17.dp))
+                    if (task.url.isNotBlank()) {
+                        IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "复制链接", modifier = Modifier.size(17.dp))
+                        }
                     }
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", modifier = Modifier.size(18.dp))
+                    }
                 }
             }
 
