@@ -477,7 +477,7 @@ fun TvBoxScreen(
                 }
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
                     if (dataSpec.position == 0L) {
-                        val probeLen = 524288
+                        val probeLen = 2 * 1024 * 1024
                         val probeSpec = dataSpec.buildUpon().setLength(probeLen.toLong()).build()
                         runCatching { inner.open(probeSpec) }
                         val probeBuf = ByteArray(probeLen)
@@ -1815,6 +1815,13 @@ fun TvBoxScreen(
                 },
                 onOpenDownloadDialog = { showEpisodeDownloadDialog = true },
                 onOpenDownloader = onOpenDownloader,
+                onLocalErrorFallback = {
+                    val curDetail = selectedDetail
+                    if (curDetail != null && curDetail.playLines.size > 1) {
+                        android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
+                        playEpisode(curDetail, 1, currentEpisodeIndex, 0L)
+                    }
+                },
                 onNextEpisode = {
                     val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
                     if (currentEpisodeIndex + 1 < eps.size) {
@@ -2371,6 +2378,13 @@ fun TvBoxScreen(
                                     onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
                                     onOpenDownloadDialog = { showEpisodeDownloadDialog = true },
                                     onOpenDownloader = onOpenDownloader,
+                                    onLocalErrorFallback = {
+                                        val curDetail = selectedDetail
+                                        if (curDetail != null && curDetail.playLines.size > 1) {
+                                            android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
+                                            playEpisode(curDetail, 1, currentEpisodeIndex, 0L)
+                                        }
+                                    },
                                     onNextEpisode = {
                                         val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
                                         if (currentEpisodeIndex + 1 < eps.size) {
@@ -2456,6 +2470,13 @@ fun TvBoxScreen(
                                 },
                                 onOpenDownloadDialog = { showEpisodeDownloadDialog = true },
                                 onOpenDownloader = onOpenDownloader,
+                                    onLocalErrorFallback = {
+                                        val curDetail = selectedDetail
+                                        if (curDetail != null && curDetail.playLines.size > 1) {
+                                            android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
+                                            playEpisode(curDetail, 1, currentEpisodeIndex, 0L)
+                                        }
+                                    },
                                 onNextEpisode = {
                                     val eps = detail.playLines.getOrNull(currentLineIndex)?.episodes.orEmpty()
                                     if (currentEpisodeIndex + 1 < eps.size) {
@@ -3569,6 +3590,7 @@ private fun TvBoxPlayerSection(
     onOpenEpisodePicker: (() -> Unit)? = null,
     onOpenDownloadDialog: () -> Unit = {},
     onOpenDownloader: () -> Unit = {},
+    onLocalErrorFallback: (() -> Unit)? = null,
     onNextEpisode: () -> Unit,
     onPositionUpdate: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -3711,6 +3733,7 @@ private fun TvBoxPlayerSection(
         }
     }
 
+    val latestLocalFallback by rememberUpdatedState(onLocalErrorFallback)
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -3722,6 +3745,11 @@ private fun TvBoxPlayerSection(
             }
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
+                if (isLocalMedia && latestLocalFallback != null) {
+                    playerError = null
+                    latestLocalFallback?.invoke()
+                    return
+                }
                 val causeMsg = error.cause?.message?.takeIf { it.isNotBlank() }
                 val baseMsg = error.localizedMessage ?: "视频播放失败"
                 playerError = if (causeMsg != null && !baseMsg.contains(causeMsg)) "$baseMsg ($causeMsg)" else baseMsg

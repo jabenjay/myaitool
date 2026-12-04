@@ -848,22 +848,35 @@ class BrowserDownloadManager(
                                 segBytes = cipher.doFinal(segBytes)
                             }
                         }
-                        if (mapUri == null && segBytes.size > 377 &&
-                            !(segBytes[0] == 0x47.toByte() && segBytes[188] == 0x47.toByte() && segBytes[376] == 0x47.toByte())
-                        ) {
-                            val limit = minOf(segBytes.size - 377, 524288)
-                            for (off in 1 until limit) {
-                                if (segBytes[off] == 0x47.toByte() &&
-                                    segBytes[off + 188] == 0x47.toByte() &&
-                                    segBytes[off + 376] == 0x47.toByte() &&
-                                    (off + 564 >= segBytes.size || segBytes[off + 564] == 0x47.toByte())
-                                ) {
-                                    segBytes = segBytes.copyOfRange(off, segBytes.size)
-                                    break
+                        if (mapUri == null) {
+                            if (segBytes.size > 377 &&
+                                !(segBytes[0] == 0x47.toByte() && segBytes[188] == 0x47.toByte() && segBytes[376] == 0x47.toByte())
+                            ) {
+                                var foundTsOff = -1
+                                val limit = minOf(segBytes.size - 377, 524288)
+                                for (off in 1 until limit) {
+                                    if (segBytes[off] == 0x47.toByte() &&
+                                        segBytes[off + 188] == 0x47.toByte() &&
+                                        segBytes[off + 376] == 0x47.toByte() &&
+                                        (off + 564 >= segBytes.size || segBytes[off + 564] == 0x47.toByte())
+                                    ) {
+                                        foundTsOff = off
+                                        break
+                                    }
+                                }
+                                if (foundTsOff > 0) {
+                                    segBytes = segBytes.copyOfRange(foundTsOff, segBytes.size)
+                                } else {
+                                    val headTxt = String(segBytes, 0, minOf(segBytes.size, 64), Charsets.UTF_8).trimStart().lowercase()
+                                    if (headTxt.startsWith("<html") || headTxt.startsWith("<!doctype") || headTxt.startsWith("{")) {
+                                        segBytes = ByteArray(0)
+                                    }
                                 }
                             }
                         }
-                        segFile.writeBytes(segBytes)
+                        if (segBytes.isNotEmpty()) {
+                            segFile.writeBytes(segBytes)
+                        }
                         segBytes.size.toLong()
                     }
                     val curBytes = downloadedBytes.addAndGet(segSize)
