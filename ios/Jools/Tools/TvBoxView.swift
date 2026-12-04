@@ -543,9 +543,13 @@ struct TvBoxView: View {
         if itemFailed && isLocalAsset, let detail = selectedDetail, detail.playLines.count > 1 {
             let resumeAt = currentTimeSec
             let epIdx = currentEpisodeIndex
+            let targetLine = (1..<detail.playLines.count).first(where: { li in
+                let epUrl = detail.playLines[li].episodes[safe: epIdx]?.url ?? ""
+                return isDirectMediaURL(epUrl)
+            }) ?? 1
             resolvedStreamURL = ""
             showCenterToast("本地文件异常，已自动切换在线播放")
-            playEpisode(detail: detail, lineIdx: 1, epIdx: epIdx, seekSec: resumeAt)
+            playEpisode(detail: detail, lineIdx: targetLine, epIdx: epIdx, seekSec: resumeAt)
             return
         }
         isPlaying = player.timeControlStatus == .playing
@@ -1267,20 +1271,23 @@ struct TvBoxView: View {
                 .frame(width: 360)
             }
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    playerBox(detail: detail, fullscreenMode: false)
-                        .aspectRatio(16/9, contentMode: .fit)
-                    if showFullscreenSourcePicker {
-                        inlineSourcePickerPanel(detail: detail)
-                            .padding(.horizontal, 14)
-                    }
+            VStack(spacing: 0) {
+                playerBox(detail: detail, fullscreenMode: false)
+                    .aspectRatio(16/9, contentMode: .fit)
+                ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        vodMetaCard(detail: detail)
-                        episodePane(detail: detail)
+                        if showFullscreenSourcePicker {
+                            inlineSourcePickerPanel(detail: detail)
+                                .padding(.horizontal, 14)
+                        }
+                        VStack(alignment: .leading, spacing: 12) {
+                            vodMetaCard(detail: detail)
+                            episodePane(detail: detail)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 20)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 20)
+                    .padding(.top, 12)
                 }
             }
         }

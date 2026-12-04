@@ -477,27 +477,37 @@ fun TvBoxScreen(
                 }
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
                     if (dataSpec.position == 0L) {
-                        val probeLen = 2 * 1024 * 1024
-                        val probeSpec = dataSpec.buildUpon().setLength(probeLen.toLong()).build()
-                        runCatching { inner.open(probeSpec) }
-                        val probeBuf = ByteArray(probeLen)
-                        var readTotal = 0
-                        while (readTotal < probeLen) {
-                            val r = runCatching { inner.read(probeBuf, readTotal, probeLen - readTotal) }.getOrDefault(-1)
-                            if (r <= 0) break
-                            readTotal += r
+                        val quickLen = 512
+                        val quickBuf = ByteArray(quickLen)
+                        var qRead = 0
+                        runCatching {
+                            inner.open(dataSpec.buildUpon().setLength(quickLen.toLong()).build())
+                            while (qRead < quickLen) {
+                                val r = inner.read(quickBuf, qRead, quickLen - qRead)
+                                if (r <= 0) break
+                                qRead += r
+                            }
                         }
                         runCatching { inner.close() }
+                        val isKnownClean = (qRead > 376 && quickBuf[0] == 0x47.toByte() && quickBuf[188] == 0x47.toByte() && quickBuf[376] == 0x47.toByte()) ||
+                            (qRead >= 8 && quickBuf[4] == 'f'.code.toByte() && quickBuf[5] == 't'.code.toByte()) ||
+                            (qRead >= 3 && quickBuf[0] == 'F'.code.toByte() && quickBuf[1] == 'L'.code.toByte() && quickBuf[2] == 'V'.code.toByte()) ||
+                            (qRead >= 4 && quickBuf[0] == 0x1A.toByte() && quickBuf[1] == 0x45.toByte())
                         var foundSync = 0
-                        if (readTotal > 376) {
-                            val isDirectTs = readTotal > 376 &&
-                                probeBuf[0] == 0x47.toByte() &&
-                                probeBuf[188] == 0x47.toByte() &&
-                                probeBuf[376] == 0x47.toByte()
-                            val isMp4 = readTotal >= 8 && probeBuf[4] == 'f'.code.toByte() && probeBuf[5] == 't'.code.toByte()
-                            val isFlv = readTotal >= 3 && probeBuf[0] == 'F'.code.toByte() && probeBuf[1] == 'L'.code.toByte() && probeBuf[2] == 'V'.code.toByte()
-                            val isMkv = readTotal >= 4 && probeBuf[0] == 0x1A.toByte() && probeBuf[1] == 0x45.toByte()
-                            if (!isDirectTs && !isMp4 && !isFlv && !isMkv) {
+                        if (!isKnownClean && qRead > 0) {
+                            val probeLen = 524288
+                            val probeBuf = ByteArray(probeLen)
+                            var readTotal = 0
+                            runCatching {
+                                inner.open(dataSpec.buildUpon().setLength(probeLen.toLong()).build())
+                                while (readTotal < probeLen) {
+                                    val r = inner.read(probeBuf, readTotal, probeLen - readTotal)
+                                    if (r <= 0) break
+                                    readTotal += r
+                                }
+                            }
+                            runCatching { inner.close() }
+                            if (readTotal > 376) {
                                 for (idx in 0 until (readTotal - 376)) {
                                     if (probeBuf[idx] == 0x47.toByte() &&
                                         probeBuf[idx + 188] == 0x47.toByte() &&
@@ -1818,8 +1828,12 @@ fun TvBoxScreen(
                 onLocalErrorFallback = {
                     val curDetail = selectedDetail
                     if (curDetail != null && curDetail.playLines.size > 1) {
+                        val targetLine = (1 until curDetail.playLines.size).firstOrNull { li ->
+                            val epUrl = curDetail.playLines[li].episodes.getOrNull(currentEpisodeIndex)?.url.orEmpty()
+                            isDirectMediaUrl(epUrl)
+                        } ?: 1
                         android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
-                        playEpisode(curDetail, 1, currentEpisodeIndex, 0L)
+                        playEpisode(curDetail, targetLine, currentEpisodeIndex, 0L)
                     }
                 },
                 onNextEpisode = {
@@ -2436,13 +2450,8 @@ fun TvBoxScreen(
                             )
                         }
                     } else {
-                        // 手机竖屏：上播下选集
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .isolatedVerticalBounce()
-                                .verticalScroll(rememberScrollState())
-                        ) {
+                        // 手机竖屏：播放器置顶固定，下方信息与选集独立滚动
+                        Column(modifier = Modifier.fillMaxSize()) {
                             TvBoxPlayerSection(
                                 exoPlayer = activeExoPlayer,
                                 streamUrl = resolvedStreamUrl,
@@ -2508,6 +2517,13 @@ fun TvBoxScreen(
                                     .fillMaxWidth()
                                     .aspectRatio(16f / 9f)
                             )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .isolatedVerticalBounce()
+                                    .verticalScroll(rememberScrollState())
+                            ) {
                             if (showFullscreenSourcePicker) {
                                 Surface(
                                     color = Color(0xD6383A40),
@@ -2720,6 +2736,7 @@ fun TvBoxScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                            }
                             }
                         }
                     }
