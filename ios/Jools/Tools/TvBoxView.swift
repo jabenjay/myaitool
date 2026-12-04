@@ -539,8 +539,17 @@ struct TvBoxView: View {
             }
         }
         let isLocalAsset = resolvedStreamURL.hasPrefix("file://") || resolvedStreamURL.hasPrefix("/")
+        let itemFailed = player.currentItem?.status == .failed
+        if itemFailed && isLocalAsset, let detail = selectedDetail, detail.playLines.count > 1 {
+            let resumeAt = currentTimeSec
+            let epIdx = currentEpisodeIndex
+            resolvedStreamURL = ""
+            showCenterToast("本地文件异常，已自动切换在线播放")
+            playEpisode(detail: detail, lineIdx: 1, epIdx: epIdx, seekSec: resumeAt)
+            return
+        }
         isPlaying = player.timeControlStatus == .playing
-        isBuffering = !userPaused && !showEpisodeDownloadSheet && longPressSeekMode == 0 && (
+        isBuffering = !itemFailed && !userPaused && !showEpisodeDownloadSheet && longPressSeekMode == 0 && (
             player.timeControlStatus == .waitingToPlayAtSpecifiedRate ||
             (player.timeControlStatus != .playing && !resolvedStreamURL.isEmpty && sniffingURL == nil && !(isLocalAsset && player.currentItem?.status == .readyToPlay)) ||
             (!isLocalAsset && player.currentItem?.isPlaybackBufferEmpty == true && player.timeControlStatus != .playing)
@@ -3137,10 +3146,25 @@ struct TvBoxView: View {
                     waitedMs += 50
                 }
                 guard activePlaybackToken == token else { return }
-                if seekSec > 0 {
+                if item.status != .readyToPlay {
+                    await LocalTsHlsServer.shared.resetServer()
+                    if let retryURL = await LocalTsHlsServer.shared.url(for: url), activePlaybackToken == token {
+                        let retryItem = AVPlayerItem(asset: AVURLAsset(url: retryURL))
+                        retryItem.preferredForwardBufferDuration = 12.0
+                        retryItem.canUseNetworkResourcesForLiveStreamingWhilePaused = false
+                        player.replaceCurrentItem(with: retryItem)
+                        var retryMs = 0
+                        while retryItem.status == .unknown && retryMs < 3500 && activePlaybackToken == token {
+                            try? await Task.sleep(nanoseconds: 50_000_000)
+                            retryMs += 50
+                        }
+                    }
+                }
+                guard activePlaybackToken == token else { return }
+                if seekSec > 0 && player.currentItem?.status == .readyToPlay {
                     await player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600))
                 }
-                if !userPaused {
+                if !userPaused && player.currentItem?.status != .failed {
                     player.play()
                     if playbackRate != 1.0 {
                         player.rate = playbackRate
@@ -3167,7 +3191,23 @@ struct TvBoxView: View {
             player.automaticallyWaitsToMinimizeStalling = true
         }
         player.replaceCurrentItem(with: item)
-        if seekSec > 0 {
+        if url.isFileURL {
+            let token = activePlaybackToken
+            Task { @MainActor in
+                var waitedMs = 0
+                while item.status == .unknown && waitedMs < 3500 && activePlaybackToken == token {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    waitedMs += 50
+                }
+                guard activePlaybackToken == token else { return }
+                if seekSec > 0 && item.status == .readyToPlay {
+                    await player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+                if !userPaused && item.status != .failed {
+                    player.playImmediately(atRate: playbackRate)
+                }
+            }
+        } else if seekSec > 0 {
             player.seek(to: CMTime(seconds: seekSec, preferredTimescale: 600)) { _ in
                 DispatchQueue.main.async {
                     if !self.userPaused {
@@ -3176,12 +3216,8 @@ struct TvBoxView: View {
                 }
             }
         } else if !userPaused {
-            if url.isFileURL {
-                player.playImmediately(atRate: playbackRate)
-            } else {
-                player.play()
-                player.playImmediately(atRate: playbackRate)
-            }
+            player.play()
+            player.playImmediately(atRate: playbackRate)
         }
     }
 
@@ -4987,6 +5023,17 @@ private final class LocalTsHlsServer: @unchecked Sendable {
     private var boundPort: UInt16 = 0
     private var filesByToken: [String: URL] = [:]
     private var tokenByPath: [String: String] = [:]
+
+    func resetServer() async {
+        let oldListener: NWListener? = lock.withLock {
+            let l = listener
+            listener = nil
+            boundPort = 0
+            tokenByPath.removeAll()
+            return l
+        }
+        oldListener?.cancel()
+    }
 
     func url(for fileURL: URL) async -> URL? {
         let port = await startIfNeeded()
