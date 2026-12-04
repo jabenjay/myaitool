@@ -2607,10 +2607,67 @@ private fun searchWeatherDistricts(context: Context, query: String): List<Weathe
     return results
 }
 
+private fun mapChinaWeatherIcon(desc: String): String = when {
+    desc.contains("雷") -> "⛈️"
+    desc.contains("暴雪") || desc.contains("大雪") -> "❄️"
+    desc.contains("雪") || desc.contains("冰粒") || desc.contains("雨夹雪") -> "🌨️"
+    desc.contains("暴雨") || desc.contains("大雨") || desc.contains("中雨") || desc.contains("小雨") || desc.contains("冻雨") -> "🌧️"
+    desc.contains("阵雨") || desc.contains("雨") -> "🌦️"
+    desc.contains("雾") || desc.contains("霾") || desc.contains("沙") || desc.contains("尘") -> "🌫️"
+    desc.contains("阴") -> "☁️"
+    desc.contains("多云") -> "⛅️"
+    desc.contains("晴") -> "☀️"
+    else -> "🌤️"
+}
+
+private fun windPowerToKmh(powerStr: String): Int {
+    val lvl = Regex("\\d+").find(powerStr)?.value?.toIntOrNull() ?: return 0
+    return when {
+        lvl <= 0 -> 2
+        lvl == 1 -> 5
+        lvl == 2 -> 10
+        lvl == 3 -> 16
+        lvl == 4 -> 24
+        lvl == 5 -> 34
+        lvl == 6 -> 45
+        else -> 56
+    }
+}
+
+private fun fetchTencentChinaWeather(province: String, city: String, county: String): org.json.JSONObject? {
+    val p = province.trim()
+    val c = city.trim()
+    if (p.isBlank() && c.isBlank()) return null
+    val encP = java.net.URLEncoder.encode(p.ifBlank { c }, "UTF-8")
+    val encC = java.net.URLEncoder.encode(c.ifBlank { p }, "UTF-8")
+    val encD = java.net.URLEncoder.encode(county.trim(), "UTF-8")
+    val urls = buildList {
+        if (county.isNotBlank()) {
+            add("https://wis.qq.com/weather/common?source=pc&weather_type=observe|forecast_24h&province=$encP&city=$encC&county=$encD")
+        }
+        add("https://wis.qq.com/weather/common?source=pc&weather_type=observe|forecast_24h&province=$encP&city=$encC")
+    }
+    for (u in urls) {
+        val raw = httpGetTextQuick(u) ?: continue
+        val parsed = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: continue
+        if (parsed.optInt("status", 0) == 200) {
+            val data = parsed.optJSONObject("data")
+            val obs = data?.optJSONObject("observe")
+            if (obs != null && obs.optString("weather").isNotBlank() && obs.optString("degree").isNotBlank()) {
+                return data
+            }
+        }
+    }
+    return null
+}
+
 private fun fetchHomeWeatherSnapshot(context: Context, target: SavedWeatherLocation = SavedWeatherLocation.AUTO): HomeWeatherSnapshot? {
     var lat: Double? = null
     var lon: Double? = null
     var city = "本地"
+    var cnProvince = ""
+    var cnCity = ""
+    var cnCounty = ""
 
     if (!target.isAuto && target.lat != null && target.lon != null) {
         city = target.name
@@ -2624,6 +2681,36 @@ private fun fetchHomeWeatherSnapshot(context: Context, target: SavedWeatherLocat
         lon = deviceLoc.longitude
         val geoCity = reverseGeocodeCityDistrict(context, deviceLoc.latitude, deviceLoc.longitude)
         if (geoCity.isNotBlank()) city = geoCity
+    }
+
+    // 1. 优先使用国内高精度 IP 定位接口（避免海外 IP 库在国内城市/区县定位偏差）
+    if (lat == null || lon == null) {
+        val ip9Raw = httpGetTextQuick("https://ip9.com.cn/get")
+        if (!ip9Raw.isNullOrBlank()) {
+            runCatching {
+                val root = org.json.JSONObject(ip9Raw)
+                if (root.optInt("ret", 0) == 200) {
+                    val d = root.optJSONObject("data")
+                    if (d != null) {
+                        val la = d.optString("lat").toDoubleOrNull() ?: d.optDouble("lat", Double.NaN)
+                        val lo = d.optString("lng").toDoubleOrNull() ?: d.optDouble("lng", Double.NaN)
+                        if (!la.isNaN() && !lo.isNaN()) {
+                            lat = la
+                            lon = lo
+                            cnProvince = d.optString("prov").trim()
+                            cnCity = d.optString("city").trim()
+                            cnCounty = d.optString("district").trim()
+                            city = when {
+                                cnCity.isNotBlank() && cnCounty.isNotBlank() && cnCity != cnCounty -> "$cnCity $cnCounty"
+                                cnCity.isNotBlank() -> cnCity
+                                cnProvince.isNotBlank() -> cnProvince
+                                else -> "本地"
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val ipWhoRaw = if (lat == null || lon == null) httpGetTextQuick("https://ipwho.is/?lang=zh-CN") else null
@@ -2658,24 +2745,38 @@ private fun fetchHomeWeatherSnapshot(context: Context, target: SavedWeatherLocat
     }
     val la = lat ?: return null
     val lo = lon ?: return null
-    val revRaw = if (city == "本地" || !city.contains(" ")) httpGetTextQuick("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=$la&longitude=$lo&localityLanguage=zh") else null
+    val inChina = la in 15.0..55.0 && lo in 70.0..138.0
+    val needRev = city == "本地" || !city.contains(" ") || (inChina && (cnProvince.isBlank() || cnCity.isBlank()))
+    val revRaw = if (needRev) httpGetTextQuick("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=$la&longitude=$lo&localityLanguage=zh") else null
     if (!revRaw.isNullOrBlank()) {
         runCatching {
             val rev = org.json.JSONObject(revRaw)
+            val revProv = rev.optString("principalSubdivision").trim()
             val revCity = rev.optString("city").trim()
             val revDist = rev.optString("locality").trim()
-            val formatted = when {
-                revCity.isNotBlank() && revDist.isNotBlank() && revCity != revDist -> "$revCity $revDist"
-                revCity.isNotBlank() -> revCity
-                revDist.isNotBlank() -> revDist
-                else -> ""
+            if (cnProvince.isBlank() && revProv.isNotBlank()) cnProvince = revProv
+            if (cnCity.isBlank() && revCity.isNotBlank()) cnCity = revCity
+            if (cnCounty.isBlank() && revDist.isNotBlank() && revDist != revCity) cnCounty = revDist
+            if (city == "本地" || !city.contains(" ")) {
+                val formatted = when {
+                    revCity.isNotBlank() && revDist.isNotBlank() && revCity != revDist -> "$revCity $revDist"
+                    revCity.isNotBlank() -> revCity
+                    revDist.isNotBlank() -> revDist
+                    else -> ""
+                }
+                if (formatted.isNotBlank()) city = formatted
             }
-            if (formatted.isNotBlank()) city = formatted
         }
     }
+    if (inChina && cnCity.isBlank() && city != "本地") {
+        val parts = city.split(" ").filter { it.isNotBlank() }
+        if (parts.isNotEmpty()) cnCity = parts[0]
+        if (parts.size > 1 && cnCounty.isBlank()) cnCounty = parts[1]
+    }
+
     val url = "https://api.open-meteo.com/v1/forecast?latitude=$la&longitude=$lo&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,surface_pressure,cloud_cover&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
     val meteoRaw = httpGetTextQuick(url) ?: return null
-    return runCatching {
+    val baseSnap = runCatching {
         val root = org.json.JSONObject(meteoRaw)
         val cur = root.getJSONObject("current")
         val curCode = cur.optInt("weather_code", 0)
@@ -2731,7 +2832,55 @@ private fun fetchHomeWeatherSnapshot(context: Context, target: SavedWeatherLocat
             desc = curDesc,
             days = days
         )
-    }.getOrNull()
+    }.getOrNull() ?: return null
+
+    // 2. 中国大陆地区优先叠加中国气象局/腾讯天气实况与未来 7 天官方预报
+    if (!inChina) return baseSnap
+    val qqData = fetchTencentChinaWeather(cnProvince, cnCity, cnCounty) ?: return baseSnap
+    return runCatching {
+        val obs = qqData.getJSONObject("observe")
+        val qqTemp = obs.optString("degree").toIntOrNull() ?: baseSnap.tempC
+        val delta = qqTemp - baseSnap.tempC
+        val qqHumidity = obs.optString("humidity").toIntOrNull() ?: baseSnap.humidity
+        val qqPressure = obs.optString("pressure").toIntOrNull() ?: baseSnap.pressureHpa
+        val qqDesc = obs.optString("weather").trim().ifBlank { baseSnap.desc }
+        val qqIcon = mapChinaWeatherIcon(qqDesc)
+        val qqWind = windPowerToKmh(obs.optString("wind_power")).let { if (it > 0) it else baseSnap.windKmh }
+
+        val f24 = qqData.optJSONObject("forecast_24h")
+        val qqByDate = HashMap<String, org.json.JSONObject>()
+        if (f24 != null) {
+            val keys = f24.keys()
+            while (keys.hasNext()) {
+                val item = f24.optJSONObject(keys.next()) ?: continue
+                val t = item.optString("time").trim()
+                if (t.isNotBlank()) qqByDate[t] = item
+            }
+        }
+        val mergedDays = baseSnap.days.map { d ->
+            val qd = qqByDate[d.date] ?: return@map d
+            val qDesc = qd.optString("day_weather").trim().ifBlank { d.desc }
+            val qMin = qd.optString("min_degree").toIntOrNull() ?: d.minC
+            val qMax = qd.optString("max_degree").toIntOrNull() ?: d.maxC
+            d.copy(
+                icon = mapChinaWeatherIcon(qDesc),
+                desc = qDesc,
+                minC = qMin,
+                maxC = qMax,
+                windMaxKmh = windPowerToKmh(qd.optString("day_wind_power")).let { if (it > 0) it else d.windMaxKmh }
+            )
+        }
+        baseSnap.copy(
+            tempC = qqTemp,
+            feelsLikeC = baseSnap.feelsLikeC + delta,
+            humidity = qqHumidity,
+            windKmh = qqWind,
+            pressureHpa = qqPressure,
+            icon = qqIcon,
+            desc = qqDesc,
+            days = mergedDays
+        )
+    }.getOrDefault(baseSnap)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

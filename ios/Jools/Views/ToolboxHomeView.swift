@@ -1817,10 +1817,67 @@ private enum HomeWeatherFetcher {
         return results
     }
 
+    static func mapChinaWeatherIcon(_ desc: String) -> String {
+        if desc.contains("雷") { return "⛈️" }
+        if desc.contains("暴雪") || desc.contains("大雪") { return "❄️" }
+        if desc.contains("雪") || desc.contains("冰粒") || desc.contains("雨夹雪") { return "🌨️" }
+        if desc.contains("暴雨") || desc.contains("大雨") || desc.contains("中雨") || desc.contains("小雨") || desc.contains("冻雨") { return "🌧️" }
+        if desc.contains("阵雨") || desc.contains("雨") { return "🌦️" }
+        if desc.contains("雾") || desc.contains("霾") || desc.contains("沙") || desc.contains("尘") { return "🌫️" }
+        if desc.contains("阴") { return "☁️" }
+        if desc.contains("多云") { return "⛅️" }
+        if desc.contains("晴") { return "☀️" }
+        return "🌤️"
+    }
+
+    static func windPowerToKmh(_ power: String) -> Int {
+        let digits = power.filter { $0.isNumber }
+        guard let lvl = Int(digits) else { return 0 }
+        switch lvl {
+        case ...0: return 2
+        case 1: return 5
+        case 2: return 10
+        case 3: return 16
+        case 4: return 24
+        case 5: return 34
+        case 6: return 45
+        default: return 56
+        }
+    }
+
+    static func fetchTencentChinaWeather(province: String, city: String, county: String) async -> [String: Any]? {
+        let p = province.trimmingCharacters(in: .whitespacesAndNewlines)
+        let c = city.trimmingCharacters(in: .whitespacesAndNewlines)
+        let d = county.trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.isEmpty && c.isEmpty { return nil }
+        let encP = (p.isEmpty ? c : p).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let encC = (c.isEmpty ? p : c).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let encD = d.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        var urls: [String] = []
+        if !d.isEmpty {
+            urls.append("https://wis.qq.com/weather/common?source=pc&weather_type=observe|forecast_24h&province=\(encP)&city=\(encC)&county=\(encD)")
+        }
+        urls.append("https://wis.qq.com/weather/common?source=pc&weather_type=observe|forecast_24h&province=\(encP)&city=\(encC)")
+        for u in urls {
+            if let root = await getJSON(u),
+               (root["status"] as? Int) == 200,
+               let data = root["data"] as? [String: Any],
+               let obs = data["observe"] as? [String: Any],
+               let weather = obs["weather"] as? String, !weather.isEmpty,
+               let degree = obs["degree"] as? String, !degree.isEmpty {
+                return data
+            }
+        }
+        return nil
+    }
+
     static func fetch(target: SavedWeatherLocation = .auto) async -> HomeWeatherSnapshot? {
         var lat: Double?
         var lon: Double?
         var city = "本地"
+        var cnProvince = ""
+        var cnCity = ""
+        var cnCounty = ""
 
         if !target.isAuto, let la = target.lat, let lo = target.lon {
             city = target.name
@@ -1834,6 +1891,29 @@ private enum HomeWeatherFetcher {
             let geo = await reverseGeocode(loc)
             if !geo.isEmpty {
                 city = geo
+            }
+        }
+
+        // 1. 优先使用国内高精度 IP 定位接口
+        if lat == nil || lon == nil,
+           let root = await getJSON("https://ip9.com.cn/get"),
+           (root["ret"] as? Int) == 200,
+           let d = root["data"] as? [String: Any] {
+            let la = (d["lat"] as? Double) ?? Double((d["lat"] as? String) ?? "")
+            let lo = (d["lng"] as? Double) ?? Double((d["lng"] as? String) ?? "")
+            if let la, let lo {
+                lat = la
+                lon = lo
+                cnProvince = ((d["prov"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                cnCity = ((d["city"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                cnCounty = ((d["district"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cnCity.isEmpty && !cnCounty.isEmpty && cnCity != cnCounty {
+                    city = "\(cnCity) \(cnCounty)"
+                } else if !cnCity.isEmpty {
+                    city = cnCity
+                } else if !cnProvince.isEmpty {
+                    city = cnProvince
+                }
             }
         }
 
@@ -1859,17 +1939,31 @@ private enum HomeWeatherFetcher {
             city = !c.isEmpty ? c : (!r.isEmpty ? r : "本地")
         }
         guard let la = lat, let lo = lon else { return nil }
-        if (city == "本地" || !city.contains(" ")), let rev = await getJSON("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=\(la)&longitude=\(lo)&localityLanguage=zh") {
+        let inChina = (la >= 15.0 && la <= 55.0) && (lo >= 70.0 && lo <= 138.0)
+        let needRev = (city == "本地" || !city.contains(" ")) || (inChina && (cnProvince.isEmpty || cnCity.isEmpty))
+        if needRev, let rev = await getJSON("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=\(la)&longitude=\(lo)&localityLanguage=zh") {
+            let revProv = ((rev["principalSubdivision"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let revCity = ((rev["city"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let revDist = ((rev["locality"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !revCity.isEmpty && !revDist.isEmpty && revCity != revDist {
-                city = "\(revCity) \(revDist)"
-            } else if !revCity.isEmpty {
-                city = revCity
-            } else if !revDist.isEmpty {
-                city = revDist
+            if cnProvince.isEmpty && !revProv.isEmpty { cnProvince = revProv }
+            if cnCity.isEmpty && !revCity.isEmpty { cnCity = revCity }
+            if cnCounty.isEmpty && !revDist.isEmpty && revDist != revCity { cnCounty = revDist }
+            if city == "本地" || !city.contains(" ") {
+                if !revCity.isEmpty && !revDist.isEmpty && revCity != revDist {
+                    city = "\(revCity) \(revDist)"
+                } else if !revCity.isEmpty {
+                    city = revCity
+                } else if !revDist.isEmpty {
+                    city = revDist
+                }
             }
         }
+        if inChina && cnCity.isEmpty && city != "本地" {
+            let parts = city.split(separator: " ").map(String.init)
+            if let first = parts.first { cnCity = first }
+            if parts.count > 1 && cnCounty.isEmpty { cnCounty = parts[1] }
+        }
+
         let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(la)&longitude=\(lo)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,surface_pressure,cloud_cover&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
         guard let root = await getJSON(urlStr),
               let cur = root["current"] as? [String: Any],
@@ -1924,7 +2018,7 @@ private enum HomeWeatherFetcher {
                 sunset: ss.isEmpty ? "--:--" : ss
             ))
         }
-        return HomeWeatherSnapshot(
+        var snap = HomeWeatherSnapshot(
             city: city,
             tempC: Int(((cur["temperature_2m"] as? Double) ?? 0).rounded()),
             feelsLikeC: Int(((cur["apparent_temperature"] as? Double) ?? 0).rounded()),
@@ -1936,6 +2030,68 @@ private enum HomeWeatherFetcher {
             desc: curDesc,
             days: days
         )
+
+        // 2. 中国大陆地区优先叠加中国气象局/腾讯天气实况与未来 7 天官方预报
+        if inChina, let qqData = await fetchTencentChinaWeather(province: cnProvince, city: cnCity, county: cnCounty),
+           let obs = qqData["observe"] as? [String: Any] {
+            let qqTemp = Int((obs["degree"] as? String) ?? "") ?? snap.tempC
+            let delta = qqTemp - snap.tempC
+            let qqHumidity = Int((obs["humidity"] as? String) ?? "") ?? snap.humidity
+            let qqPressure = Int((obs["pressure"] as? String) ?? "") ?? snap.pressureHpa
+            let rawDesc = ((obs["weather"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let qqDesc = rawDesc.isEmpty ? snap.desc : rawDesc
+            let qqIcon = mapChinaWeatherIcon(qqDesc)
+            let qqWindVal = windPowerToKmh((obs["wind_power"] as? String) ?? "")
+            let qqWind = qqWindVal > 0 ? qqWindVal : snap.windKmh
+
+            var qqByDate: [String: [String: Any]] = [:]
+            if let f24 = qqData["forecast_24h"] as? [String: Any] {
+                for (_, val) in f24 {
+                    if let item = val as? [String: Any],
+                       let t = (item["time"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !t.isEmpty {
+                        qqByDate[t] = item
+                    }
+                }
+            }
+            let mergedDays = snap.days.map { d -> HomeWeatherDay in
+                guard let qd = qqByDate[d.id] else { return d }
+                let qRaw = ((qd["day_weather"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let qDesc = qRaw.isEmpty ? d.desc : qRaw
+                let qMin = Int((qd["min_degree"] as? String) ?? "") ?? d.minC
+                let qMax = Int((qd["max_degree"] as? String) ?? "") ?? d.maxC
+                let qWind = windPowerToKmh((qd["day_wind_power"] as? String) ?? "")
+                return HomeWeatherDay(
+                    id: d.id,
+                    dayLabel: d.dayLabel,
+                    icon: mapChinaWeatherIcon(qDesc),
+                    desc: qDesc,
+                    minC: qMin,
+                    maxC: qMax,
+                    precipProb: d.precipProb,
+                    apparentMinC: d.apparentMinC,
+                    apparentMaxC: d.apparentMaxC,
+                    precipMm: d.precipMm,
+                    windMaxKmh: qWind > 0 ? qWind : d.windMaxKmh,
+                    uvMax: d.uvMax,
+                    sunrise: d.sunrise,
+                    sunset: d.sunset
+                )
+            }
+            snap = HomeWeatherSnapshot(
+                city: snap.city,
+                tempC: qqTemp,
+                feelsLikeC: snap.feelsLikeC + delta,
+                humidity: qqHumidity,
+                windKmh: qqWind,
+                pressureHpa: qqPressure,
+                cloudCover: snap.cloudCover,
+                icon: qqIcon,
+                desc: qqDesc,
+                days: mergedDays
+            )
+        }
+        return snap
     }
 }
 
