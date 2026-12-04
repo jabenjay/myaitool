@@ -412,12 +412,26 @@ class BrowserDownloadManager(
                         } else if (hlsResult.isFmp4) {
                             rawTsFile.copyTo(tempFile, overwrite = true)
                         } else {
-                            rawTsFile.copyTo(tempFile, overwrite = true)
-                            finalMime = "video/mp2t"
-                            if (finalFileName.lowercase().endsWith(".mp4") || finalFileName.lowercase().endsWith(".m3u8")) {
-                                finalFileName = finalFileName.substringBeforeLast('.') + ".ts"
-                            } else if (!finalFileName.lowercase().endsWith(".ts")) {
-                                finalFileName = "$finalFileName.ts"
+                            val remuxOk = runCatching {
+                                remuxTsToMp4(rawTsFile, tempFile)
+                            }.onFailure { err ->
+                                AppLogManager.log("DOWNLOAD", "TS->MP4封装失败，回退保存TS: ${err.message}")
+                            }.isSuccess && tempFile.exists() && tempFile.length() > 1024L
+                            if (remuxOk) {
+                                finalMime = "video/mp4"
+                                if (finalFileName.lowercase().endsWith(".ts") || finalFileName.lowercase().endsWith(".m3u8")) {
+                                    finalFileName = finalFileName.substringBeforeLast('.') + ".mp4"
+                                } else if (!finalFileName.lowercase().endsWith(".mp4")) {
+                                    finalFileName = "$finalFileName.mp4"
+                                }
+                            } else {
+                                rawTsFile.copyTo(tempFile, overwrite = true)
+                                finalMime = "video/mp2t"
+                                if (finalFileName.lowercase().endsWith(".mp4") || finalFileName.lowercase().endsWith(".m3u8")) {
+                                    finalFileName = finalFileName.substringBeforeLast('.') + ".ts"
+                                } else if (!finalFileName.lowercase().endsWith(".ts")) {
+                                    finalFileName = "$finalFileName.ts"
+                                }
                             }
                         }
                     } finally {
@@ -867,10 +881,9 @@ class BrowserDownloadManager(
                                 if (foundTsOff > 0) {
                                     segBytes = segBytes.copyOfRange(foundTsOff, segBytes.size)
                                 } else {
-                                    val headTxt = String(segBytes, 0, minOf(segBytes.size, 64), Charsets.UTF_8).trimStart().lowercase()
-                                    if (headTxt.startsWith("<html") || headTxt.startsWith("<!doctype") || headTxt.startsWith("{")) {
-                                        segBytes = ByteArray(0)
-                                    }
+                                    val hexHead = segBytes.take(16).joinToString(" ") { "%02X".format(it) }
+                                    AppLogManager.log("DOWNLOAD", "跳过非TS分片#$idx len=${segBytes.size} head=$hexHead")
+                                    segBytes = ByteArray(0)
                                 }
                             }
                         }
