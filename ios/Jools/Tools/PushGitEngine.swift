@@ -373,7 +373,12 @@ final class PushGitEngine: ObservableObject {
         req.setValue("Bearer \(pat.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Jools-PushGit/1.0", forHTTPHeaderField: "User-Agent")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 25
+        cfg.timeoutIntervalForResource = 45
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, resp) = try await session.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 404 || code == 410 {
             throw NSError(domain: "PushGit", code: code, userInfo: [NSLocalizedDescriptionKey: "日志暂未生成或已过期"])

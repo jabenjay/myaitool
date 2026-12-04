@@ -928,68 +928,66 @@ fun PushGitScreen(
                         isInspecting = true
                         shouldStickBottom = true
                         pushStatus = "正在比对仓库文件..."
-                        delay(60)
-                        mainScrollState.animateScrollTo(mainScrollState.maxValue)
-                        engine.inspectChanges(pat, targetRepo, branch, selectedFiles)
-                            .onSuccess { diff ->
-                                diffSummary = diff
-                                selectedUploadPaths = diff.uploadFiles.map { it.relativePath }.toSet()
-                                selectedDeletePaths = diff.deletedPaths.toSet()
-                                pushStatus = if (diff.uploadFiles.isEmpty() && diff.deletedPaths.isEmpty()) {
-                                    "与仓库完全一致，无需推送"
-                                } else {
-                                    "比对完成：${diff.addedFiles.size} 新增，${diff.modifiedFiles.size} 修改"
+                        try {
+                            engine.inspectChanges(pat, targetRepo, branch, selectedFiles)
+                                .onSuccess { diff ->
+                                    diffSummary = diff
+                                    selectedUploadPaths = diff.uploadFiles.map { it.relativePath }.toSet()
+                                    selectedDeletePaths = diff.deletedPaths.toSet()
+                                    pushStatus = if (diff.uploadFiles.isEmpty() && diff.deletedPaths.isEmpty()) {
+                                        "与仓库完全一致，无需推送"
+                                    } else {
+                                        "比对完成：${diff.addedFiles.size} 新增，${diff.modifiedFiles.size} 修改"
+                                    }
                                 }
-                            }
-                            .onFailure { err ->
-                                pushStatus = "比对失败: ${err.message}"
-                                Toast.makeText(context, "比对失败", Toast.LENGTH_SHORT).show()
-                            }
-                        isInspecting = false
-                        delay(60)
-                        mainScrollState.animateScrollTo(mainScrollState.maxValue)
+                                .onFailure { err ->
+                                    pushStatus = "比对失败: ${err.message}"
+                                    Toast.makeText(context, "比对失败", Toast.LENGTH_SHORT).show()
+                                }
+                        } finally {
+                            isInspecting = false
+                        }
                     }
                 } else {
                     scope.launch {
                         isPushing = true
                         pushDone = 0
                         shouldStickBottom = true
-                        val filteredDiff = currentDiff.copy(
-                            addedFiles = currentDiff.addedFiles.filter { it.relativePath in selectedUploadPaths },
-                            modifiedFiles = currentDiff.modifiedFiles.filter { it.relativePath in selectedUploadPaths },
-                            deletedPaths = currentDiff.deletedPaths.filter { it in selectedDeletePaths }
-                        )
-                        pushTotal = if (forceFullPush) selectedFiles.size else filteredDiff.uploadFiles.size
-                        delay(60)
-                        mainScrollState.animateScrollTo(mainScrollState.maxValue)
-                        engine.pushDiff(
-                            pat = pat,
-                            ownerRepoInput = targetRepo,
-                            branchInput = branch,
-                            commitMessageInput = commitMessage,
-                            diff = filteredDiff,
-                            syncDeletions = syncDeletions,
-                            overrideFiles = if (forceFullPush) selectedFiles else null
-                        ) { done, total, cur ->
-                            pushDone = done
-                            pushTotal = total
-                            pushStatus = "推送中 ($done/$total): $cur"
-                        }.onSuccess { res ->
-                            pushStatus = "推送成功: ${res.fileCount} 个文件 (${res.commitSha.take(7)})"
-                            hasPendingBuildAfterPush = true
-                            diffSummary = null
-                            Toast.makeText(context, "推送成功", Toast.LENGTH_SHORT).show()
-                        }.onFailure { err ->
-                            pushStatus = "推送失败: ${err.message}"
-                            Toast.makeText(context, "推送失败", Toast.LENGTH_SHORT).show()
+                        try {
+                            val filteredDiff = currentDiff.copy(
+                                addedFiles = currentDiff.addedFiles.filter { it.relativePath in selectedUploadPaths },
+                                modifiedFiles = currentDiff.modifiedFiles.filter { it.relativePath in selectedUploadPaths },
+                                deletedPaths = currentDiff.deletedPaths.filter { it in selectedDeletePaths }
+                            )
+                            pushTotal = if (forceFullPush) selectedFiles.size else filteredDiff.uploadFiles.size
+                            engine.pushDiff(
+                                pat = pat,
+                                ownerRepoInput = targetRepo,
+                                branchInput = branch,
+                                commitMessageInput = commitMessage,
+                                diff = filteredDiff,
+                                syncDeletions = syncDeletions,
+                                overrideFiles = if (forceFullPush) selectedFiles else null
+                            ) { done, total, cur ->
+                                pushDone = done
+                                pushTotal = total
+                                pushStatus = "推送中 ($done/$total): $cur"
+                            }.onSuccess { res ->
+                                pushStatus = "推送成功: ${res.fileCount} 个文件 (${res.commitSha.take(7)})"
+                                hasPendingBuildAfterPush = true
+                                diffSummary = null
+                                Toast.makeText(context, "推送成功", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                pushStatus = "推送失败: ${err.message}"
+                                Toast.makeText(context, "推送失败", Toast.LENGTH_SHORT).show()
+                            }
+                        } finally {
+                            isPushing = false
                         }
-                        isPushing = false
-                        delay(60)
-                        mainScrollState.animateScrollTo(mainScrollState.maxValue)
                     }
                 }
             },
-            enabled = !isInspecting && !isPushing && pat.isNotBlank() && selectedFiles.isNotEmpty() &&
+            enabled = !isInspecting && !isPushing && pat.isNotBlank() && targetRepo.isNotBlank() && selectedFiles.isNotEmpty() &&
                 (currentDiff == null || readyToPushCount > 0),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier

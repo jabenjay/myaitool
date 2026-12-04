@@ -745,7 +745,7 @@ struct PushGitView: View {
                     .padding(.vertical, 10)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(isInspecting || isPushing || pat.isEmpty || selectedFiles.isEmpty || (diffSummary != nil && readyCount == 0))
+            .disabled(isInspecting || isPushing || pat.isEmpty || targetRepo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedFiles.isEmpty || (diffSummary != nil && readyCount == 0))
 
             HStack(spacing: 8) {
                 Button {
@@ -942,6 +942,7 @@ struct PushGitView: View {
 
     private func runInspect() async {
         isInspecting = true
+        defer { isInspecting = false }
         pushStatus = "正在比对仓库文件..."
         do {
             let diff = try await engine.inspectChanges(pat: pat, repo: targetRepo, branch: branch, files: selectedFiles)
@@ -954,7 +955,6 @@ struct PushGitView: View {
         } catch {
             pushStatus = "比对失败: \(error.localizedDescription)"
         }
-        isInspecting = false
     }
 
     private func runPush() async {

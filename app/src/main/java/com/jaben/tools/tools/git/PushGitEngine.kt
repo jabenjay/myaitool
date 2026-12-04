@@ -882,7 +882,7 @@ class PushGitEngine(private val context: Context) {
             requestMethod = "GET"
             instanceFollowRedirects = false
             connectTimeout = 15000
-            readTimeout = 120000
+            readTimeout = 45000
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("Authorization", "Bearer ${pat.trim()}")
             setRequestProperty("User-Agent", "Jools-PushGit/1.0")

@@ -1,5 +1,5 @@
 # Android 更新日志
 
-- 优化全能下载器下载列表排版与功能：
-  - 在已下载任务卡片的「复制链接」图标左侧新增「分享」图标按钮（支持 `content://` 与 `file://` 路径自动适配 `FileProvider` 调起系统分享面板）。
-  - 适当缩小下载列表外边距、卡片内边距及右侧操作图标按钮间距，使列表整体更紧凑。
+- 修复 PushGit 导入源码包后点击「比对仓库差异」卡在「正在比对仓库文件...」的问题：
+  - 移除按钮协程内与底部自动滚动 `LaunchedEffect` 冲突的 `animateScrollTo` 调用（此前大列表滚动时会被 Compose `MutatorMutex` 取消协程，导致 `inspectChanges` 未执行且 `isInspecting` 无法复位）。
+  - 为比对与推送状态增加 `try / finally` 兜底复位，补充仓库为空时的按钮禁用校验，并将 API 读取超时收紧为 45 秒。
