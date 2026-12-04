@@ -5326,48 +5326,52 @@ private struct TvBoxCollapsibleEpisodeGrid: View {
         let hasAnyLocal = episodes.contains { $0.url.hasPrefix("file://") || $0.url.hasPrefix("/") }
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
             ForEach(Array(range), id: \.self) { idx in
-                let ep = episodes[idx]
-                let sel = idx == currentEpisodeIndex
-                let isLocalCached = ep.url.hasPrefix("file://") || ep.url.hasPrefix("/")
-                let isUndownloadedInLocal = hasAnyLocal && !isLocalCached
-                Button {
-                    onSelectEpisode(idx)
-                } label: {
-                    Text(ep.name)
-                        .font(.system(size: 12))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(
-                            sel
-                            ? Color.accentColor
-                            : (isUndownloadedInLocal
-                               ? Color.clear
-                               : (hasAnyLocal && isLocalCached
-                                  ? (darkOverlay ? Color.white.opacity(0.24) : Color.accentColor.opacity(0.16))
-                                  : (darkOverlay ? Color.white.opacity(0.12) : Color(.systemBackground))))
-                        )
-                        .foregroundColor(
-                            sel
-                            ? .white
-                            : (isUndownloadedInLocal
-                               ? (darkOverlay ? Color.white.opacity(0.75) : Color.secondary)
-                               : (darkOverlay ? .white : .primary))
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(
-                                    isUndownloadedInLocal && !sel
-                                    ? (darkOverlay ? Color.white.opacity(0.45) : Color.secondary.opacity(0.45))
-                                    : Color.clear,
-                                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                                )
-                        )
-                }
-                .buttonStyle(.plain)
+                episodeCell(idx: idx, ep: episodes[idx], hasAnyLocal: hasAnyLocal)
             }
         }
+    }
+
+    @ViewBuilder
+    private func episodeCell(idx: Int, ep: VodEpisode, hasAnyLocal: Bool) -> some View {
+        let sel = idx == currentEpisodeIndex
+        let isLocalCached = ep.url.hasPrefix("file://") || ep.url.hasPrefix("/")
+        let isUndownloadedInLocal = hasAnyLocal && !isLocalCached && !sel
+        let bgColor: Color = {
+            if sel { return Color.accentColor }
+            if isUndownloadedInLocal { return Color.clear }
+            if hasAnyLocal && isLocalCached {
+                return darkOverlay ? Color.white.opacity(0.24) : Color.accentColor.opacity(0.16)
+            }
+            return darkOverlay ? Color.white.opacity(0.12) : Color(.systemBackground)
+        }()
+        let fgColor: Color = {
+            if sel { return .white }
+            if isUndownloadedInLocal {
+                return darkOverlay ? Color.white.opacity(0.75) : Color.secondary
+            }
+            return darkOverlay ? .white : .primary
+        }()
+        let dashedStrokeColor: Color = isUndownloadedInLocal
+            ? (darkOverlay ? Color.white.opacity(0.45) : Color.secondary.opacity(0.45))
+            : Color.clear
+
+        Button {
+            onSelectEpisode(idx)
+        } label: {
+            Text(ep.name)
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(bgColor)
+                .foregroundColor(fgColor)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(dashedStrokeColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
 
