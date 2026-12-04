@@ -96,6 +96,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -104,8 +105,12 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -200,6 +205,17 @@ fun DownloaderScreen(
     }
 
     var filterTab by remember { mutableIntStateOf(0) } // 0: 进行中, 1: 已下载
+    var fileCheckTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                fileCheckTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var isParsing by remember { mutableStateOf(false) }
     var parseError by remember { mutableStateOf<String?>(null) }
     var parsedMedia by remember { mutableStateOf<List<ParsedMediaCandidate>>(emptyList()) }
@@ -840,19 +856,28 @@ fun DownloaderScreen(
                                     if (isExp) {
                                         eps.sortedBy { it.episodeTitle.ifBlank { it.fileName } }.forEach { epItem ->
                                             val sz = maxOf(epItem.totalBytes, epItem.downloadedBytes)
+                                            val epExists = remember(epItem.id, epItem.savedUri, fileCheckTick, filterTab) {
+                                                isLocalDownloadFileAvailable(context, epItem.savedUri)
+                                            }
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.fillMaxWidth().padding(start = 8.dp)
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 8.dp)
+                                                    .alpha(if (epExists) 1f else 0.55f)
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
                                                         epItem.episodeTitle.ifBlank { epItem.fileName },
                                                         fontSize = 13.sp,
+                                                        textDecoration = if (epExists) TextDecoration.None else TextDecoration.LineThrough,
+                                                        color = if (epExists) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Text(
-                                                        android.text.format.Formatter.formatFileSize(context, sz),
+                                                        if (epExists) android.text.format.Formatter.formatFileSize(context, sz)
+                                                        else "${android.text.format.Formatter.formatFileSize(context, sz)} · 已删除",
                                                         fontSize = 11.sp,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
@@ -902,6 +927,10 @@ fun DownloaderScreen(
                         }
                     }
                     items(filteredTasks, key = { it.id }) { task ->
+                        val isP2pTask = task.linkType == "MAGNET" || task.linkType == "ED2K"
+                        val isFileDeleted = remember(task.id, task.status, task.savedUri, fileCheckTick, filterTab) {
+                            !isP2pTask && task.status == MultiDownloadStatus.COMPLETED && !isLocalDownloadFileAvailable(context, task.savedUri)
+                        }
                         DownloaderTaskCard(
                             task = task,
                             isSelectionMode = isSelectionMode,
@@ -956,6 +985,7 @@ fun DownloaderScreen(
                                     Toast.makeText(context, "无法打开该文件", Toast.LENGTH_SHORT).show()
                                 }
                             },
+                            isFileDeleted = isFileDeleted,
                             onShareFile = {
                                 val uriStr = task.savedUri ?: return@DownloaderTaskCard
                                 runCatching {
@@ -1162,6 +1192,7 @@ private fun DownloaderTaskCard(
     onCopy: () -> Unit,
     onOpenP2pExternal: () -> Unit,
     onPushAria2: () -> Unit,
+    isFileDeleted: Boolean = false,
     onOpenFile: () -> Unit,
     onShareFile: () -> Unit
 ) {
@@ -1190,7 +1221,7 @@ private fun DownloaderTaskCard(
     }
 
     val cardVisuals = LocalAppThemeVisuals.current
-    val canOpenFile = task.status == MultiDownloadStatus.COMPLETED && !task.savedUri.isNullOrBlank()
+    val canOpenFile = task.status == MultiDownloadStatus.COMPLETED && !task.savedUri.isNullOrBlank() && !isFileDeleted
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (cardVisuals.isLiquidGlass) cardVisuals.cardContainerColor else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -1202,6 +1233,7 @@ private fun DownloaderTaskCard(
             .combinedClickable(
                 onClick = {
                     if (isSelectionMode) onToggleSelect()
+                    else if (isFileDeleted) Toast.makeText(context, "本地文件已删除", Toast.LENGTH_SHORT).show()
                     else if (canOpenFile) onOpenFile()
                 },
                 onLongClick = {
@@ -1215,7 +1247,8 @@ private fun DownloaderTaskCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.alpha(if (isFileDeleted) 0.55f else 1f)
             ) {
                 if (isSelectionMode) {
                     Checkbox(
@@ -1254,6 +1287,8 @@ private fun DownloaderTaskCard(
                         text = task.fileName,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
+                        textDecoration = if (isFileDeleted) TextDecoration.LineThrough else TextDecoration.None,
+                        color = if (isFileDeleted) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1275,7 +1310,11 @@ private fun DownloaderTaskCard(
                             }
                         }
                         Text(
-                            text = if (speedStr.isNotEmpty()) "$sizeStr · $speedStr" else sizeStr,
+                            text = when {
+                                isFileDeleted -> "$sizeStr · 已删除"
+                                speedStr.isNotEmpty() -> "$sizeStr · $speedStr"
+                                else -> sizeStr
+                            },
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1386,4 +1425,17 @@ private fun DownloaderTaskCard(
             }
         }
     }
+}
+
+private fun isLocalDownloadFileAvailable(context: Context, savedUri: String?): Boolean {
+    if (savedUri.isNullOrBlank()) return false
+    return runCatching {
+        val uri = Uri.parse(savedUri)
+        if (uri.scheme == "file" || savedUri.startsWith("/")) {
+            val f = java.io.File(uri.path ?: savedUri)
+            f.exists()
+        } else {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+        }
+    }.getOrDefault(false)
 }

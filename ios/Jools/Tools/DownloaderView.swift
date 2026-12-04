@@ -42,6 +42,7 @@ struct DownloaderView: View {
     @State private var pendingDeleteIds: Set<String> = []
     @State private var showDeleteConfirm = false
     @State private var deleteLocalFile = false
+    @State private var fileCheckTick: Int = 0
 
     private var filteredTasks: [MultiDownloadTask] {
         switch filterTab {
@@ -136,6 +137,12 @@ struct DownloaderView: View {
                     Image(systemName: "gearshape")
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            fileCheckTick += 1
+        }
+        .onChange(of: filterTab) { _ in
+            fileCheckTick += 1
         }
         .sheet(isPresented: $showDirPicker) {
             JoolsFolderPickerView { first in
@@ -594,22 +601,26 @@ struct DownloaderView: View {
 
             if isExp {
                 ForEach(sorted) { epItem in
+                    let _ = fileCheckTick
+                    let epLocalURL = browserDm.localFileURL(for: epItem)
+                    let isEpDeleted = epLocalURL == nil
                     let epSz = ByteCountFormatter.string(fromByteCount: max(epItem.totalBytes, epItem.downloadedBytes), countStyle: .file)
                     HStack(spacing: 12) {
                         Button {
-                            if let u = browserDm.localFileURL(for: epItem) {
+                            if let u = epLocalURL {
                                 playLocalVideo(url: u)
                             } else {
-                                toastMsg = "本地文件不存在"
+                                toastMsg = "本地文件已删除"
                             }
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(epItem.episodeTitle.isEmpty ? epItem.fileName : epItem.episodeTitle)
                                         .font(.system(size: 13))
-                                        .foregroundColor(.primary)
+                                        .strikethrough(isEpDeleted, color: .secondary)
+                                        .foregroundColor(isEpDeleted ? .secondary : .primary)
                                         .lineLimit(1)
-                                    Text(epSz)
+                                    Text(isEpDeleted ? "\(epSz) · 已删除" : epSz)
                                         .font(.system(size: 11))
                                         .foregroundColor(.secondary)
                                 }
@@ -618,7 +629,7 @@ struct DownloaderView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        if let u = browserDm.localFileURL(for: epItem) {
+                        if let u = epLocalURL {
                             Button {
                                 shareFileURL = u
                             } label: {
@@ -656,6 +667,9 @@ struct DownloaderView: View {
                 ? ByteCountFormatter.string(fromByteCount: realSizeBytes, countStyle: .file)
                 : (totalStr.isEmpty ? dlStr : "\(dlStr) / \(totalStr)"))
 
+        let _ = fileCheckTick
+        let localFileURL = (!isP2p && task.status == .completed) ? engine.resolvedLocalURL(for: task) : nil
+        let isFileDeleted = !isP2p && task.status == .completed && localFileURL == nil
         let isSelected = selectedTaskIds.contains(task.id)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
@@ -666,11 +680,13 @@ struct DownloaderView: View {
                 }
                 Image(systemName: task.status == .completed ? "checkmark.circle.fill" : (task.status == .failed ? "exclamationmark.circle.fill" : (isP2p ? "link.circle.fill" : "arrow.down.circle.fill")))
                     .font(.system(size: 24))
-                    .foregroundColor(task.status == .completed ? .green : (task.status == .failed ? .red : .accentColor))
+                    .foregroundColor(isFileDeleted ? .secondary.opacity(0.5) : (task.status == .completed ? .green : (task.status == .failed ? .red : .accentColor)))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(task.fileName)
                         .font(.system(size: 13.5, weight: .semibold))
+                        .strikethrough(isFileDeleted, color: .secondary)
+                        .foregroundColor(isFileDeleted ? .secondary : .primary)
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         if isP2p {
@@ -681,12 +697,13 @@ struct DownloaderView: View {
                                 .background(Color.secondary.opacity(0.16))
                                 .cornerRadius(4)
                         }
-                        Text(speedStr.isEmpty ? sizeLabel : "\(sizeLabel) · \(speedStr)")
+                        Text(isFileDeleted ? "\(sizeLabel) · 已删除" : (speedStr.isEmpty ? sizeLabel : "\(sizeLabel) · \(speedStr)"))
                             .font(.system(size: 11.5))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
                 }
+                .opacity(isFileDeleted ? 0.65 : 1.0)
                 Spacer()
                 if !isP2p {
                     if task.status == .downloading {
@@ -706,7 +723,7 @@ struct DownloaderView: View {
                         .buttonStyle(.borderless)
                     }
                 }
-                if !isP2p && task.status == .completed, let localURL = engine.resolvedLocalURL(for: task) {
+                if let localURL = localFileURL {
                     Button {
                         shareFileURL = localURL
                     } label: {
@@ -787,8 +804,10 @@ struct DownloaderView: View {
                 } else {
                     selectedTaskIds.insert(task.id)
                 }
-            } else if !isP2p && task.status == .completed, let localURL = engine.resolvedLocalURL(for: task) {
+            } else if let localURL = localFileURL {
                 shareFileURL = localURL
+            } else if isFileDeleted {
+                toastMsg = "本地文件已删除"
             }
         }
         .onLongPressGesture(minimumDuration: 0.4) {

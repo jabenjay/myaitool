@@ -985,7 +985,31 @@ class BrowserDownloadManager(
                     info.offset = 0
                     info.size = size
                     info.presentationTimeUs = safePts
-                    info.flags = extractor.sampleFlags
+                    var sampleFlags = extractor.sampleFlags
+                    if ((sampleFlags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0 && size >= 5) {
+                        val checkLen = minOf(size, 256)
+                        var isIdr = false
+                        var k = 0
+                        while (k + 4 < checkLen) {
+                            val b0 = buf.get(k).toInt() and 0xFF
+                            val b1 = buf.get(k + 1).toInt() and 0xFF
+                            val b2 = buf.get(k + 2).toInt() and 0xFF
+                            val b3 = buf.get(k + 3).toInt() and 0xFF
+                            if (b0 == 0 && b1 == 0 && b2 == 0 && b3 == 1) {
+                                val nal = buf.get(k + 4).toInt() and 0x1F
+                                if (nal == 5) { isIdr = true; break }
+                                k += 4
+                            } else if (b0 == 0 && b1 == 0 && b2 == 1) {
+                                val nal = buf.get(k + 3).toInt() and 0x1F
+                                if (nal == 5) { isIdr = true; break }
+                                k += 3
+                            } else {
+                                k++
+                            }
+                        }
+                        if (isIdr) sampleFlags = sampleFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    }
+                    info.flags = sampleFlags
                     muxer.writeSampleData(dstTrack, buf, info)
                 }
                 extractor.advance()

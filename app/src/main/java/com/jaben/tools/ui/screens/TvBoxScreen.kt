@@ -468,6 +468,7 @@ fun TvBoxScreen(
     }
     val localExoPlayer = remember {
         val baseFactory = DefaultDataSource.Factory(context)
+        val skipOffsetCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
         val dataSourceFactory = androidx.media3.datasource.DataSource.Factory {
             val inner = baseFactory.createDataSource()
             object : androidx.media3.datasource.DataSource {
@@ -521,13 +522,15 @@ fun TvBoxScreen(
                             }
                         }
                         skipOffset = foundSync.toLong()
+                        skipOffsetCache[dataSpec.uri.toString()] = skipOffset
                         val realSpec = if (skipOffset > 0L) {
                             dataSpec.buildUpon().setPosition(skipOffset).build()
                         } else dataSpec
                         return inner.open(realSpec)
                     }
-                    val adjSpec = if (skipOffset > 0L) {
-                        dataSpec.buildUpon().setPosition(dataSpec.position + skipOffset).build()
+                    val effectiveOffset = if (skipOffset > 0L) skipOffset else (skipOffsetCache[dataSpec.uri.toString()] ?: 0L)
+                    val adjSpec = if (effectiveOffset > 0L) {
+                        dataSpec.buildUpon().setPosition(dataSpec.position + effectiveOffset).build()
                     } else dataSpec
                     return inner.open(adjSpec)
                 }
@@ -540,8 +543,7 @@ fun TvBoxScreen(
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
             .setTsExtractorFlags(
-                androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                    androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
             )
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
         val localLoadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
@@ -1847,6 +1849,8 @@ fun TvBoxScreen(
                         } ?: 1
                         android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
                         playEpisode(curDetail, targetLine, currentEpisodeIndex, 0L)
+                    } else {
+                        android.widget.Toast.makeText(context, "本地文件索引异常，请删除后重新下载", android.widget.Toast.LENGTH_LONG).show()
                     }
                 },
                 onNextEpisode = {
@@ -2418,6 +2422,8 @@ fun TvBoxScreen(
                                         if (curDetail != null && curDetail.playLines.size > 1) {
                                             android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
                                             playEpisode(curDetail, 1, currentEpisodeIndex, 0L)
+                                        } else {
+                                            android.widget.Toast.makeText(context, "本地文件索引异常，请删除后重新下载", android.widget.Toast.LENGTH_LONG).show()
                                         }
                                     },
                                     onNextEpisode = {
@@ -2505,6 +2511,8 @@ fun TvBoxScreen(
                                         if (curDetail != null && curDetail.playLines.size > 1) {
                                             android.widget.Toast.makeText(context, "本地文件格式异常，已自动切换在线播放", android.widget.Toast.LENGTH_SHORT).show()
                                             playEpisode(curDetail, 1, currentEpisodeIndex, 0L)
+                                        } else {
+                                            android.widget.Toast.makeText(context, "本地文件索引异常，请删除后重新下载", android.widget.Toast.LENGTH_LONG).show()
                                         }
                                     },
                                 onNextEpisode = {
@@ -3894,21 +3902,23 @@ private fun TvBoxPlayerSection(
             isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING && !isPlaying
             if (isLocalMedia && isBuffering && !latestUserPaused && !isBarSeeking && !isHorizontalDragging && streamUrl.isNotBlank()) {
                 localStallTicks++
-                if (localStallTicks == 20 && !localNudgeAttempted) {
+                if (localStallTicks == 15 && !localNudgeAttempted) {
                     localNudgeAttempted = true
                     val dur = exoPlayer.duration.coerceAtLeast(0L)
-                    val targetPos = (exoPlayer.currentPosition.coerceAtLeast(0L) + 1_500L)
+                    val targetPos = (exoPlayer.currentPosition.coerceAtLeast(0L) + 2_000L)
                         .let { if (dur > 0L) it.coerceAtMost((dur - 500L).coerceAtLeast(0L)) else it }
                     exoPlayer.seekTo(targetPos)
                     exoPlayer.playWhenReady = true
                     exoPlayer.play()
-                } else if (localStallTicks >= 40) {
+                } else if (localStallTicks >= 30) {
                     localStallTicks = 0
+                    isBuffering = false
                     if (latestLocalFallback != null) {
-                        isBuffering = false
                         latestLocalFallback?.invoke()
-                        break
+                    } else {
+                        playerError = "本地视频索引异常，建议删除后重新下载"
                     }
+                    break
                 }
             } else {
                 localStallTicks = 0
