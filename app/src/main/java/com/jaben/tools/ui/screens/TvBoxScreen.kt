@@ -689,16 +689,20 @@ fun TvBoxScreen(
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
     var wasPlayingBeforeDanmakuModal by remember { mutableStateOf(false) }
 
-    val anyDanmakuModalOpen = showDanmakuSearchDialog || showDanmakuStyleDialog
+    val anyDanmakuModalOpen = showDanmakuSearchDialog || showDanmakuStyleDialog || showDownloadsDialog
     LaunchedEffect(anyDanmakuModalOpen) {
         if (anyDanmakuModalOpen) {
-            if (!wasPlayingBeforeDanmakuModal) {
+            if (selectedDetail != null && !wasPlayingBeforeDanmakuModal) {
                 wasPlayingBeforeDanmakuModal = !userPaused
             }
-            userPaused = true
+            if (selectedDetail != null) {
+                userPaused = true
+            }
         } else if (wasPlayingBeforeDanmakuModal) {
             wasPlayingBeforeDanmakuModal = false
-            userPaused = false
+            if (selectedDetail != null) {
+                userPaused = false
+            }
         }
     }
     var watchHistory by remember { mutableStateOf(repo.getWatchHistory()) }
@@ -6694,13 +6698,17 @@ private fun TvBoxDownloadedTab(
                                             .fillMaxWidth()
                                             .combinedClickable(
                                                 onClick = {
-                                                    expandedFolders = if (isExpanded) expandedFolders - folderName else expandedFolders + folderName
+                                                    expandedFolders = if (folderName in expandedFolders) {
+                                                        expandedFolders - folderName
+                                                    } else {
+                                                        expandedFolders + folderName
+                                                    }
                                                 },
                                                 onLongClick = {
                                                     folderMenuTarget = folderName
                                                 }
                                             )
-                                            .padding(12.dp),
+                                            .padding(horizontal = 12.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {

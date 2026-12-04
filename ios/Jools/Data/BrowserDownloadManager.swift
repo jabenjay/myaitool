@@ -1003,8 +1003,7 @@ final class BrowserDownloadManager: ObservableObject {
                 }
                 if foundOff > 0 {
                     segData = segData.subdata(in: foundOff..<segData.count)
-                } else if let headStr = String(data: segData.prefix(64), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                          headStr.hasPrefix("<html") || headStr.hasPrefix("<!doctype") || headStr.hasPrefix("{") {
+                } else {
                     segData = Data()
                 }
             }

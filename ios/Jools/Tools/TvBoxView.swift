@@ -68,6 +68,7 @@ struct TvBoxView: View {
     @State private var showPlayerControls = true
     @State private var isFullscreen = false
     @State private var fillZoomMode = false
+    @State private var isRetryingLocalPlayback = false
     @State private var isVerticalDragging = false
     @State private var dragStartBrightness: CGFloat = UIScreen.main.brightness
     @State private var dragStartVolume: Float = AVAudioSession.sharedInstance().outputVolume
@@ -540,7 +541,7 @@ struct TvBoxView: View {
         }
         let isLocalAsset = resolvedStreamURL.hasPrefix("file://") || resolvedStreamURL.hasPrefix("/")
         let itemFailed = player.currentItem?.status == .failed
-        if itemFailed && isLocalAsset, let detail = selectedDetail, detail.playLines.count > 1 {
+        if itemFailed && isLocalAsset && !isRetryingLocalPlayback, let detail = selectedDetail, detail.playLines.count > 1 {
             let resumeAt = currentTimeSec
             let epIdx = currentEpisodeIndex
             let targetLine = (1..<detail.playLines.count).first(where: { li in
@@ -649,18 +650,22 @@ struct TvBoxView: View {
             .sheet(isPresented: $showHistorySheet) {
                 historySheet
             }
-            .onChange(of: showDanmakuSearchSheet || showDanmakuStyleSheet) { showing in
+            .onChange(of: showDanmakuSearchSheet || showDanmakuStyleSheet || showDownloadsSheet) { showing in
                 if showing {
-                    if !wasPlayingBeforeDanmakuSearch {
+                    if selectedDetail != nil && !wasPlayingBeforeDanmakuSearch {
                         wasPlayingBeforeDanmakuSearch = !userPaused
                     }
-                    userPaused = true
-                    player.pause()
+                    if selectedDetail != nil {
+                        userPaused = true
+                        player.pause()
+                    }
                 } else if wasPlayingBeforeDanmakuSearch {
                     wasPlayingBeforeDanmakuSearch = false
-                    userPaused = false
-                    player.play()
-                    player.rate = playbackRate
+                    if selectedDetail != nil {
+                        userPaused = false
+                        player.play()
+                        player.rate = playbackRate
+                    }
                 }
             }
             .sheet(isPresented: Binding(
@@ -3154,6 +3159,8 @@ struct TvBoxView: View {
                 }
                 guard activePlaybackToken == token else { return }
                 if item.status != .readyToPlay {
+                    isRetryingLocalPlayback = true
+                    defer { isRetryingLocalPlayback = false }
                     await LocalTsHlsServer.shared.resetServer()
                     if let retryURL = await LocalTsHlsServer.shared.url(for: url), activePlaybackToken == token {
                         let retryItem = AVPlayerItem(asset: AVURLAsset(url: retryURL))
@@ -4782,6 +4789,9 @@ private struct TvBoxDownloadedTabView: View {
                                                 .font(.system(size: 12, weight: .semibold))
                                                 .foregroundColor(.secondary)
                                         }
+                                        .padding(.vertical, 4)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
@@ -5175,14 +5185,16 @@ private final class LocalTsHlsServer: @unchecked Sendable {
         }
 
         if target == "video.ts" {
+            let headOff = tsHeaderOffset(fileURL: fileURL)
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
-                  let totalSize = (attrs[.size] as? NSNumber)?.int64Value,
-                  totalSize > 0,
+                  let rawTotalSize = (attrs[.size] as? NSNumber)?.int64Value,
+                  rawTotalSize > headOff,
                   let fh = try? FileHandle(forReadingFrom: fileURL) else {
                 let notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 conn.send(content: Data(notFound.utf8), completion: .contentProcessed { _ in conn.cancel() })
                 return
             }
+            let totalSize = rawTotalSize - headOff
 
             var startByte: Int64 = 0
             var endByte: Int64 = totalSize - 1
@@ -5223,7 +5235,7 @@ private final class LocalTsHlsServer: @unchecked Sendable {
                 return
             }
 
-            try? fh.seek(toOffset: UInt64(startByte))
+            try? fh.seek(toOffset: UInt64(headOff + startByte))
             conn.send(content: Data(hdr.utf8), completion: .contentProcessed { [weak self] err in
                 if err != nil {
                     try? fh.close()
@@ -5239,6 +5251,31 @@ private final class LocalTsHlsServer: @unchecked Sendable {
     }
 
     private var durationByPath: [String: Double] = [:]
+    private var headerOffsetByPath: [String: Int64] = [:]
+
+    private func tsHeaderOffset(fileURL: URL) -> Int64 {
+        if let cached = lock.withLock({ headerOffsetByPath[fileURL.path] }) {
+            return cached
+        }
+        var found: Int64 = 0
+        if let fh = try? FileHandle(forReadingFrom: fileURL) {
+            let probe = (try? fh.read(upToCount: 524_288)) ?? Data()
+            try? fh.close()
+            let bytes = [UInt8](probe)
+            if bytes.count > 377, !(bytes[0] == 0x47 && bytes[188] == 0x47 && bytes[376] == 0x47) {
+                let limit = bytes.count - 377
+                for off in 1..<limit {
+                    if bytes[off] == 0x47 && bytes[off + 188] == 0x47 && bytes[off + 376] == 0x47 &&
+                       (off + 564 >= bytes.count || bytes[off + 564] == 0x47) {
+                        found = Int64(off)
+                        break
+                    }
+                }
+            }
+        }
+        lock.withLock { headerOffsetByPath[fileURL.path] = found }
+        return found
+    }
 
     private func estimateTsDurationSeconds(fileURL: URL) -> Double {
         if let cached = lock.withLock({ durationByPath[fileURL.path] }) {
