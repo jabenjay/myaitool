@@ -84,6 +84,7 @@ struct TvBoxView: View {
     @State private var showDanmakuSearchSheet = false
     @State private var showDanmakuStyleSheet = false
     @State private var showEpisodeDownloadSheet = false
+    @State private var showDownloadNoticeOverlay = false
     @State private var alertMessage: String? = nil
     @State private var browserFallbackItem: VodItem? = nil
     @State private var homeTab: Int = 0 // 0 = 影视库, 1 = 已下载
@@ -480,6 +481,9 @@ struct TvBoxView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 playerBox(detail: detail, fullscreenMode: true)
+                if showDownloadNoticeOverlay {
+                    downloadNoticeOverlay
+                }
             }
             .statusBarHidden(true)
             .sheet(isPresented: $showDanmakuSearchSheet) {
@@ -618,8 +622,82 @@ struct TvBoxView: View {
             }
     }
 
+    private func openEpisodeDownload() {
+        if TvBoxDownloadNoticePrefs.shouldShow() {
+            player.pause()
+            showDownloadNoticeOverlay = true
+        } else {
+            showEpisodeDownloadSheet = true
+        }
+    }
+
+    @ViewBuilder
+    private var downloadNoticeOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.55)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    showDownloadNoticeOverlay = false
+                    showEpisodeDownloadSheet = true
+                }
+            VStack(spacing: 14) {
+                HStack {
+                    Spacer()
+                    Button {
+                        TvBoxDownloadNoticePrefs.dismissForever()
+                        showDownloadNoticeOverlay = false
+                        showEpisodeDownloadSheet = true
+                    } label: {
+                        Text("以后不再提示")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text("离线下载提示")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(.primary)
+
+                Text("因各站点可能存在限制，建议先下载 1 集并确认可以正常离线观看后，再下载更多剧集。\n\n若当前节点下载的剧集无法观看，请尝试更换其他节点进行下载。")
+                    .font(.system(size: 14))
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    showDownloadNoticeOverlay = false
+                    showEpisodeDownloadSheet = true
+                } label: {
+                    Text("我已知晓")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color.accentColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            }
+            .padding(18)
+            .frame(maxWidth: 330)
+            .background(Color(.systemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
+            .padding(.horizontal, 24)
+        }
+    }
+
     private func withAlerts<Content: View>(_ content: Content) -> some View {
         content
+            .overlay {
+                if !isFullscreen && showDownloadNoticeOverlay {
+                    downloadNoticeOverlay
+                }
+            }
             .alert("提示", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
                 Button("确定", role: .cancel) {}
             } message: {
@@ -1741,7 +1819,7 @@ struct TvBoxView: View {
                                     .frame(width: 28, height: 28)
                                     .contentShape(Rectangle())
                                     .onTapGesture {
-                                        showEpisodeDownloadSheet = true
+                                        openEpisodeDownload()
                                     }
                                     .onLongPressGesture(minimumDuration: 0.4) {
                                         if isFullscreen {
@@ -5627,5 +5705,24 @@ private final class TvBoxSystemVolumeHelper {
         if let s = slider() {
             s.value = clamped
         }
+    }
+}
+
+
+@MainActor
+private enum TvBoxDownloadNoticePrefs {
+    private static var shownThisLaunch = false
+    private static let foreverKey = "jools_tvbox_download_notice_dismissed_forever"
+
+    static func shouldShow() -> Bool {
+        if UserDefaults.standard.bool(forKey: foreverKey) || shownThisLaunch {
+            return false
+        }
+        shownThisLaunch = true
+        return true
+    }
+
+    static func dismissForever() {
+        UserDefaults.standard.set(true, forKey: foreverKey)
     }
 }

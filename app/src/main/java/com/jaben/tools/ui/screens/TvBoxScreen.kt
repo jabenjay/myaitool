@@ -711,6 +711,16 @@ fun TvBoxScreen(
     val allDownloadItems by dm.items.collectAsState()
     var homeTab by remember { mutableIntStateOf(0) } // 0 = 影视库, 1 = 已下载
     var showEpisodeDownloadDialog by remember { mutableStateOf(false) }
+    var showDownloadNoticeDialog by remember { mutableStateOf(false) }
+    fun openEpisodeDownload() {
+        if (TvBoxDownloadNoticePrefs.shouldShow(context)) {
+            sharedExoPlayer.pause()
+            localExoPlayer.pause()
+            showDownloadNoticeDialog = true
+        } else {
+            showEpisodeDownloadDialog = true
+        }
+    }
 
     var subscriptions by remember { mutableStateOf(repo.getSubscriptions()) }
     var activeSubId by remember { mutableStateOf(repo.getActiveSubscriptionId()) }
@@ -1878,7 +1888,7 @@ fun TvBoxScreen(
                     showFullscreenSourcePicker = false
                     showFullscreenEpisodePicker = !showFullscreenEpisodePicker
                 },
-                onOpenDownloadDialog = { showEpisodeDownloadDialog = true },
+                onOpenDownloadDialog = { openEpisodeDownload() },
                 onOpenDownloader = onOpenDownloader,
                 onLocalErrorFallback = {
                     val curDetail = selectedDetail
@@ -2457,7 +2467,7 @@ fun TvBoxScreen(
                                     },
                                     onOpenDanmakuSearch = { showDanmakuSearchDialog = true },
                                     onOpenDanmakuStyle = { showDanmakuStyleDialog = true },
-                                    onOpenDownloadDialog = { showEpisodeDownloadDialog = true },
+                                    onOpenDownloadDialog = { openEpisodeDownload() },
                                     onOpenDownloader = onOpenDownloader,
                                     onLocalErrorFallback = {
                                         val curDetail = selectedDetail
@@ -2548,7 +2558,7 @@ fun TvBoxScreen(
                                     if (showFullscreenSourcePicker) showFullscreenSourcePicker = false
                                     else openFullscreenSourcePicker(detail)
                                 },
-                                onOpenDownloadDialog = { showEpisodeDownloadDialog = true },
+                                onOpenDownloadDialog = { openEpisodeDownload() },
                                 onOpenDownloader = onOpenDownloader,
                                     onLocalErrorFallback = {
                                         val curDetail = selectedDetail
@@ -3374,6 +3384,72 @@ fun TvBoxScreen(
         } else if (!userPaused && selectedDetail != null) {
             activeExoPlayer.playWhenReady = true
             activeExoPlayer.play()
+        }
+    }
+    if (showDownloadNoticeDialog) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = {
+                showDownloadNoticeDialog = false
+                showEpisodeDownloadDialog = true
+            }
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Text(
+                            text = "以后不再提示",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable {
+                                    TvBoxDownloadNoticePrefs.dismissForever(context)
+                                    showDownloadNoticeDialog = false
+                                    showEpisodeDownloadDialog = true
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = "离线下载提示",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "因各站点可能存在限制，建议先下载 1 集并确认可以正常离线观看后，再下载更多剧集。\n\n若当前节点下载的剧集无法观看，请尝试更换其他节点进行下载。",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            showDownloadNoticeDialog = false
+                            showEpisodeDownloadDialog = true
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    ) {
+                        Text("我已知晓", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         }
     }
     if (showEpisodeDownloadDialog && selectedDetail != null) {
@@ -7557,5 +7633,29 @@ private fun TvBoxSearchResultsPage(
                 }
             }
         }
+    }
+}
+
+
+private object TvBoxDownloadNoticePrefs {
+    @Volatile
+    private var shownThisLaunch = false
+    private const val PREF_NAME = "jools_tvbox_prefs"
+    private const val KEY_DISMISSED_FOREVER = "tvbox_download_notice_dismissed_forever"
+
+    fun shouldShow(context: android.content.Context): Boolean {
+        val prefs = context.getSharedPreferences(PREF_NAME, android.content.Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_DISMISSED_FOREVER, false) || shownThisLaunch) {
+            return false
+        }
+        shownThisLaunch = true
+        return true
+    }
+
+    fun dismissForever(context: android.content.Context) {
+        context.getSharedPreferences(PREF_NAME, android.content.Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DISMISSED_FOREVER, true)
+            .apply()
     }
 }
