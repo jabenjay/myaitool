@@ -65,7 +65,10 @@ data class DownloadTaskItem(
     val userAgent: String? = null,
     val threadCount: Int = 4,
     val vodTitle: String = "",
-    val episodeTitle: String = ""
+    val episodeTitle: String = "",
+    val siteKey: String = "",
+    val siteApi: String = "",
+    val vodId: String = ""
 )
 
 class BrowserDownloadManager(
@@ -177,7 +180,10 @@ class BrowserDownloadManager(
                     userAgent = obj.optString("userAgent", "").ifBlank { null },
                     threadCount = obj.optInt("threadCount", 4).coerceIn(1, 16),
                     vodTitle = obj.optString("vodTitle", ""),
-                    episodeTitle = obj.optString("episodeTitle", "")
+                    episodeTitle = obj.optString("episodeTitle", ""),
+                    siteKey = obj.optString("siteKey", ""),
+                    siteApi = obj.optString("siteApi", ""),
+                    vodId = obj.optString("vodId", "")
                 )
             }
         }.getOrDefault(emptyList())
@@ -206,6 +212,9 @@ class BrowserDownloadManager(
                     put("threadCount", item.threadCount)
                     put("vodTitle", item.vodTitle)
                     put("episodeTitle", item.episodeTitle)
+                    put("siteKey", item.siteKey)
+                    put("siteApi", item.siteApi)
+                    put("vodId", item.vodId)
                 }
             )
         }
@@ -251,7 +260,10 @@ class BrowserDownloadManager(
         refererUrl: String? = null,
         threadCount: Int = 4,
         vodTitle: String = "",
-        episodeTitle: String = ""
+        episodeTitle: String = "",
+        siteKey: String = "",
+        siteApi: String = "",
+        vodId: String = ""
     ): DownloadTaskItem {
         val cleanMime = mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
             ?: "application/octet-stream"
@@ -272,7 +284,10 @@ class BrowserDownloadManager(
             userAgent = userAgent,
             threadCount = threadCount.coerceIn(1, 16),
             vodTitle = vodTitle,
-            episodeTitle = episodeTitle
+            episodeTitle = episodeTitle,
+            siteKey = siteKey,
+            siteApi = siteApi,
+            vodId = vodId
         )
         updateList { listOf(item) + it }
         launchDownloadJob(item, customTreeUri)
@@ -834,7 +849,7 @@ class BrowserDownloadManager(
                             }
                         }
                         if (mapUri == null && segBytes.size > 377 && segBytes[0] != 0x47.toByte()) {
-                            val limit = minOf(segBytes.size - 377, 4096)
+                            val limit = minOf(segBytes.size - 377, 65536)
                             for (off in 1 until limit) {
                                 if (segBytes[off] == 0x47.toByte() &&
                                     segBytes[off + 188] == 0x47.toByte() &&

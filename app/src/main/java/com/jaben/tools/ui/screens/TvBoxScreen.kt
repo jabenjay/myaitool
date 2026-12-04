@@ -472,7 +472,7 @@ fun TvBoxScreen(
                 }
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
                     if (dataSpec.position == 0L) {
-                        val probeLen = 8192
+                        val probeLen = 65536
                         val probeSpec = dataSpec.buildUpon().setLength(probeLen.toLong()).build()
                         val totalLen = runCatching { inner.open(probeSpec) }.getOrDefault(-1L)
                         val probeBuf = ByteArray(probeLen)
@@ -637,7 +637,7 @@ fun TvBoxScreen(
     var fullscreenSourceCandidates by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var isLoadingFullscreenSources by remember { mutableStateOf(false) }
     var resolvedStreamUrl by remember { mutableStateOf("") }
-    val activeExoPlayer = if (selectedDetail?.item?.siteKey == "__local__" ||
+    val activeExoPlayer = if (
         resolvedStreamUrl.startsWith("file://", ignoreCase = true) ||
         resolvedStreamUrl.startsWith("content://", ignoreCase = true)
     ) localExoPlayer else sharedExoPlayer
@@ -1030,12 +1030,138 @@ fun TvBoxScreen(
         return exts.any { cleanPath.endsWith(it) || lower.contains("$it?") }
     }
 
+
+    fun normalizeEpKey(name: String): String {
+        val clean = name.trim().lowercase(Locale.ROOT)
+        val num = Regex("\\d+").find(clean)?.value?.toIntOrNull()
+        return if (num != null) "ep_$num" else clean
+    }
+
+    fun openDownloadedFolder(folderTitle: String, folderItems: List<DownloadTaskItem>, clickedIdx: Int) {
+        val valid = folderItems.filter { !it.savedUri.isNullOrBlank() }
+        val safeIdx = clickedIdx.coerceIn(0, (valid.size - 1).coerceAtLeast(0))
+        val clicked = valid.getOrNull(safeIdx) ?: return
+        val clickedUri = clicked.savedUri ?: return
+        val localEps = valid.map { d ->
+            val epLabel = d.episodeTitle.ifBlank {
+                d.fileName.substringBeforeLast('.').substringAfter('_', d.fileName.substringBeforeLast('.'))
+            }
+            VodEpisode(name = epLabel, url = d.savedUri!!)
+        }
+        val fakeVod = VodItem(
+            vodId = valid.firstNotNullOfOrNull { it.vodId.takeIf { id -> id.isNotBlank() } } ?: "local_${folderTitle.hashCode()}",
+            vodName = folderTitle,
+            vodPic = "",
+            vodRemarks = "本地已下载 (${localEps.size}集)",
+            siteKey = "__local__",
+            siteName = "本地下载"
+        )
+        val initialDetail = VodDetail(
+            item = fakeVod,
+            playLines = listOf(VodPlayLine(flag = "本地文件", episodes = localEps))
+        )
+        selectedDetail = initialDetail
+        triedLineIndices.clear()
+        triedSiteKeys.clear()
+        triedSubIds.clear()
+        sharedExoPlayer.pause()
+        sharedExoPlayer.clearMediaItems()
+        val savedPos = repo.findSavedEpisodePosition(fakeVod.vodId, folderTitle, safeIdx)
+        playEpisode(initialDetail, 0, safeIdx, savedPos)
+        if (danmakuComments.isEmpty()) {
+            val localDm = danmakuMgr.loadLocalDanmaku(clicked.fileName)
+            if (localDm.isNotEmpty()) {
+                danmakuComments = localDm
+                danmakuLabel = "本地弹幕 (${localDm.size}条)"
+            }
+        }
+
+        // Background: load online source lines & all episodes so undownloaded episodes can be streamed directly
+        scope.launch {
+            val allSites = (parsedConfig?.sites.orEmpty() + knownSitesByKey.values + TvBoxRepository.builtinDirectCmsSites)
+                .distinctBy { "${it.key}|${it.effectiveApi}" }
+            val metaItem = valid.firstOrNull { it.vodId.isNotBlank() && (it.siteKey.isNotBlank() || it.siteApi.isNotBlank()) }
+            var targetSite: TvBoxSite? = null
+            var targetVodId: String? = null
+            if (metaItem != null) {
+                targetSite = allSites.firstOrNull { it.effectiveApi == metaItem.siteApi && metaItem.siteApi.isNotBlank() }
+                    ?: allSites.firstOrNull { it.key == metaItem.siteKey && metaItem.siteKey.isNotBlank() }
+                targetVodId = metaItem.vodId
+            }
+            if (targetSite == null || targetVodId.isNullOrBlank()) {
+                val hist = repo.getWatchHistory().firstOrNull {
+                    it.siteKey != "__local__" && it.vodName.equals(folderTitle, ignoreCase = true)
+                }
+                if (hist != null) {
+                    targetSite = allSites.firstOrNull { it.effectiveApi == hist.siteApi && hist.siteApi.isNotBlank() }
+                        ?: allSites.firstOrNull { it.key == hist.siteKey }
+                    targetVodId = hist.vodId
+                }
+            }
+            var onlineDetail: VodDetail? = if (targetSite != null && !targetVodId.isNullOrBlank()) {
+                runCatching { repo.fetchVodDetail(targetSite, targetVodId) }.getOrNull()
+            } else null
+
+            if (onlineDetail == null || onlineDetail.playLines.isEmpty()) {
+                val searchSites = allSites.filter { it.isAnySupported }.take(18)
+                val candidates = runCatching {
+                    repo.searchAllSites(searchSites, folderTitle, maxThreads = 12)
+                }.getOrDefault(emptyList())
+                val bestCand = candidates.firstOrNull { it.vodName.equals(folderTitle, ignoreCase = true) }
+                    ?: candidates.firstOrNull()
+                if (bestCand != null) {
+                    val candSite = allSites.firstOrNull { it.key == bestCand.siteKey }
+                    if (candSite != null) {
+                        onlineDetail = runCatching { repo.fetchVodDetail(candSite, bestCand.vodId) }.getOrNull()
+                    }
+                }
+            }
+
+            val fetched = onlineDetail ?: return@launch
+            if (fetched.playLines.isEmpty()) return@launch
+            if (selectedDetail?.item?.vodName != folderTitle) return@launch
+
+            val localByKey = LinkedHashMap<String, VodEpisode>()
+            localEps.forEach { lep ->
+                localByKey.putIfAbsent(normalizeEpKey(lep.name), lep)
+            }
+            val usedLocalUrls = HashSet<String>()
+            val primaryOnlineEps = fetched.playLines.first().episodes
+            val mergedEps = primaryOnlineEps.map { oep ->
+                val matchedLocal = localByKey[normalizeEpKey(oep.name)]
+                if (matchedLocal != null) {
+                    usedLocalUrls.add(matchedLocal.url)
+                    VodEpisode(name = oep.name, url = matchedLocal.url)
+                } else {
+                    oep
+                }
+            }.toMutableList()
+            localEps.forEach { lep ->
+                if (lep.url !in usedLocalUrls) {
+                    mergedEps.add(lep)
+                }
+            }
+
+            val newEpIdx = mergedEps.indexOfFirst { it.url == clickedUri }.let { idx ->
+                if (idx >= 0) idx else safeIdx.coerceIn(0, (mergedEps.size - 1).coerceAtLeast(0))
+            }
+            val mergedDetail = VodDetail(
+                item = fetched.item.copy(vodRemarks = "本地已下载 (${localEps.size}/${mergedEps.size}集)"),
+                playLines = listOf(VodPlayLine(flag = "本地文件", episodes = mergedEps)) + fetched.playLines
+            )
+            selectedDetail = mergedDetail
+            if (selectedLineIndex == 0) {
+                selectedEpisodeIndex = newEpIdx
+            }
+        }
+    }
+
     fun playEpisode(detail: VodDetail, lineIdx: Int, epIdx: Int, seekMs: Long = 0L, isAutoFailover: Boolean = false) {
         triggerDailyWallBackgroundRefreshIfNeeded()
         val lines = detail.playLines
         if (lines.isEmpty()) return
         var safeLine = lineIdx.coerceIn(0, lines.lastIndex)
-        if (!isAutoFailover && lineIdx == 0 && lines.size > 1) {
+        if (!isAutoFailover && lineIdx == 0 && lines.size > 1 && lines[0].flag != "本地文件") {
             val firstEps = lines[0].episodes
             val firstUrl = firstEps.getOrNull(epIdx.coerceIn(0, (firstEps.size - 1).coerceAtLeast(0)))?.url.orEmpty()
             if (!isDirectMediaUrl(firstUrl)) {
@@ -2153,46 +2279,8 @@ fun TvBoxScreen(
                                     danmakuVersion = danmakuCacheVersion,
                                     onDanmakuSaved = { danmakuCacheVersion++ },
                                     onPlayDownloaded = { folderTitle, folderItems, clickedIdx ->
-                                        val valid = folderItems.filter { !it.savedUri.isNullOrBlank() }
-                                        val safeIdx = clickedIdx.coerceIn(0, (valid.size - 1).coerceAtLeast(0))
-                                        val clicked = valid.getOrNull(safeIdx)
-                                        if (clicked != null && !clicked.savedUri.isNullOrBlank()) {
-                                            val eps = valid.map { d ->
-                                                val epLabel = d.episodeTitle.ifBlank {
-                                                    d.fileName.substringBeforeLast('.').substringAfter('_', d.fileName.substringBeforeLast('.'))
-                                                }
-                                                VodEpisode(name = epLabel, url = d.savedUri!!)
-                                            }
-                                            val fakeVod = VodItem(
-                                                vodId = "local_${folderTitle.hashCode()}",
-                                                vodName = folderTitle,
-                                                vodPic = "",
-                                                vodRemarks = "本地已下载 (${eps.size}集)",
-                                                siteKey = "__local__",
-                                                siteName = "本地下载"
-                                            )
-                                            showDownloadsDialog = false
-                                            selectedDetail = VodDetail(
-                                                item = fakeVod,
-                                                playLines = listOf(VodPlayLine(flag = "本地文件", episodes = eps))
-                                            )
-                                            triedLineIndices.clear()
-                                            triedSiteKeys.clear()
-                                            triedSubIds.clear()
-                                            sharedExoPlayer.pause()
-                                            sharedExoPlayer.clearMediaItems()
-                                            val savedPos = repo.getWatchHistory()
-                                                .firstOrNull { it.siteKey == "__local__" && it.vodName == folderTitle && it.episodeIndex == safeIdx }
-                                                ?.positionMs ?: 0L
-                                            playEpisode(selectedDetail!!, 0, safeIdx, savedPos)
-                                            if (danmakuComments.isEmpty()) {
-                                                val localDm = danmakuMgr.loadLocalDanmaku(clicked.fileName)
-                                                if (localDm.isNotEmpty()) {
-                                                    danmakuComments = localDm
-                                                    danmakuLabel = "本地弹幕 (${localDm.size}条)"
-                                                }
-                                            }
-                                        }
+                                        showDownloadsDialog = false
+                                        openDownloadedFolder(folderTitle, folderItems, clickedIdx)
                                     },
                                     onPauseDownload = { dlItem -> dm.pauseDownload(dlItem.id) },
                                     onResumeDownload = { dlItem -> dm.resumeDownload(dlItem.id) },
@@ -2644,45 +2732,7 @@ fun TvBoxScreen(
                                 danmakuVersion = danmakuCacheVersion,
                                 onDanmakuSaved = { danmakuCacheVersion++ },
                                 onPlayDownloaded = { folderTitle, folderItems, clickedIdx ->
-                                    val valid = folderItems.filter { !it.savedUri.isNullOrBlank() }
-                                    val safeIdx = clickedIdx.coerceIn(0, (valid.size - 1).coerceAtLeast(0))
-                                    val clicked = valid.getOrNull(safeIdx)
-                                    if (clicked != null && !clicked.savedUri.isNullOrBlank()) {
-                                        val eps = valid.map { d ->
-                                            val epLabel = d.episodeTitle.ifBlank {
-                                                d.fileName.substringBeforeLast('.').substringAfter('_', d.fileName.substringBeforeLast('.'))
-                                            }
-                                            VodEpisode(name = epLabel, url = d.savedUri!!)
-                                        }
-                                        val fakeVod = VodItem(
-                                            vodId = "local_${folderTitle.hashCode()}",
-                                            vodName = folderTitle,
-                                            vodPic = "",
-                                            vodRemarks = "本地已下载 (${eps.size}集)",
-                                            siteKey = "__local__",
-                                            siteName = "本地下载"
-                                        )
-                                        selectedDetail = VodDetail(
-                                            item = fakeVod,
-                                            playLines = listOf(VodPlayLine(flag = "本地文件", episodes = eps))
-                                        )
-                                        triedLineIndices.clear()
-                                        triedSiteKeys.clear()
-                                        triedSubIds.clear()
-                                        sharedExoPlayer.pause()
-                                        sharedExoPlayer.clearMediaItems()
-                                        val savedPos = repo.getWatchHistory()
-                                            .firstOrNull { it.siteKey == "__local__" && it.vodName == folderTitle && it.episodeIndex == safeIdx }
-                                            ?.positionMs ?: 0L
-                                        playEpisode(selectedDetail!!, 0, safeIdx, savedPos)
-                                        if (danmakuComments.isEmpty()) {
-                                            val localDm = danmakuMgr.loadLocalDanmaku(clicked.fileName)
-                                            if (localDm.isNotEmpty()) {
-                                                danmakuComments = localDm
-                                                danmakuLabel = "本地弹幕 (${localDm.size}条)"
-                                            }
-                                        }
-                                    }
+                                    openDownloadedFolder(folderTitle, folderItems, clickedIdx)
                                 },
                                 onPauseDownload = { dlItem -> dm.pauseDownload(dlItem.id) },
                                 onResumeDownload = { dlItem -> dm.resumeDownload(dlItem.id) },
@@ -4730,17 +4780,25 @@ private fun TvBoxEpisodeRows(
             ) {
                 rowEps.forEach { (eIdx, ep) ->
                     val selected = eIdx == currentEpisodeIndex
+                    val isLocalCached = ep.url.startsWith("file://", ignoreCase = true) ||
+                        ep.url.startsWith("content://", ignoreCase = true)
                     Surface(
                         onClick = { onSelectEpisode(eIdx) },
                         shape = RoundedCornerShape(10.dp),
                         color = when {
                             selected -> MaterialTheme.colorScheme.primary
+                            isLocalCached && darkOverlay -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                            isLocalCached -> MaterialTheme.colorScheme.secondaryContainer
                             darkOverlay -> Color.White.copy(alpha = 0.12f)
                             else -> MaterialTheme.colorScheme.surface
                         },
                         border = if (darkOverlay) null else BorderStroke(
                             1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            when {
+                                selected -> MaterialTheme.colorScheme.primary
+                                isLocalCached -> MaterialTheme.colorScheme.secondaryContainer
+                                else -> MaterialTheme.colorScheme.outlineVariant
+                            }
                         ),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -4749,6 +4807,7 @@ private fun TvBoxEpisodeRows(
                             fontSize = 12.sp,
                             color = when {
                                 selected -> MaterialTheme.colorScheme.onPrimary
+                                isLocalCached && !darkOverlay -> MaterialTheme.colorScheme.onSecondaryContainer
                                 darkOverlay -> Color.White
                                 else -> MaterialTheme.colorScheme.onSurface
                             },
@@ -6207,7 +6266,10 @@ private fun TvBoxEpisodeDownloadDialog(
                                         customDirPath = if (showInGallery) "Download/Jools/Videos/$cleanVod" else "app_private://TvBoxVideos/$cleanVod",
                                         threadCount = downloadThreads,
                                         vodTitle = cleanVod,
-                                        episodeTitle = cleanEp
+                                        episodeTitle = cleanEp,
+                                        siteKey = detail.item.siteKey,
+                                        siteApi = detail.item.siteApi,
+                                        vodId = detail.item.vodId
                                     )
                                     if (downloadDanmaku) {
                                         if (idx == currentEpisodeIndex && currentDanmakuComments.isNotEmpty()) {
