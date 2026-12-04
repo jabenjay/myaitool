@@ -600,7 +600,7 @@ struct DownloaderView: View {
             Button {
                 if epLocalURL != nil {
                     browserDm.pendingTvBoxPlayRequest = (folderTitle, sorted, epIdx)
-                    NotificationCenter.default.post(name: .joolsOpenTool, object: JoolsToolId.tvBox)
+                    NotificationCenter.default.post(name: .joolsOpenTool, object: JoolsToolId.tvbox)
                 } else {
                     toastMsg = "本地文件已删除"
                 }
