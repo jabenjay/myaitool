@@ -2827,7 +2827,46 @@ fun BrowserScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
+                    // 设为主页
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                showMenuSheet = false
+                                val curUrl = tabs.firstOrNull { it.id == activeTabId }?.url.orEmpty().trim()
+                                if (curUrl.isNotBlank() && curUrl != BLANK_TAB_URL && (curUrl.startsWith("http://") || curUrl.startsWith("https://"))) {
+                                    onSetHomeUrl(curUrl)
+                                    Toast.makeText(context, "已将当前页设为默认主页", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "请先打开要设为主页的网页", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .padding(vertical = 10.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.size(46.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Home,
+                                    contentDescription = "设为主页",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "设为主页",
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }
@@ -2912,6 +2951,22 @@ fun BrowserScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    val isCurrentHome = bItem.url.trim().removeSuffix("/")
+                                        .equals(homeUrl.trim().removeSuffix("/"), ignoreCase = true)
+                                    IconButton(
+                                        onClick = {
+                                            onSetHomeUrl(bItem.url)
+                                            Toast.makeText(context, "已设为默认主页", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isCurrentHome) Icons.Rounded.Home else Icons.Outlined.Home,
+                                            contentDescription = "设为主页",
+                                            tint = if (isCurrentHome) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(17.dp)
                                         )
                                     }
                                     IconButton(
