@@ -81,6 +81,25 @@ class BrowserDownloadManager(
     private val pendingQueue = mutableListOf<Pair<String, android.net.Uri?>>()
     private val queueLock = Any()
 
+    private val permissiveSslFactory: javax.net.ssl.SSLSocketFactory? by lazy {
+        runCatching {
+            val tm = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+                override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+            })
+            val sc = javax.net.ssl.SSLContext.getInstance("TLS")
+            sc.init(null, tm, java.security.SecureRandom())
+            sc.socketFactory
+        }.getOrNull()
+    }
+    private val permissiveHostVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+
+    init {
+        System.setProperty("http.keepAlive", "true")
+        System.setProperty("http.maxConnections", "32")
+    }
+
     fun getMaxConcurrentDownloads(): Int {
         return context.getSharedPreferences("jools_dl_prefs", Context.MODE_PRIVATE)
             .getInt("browser_max_concurrent_downloads", 3)
@@ -474,6 +493,17 @@ class BrowserDownloadManager(
                     }
                     if (!isActive) throw CancellationException("Cancelled")
                     partFile.copyTo(tempFile, overwrite = true)
+                    if (isVideoWanted && tempFile.length() < 64 * 1024L) {
+                        val headBytes = tempFile.inputStream().use { ins ->
+                            val b = ByteArray(512)
+                            val n = ins.read(b)
+                            if (n > 0) String(b, 0, n, Charsets.UTF_8).trimStart().lowercase() else ""
+                        }
+                        if (tempFile.length() < 8 * 1024L || headBytes.startsWith("<!doctype") || headBytes.startsWith("<html") || headBytes.startsWith("<?xml") || headBytes.startsWith("{")) {
+                            runCatching { partFile.delete() }
+                            throw IllegalStateException("服务器返回了无效视频文件（仅 ${tempFile.length()} 字节）")
+                        }
+                    }
                 }
 
                 if (!isActive) throw CancellationException("Cancelled")
@@ -602,8 +632,12 @@ class BrowserDownloadManager(
         while (redirects < 6) {
             val u = URL(currentUrl)
             val c = (if (proxy != null) u.openConnection(proxy) else u.openConnection()) as HttpURLConnection
-            c.connectTimeout = 12_000
-            c.readTimeout = 20_000
+            if (c is javax.net.ssl.HttpsURLConnection) {
+                permissiveSslFactory?.let { c.sslSocketFactory = it }
+                c.hostnameVerifier = permissiveHostVerifier
+            }
+            c.connectTimeout = 10_000
+            c.readTimeout = 15_000
             c.setRequestProperty("Connection", "keep-alive")
             c.setRequestProperty("Accept-Encoding", "identity")
             c.instanceFollowRedirects = false
@@ -840,7 +874,11 @@ class BrowserDownloadManager(
             downloadedBytes.addAndGet(initFile.length())
         }
 
-        val sem = Semaphore(threads.coerceIn(1, 16))
+        val failedCount = AtomicInteger(0)
+        val validCount = AtomicInteger(0)
+        val maxAllowedFailures = maxOf(2, totalSegs / 50)
+        val effThreads = if (threads <= 8) 16 else threads.coerceIn(1, 24)
+        val sem = Semaphore(effThreads)
         segments.mapIndexed { idx, seg ->
             async(Dispatchers.IO) {
                 sem.withPermit {
@@ -848,54 +886,90 @@ class BrowserDownloadManager(
                     val segFile = File(segDir, "seg_${idx.toString().padStart(6, '0')}.bin")
                     val existingSize = if (segFile.exists() && segFile.length() > 0L) segFile.length() else 0L
                     val segSize = if (existingSize > 0L) {
+                        validCount.incrementAndGet()
                         existingSize
                     } else {
-                        var segBytes = fetchBytes(seg.url, userAgent, refererUrl, proxy)
-                        if (seg.keyUri != null) {
-                            val keyBytes = keyCache.getOrPut(seg.keyUri) {
-                                fetchBytes(seg.keyUri, userAgent, refererUrl, proxy)
-                            }
-                            if (keyBytes.size == 16) {
-                                val iv = buildHlsIv(seg.keyIvHex, seg.seq)
-                                val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
-                                segBytes = cipher.doFinal(segBytes)
+                        var segBytes: ByteArray? = null
+                        var lastSegErr: Throwable? = null
+                        for (attempt in 0 until 3) {
+                            if (!isActiveCheck()) throw CancellationException("Cancelled")
+                            try {
+                                segBytes = fetchBytes(seg.url, userAgent, refererUrl, proxy)
+                                break
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                lastSegErr = e
+                                if (attempt < 2) kotlinx.coroutines.delay(300L * (attempt + 1))
                             }
                         }
-                        if (mapUri == null) {
-                            if (segBytes.size > 377 &&
-                                !(segBytes[0] == 0x47.toByte() && segBytes[188] == 0x47.toByte() && segBytes[376] == 0x47.toByte())
-                            ) {
-                                var foundTsOff = -1
-                                val limit = minOf(segBytes.size - 377, 524288)
-                                for (off in 1 until limit) {
-                                    if (segBytes[off] == 0x47.toByte() &&
-                                        segBytes[off + 188] == 0x47.toByte() &&
-                                        segBytes[off + 376] == 0x47.toByte() &&
-                                        (off + 564 >= segBytes.size || segBytes[off + 564] == 0x47.toByte())
-                                    ) {
-                                        foundTsOff = off
-                                        break
+                        if (segBytes == null) {
+                            val fails = failedCount.incrementAndGet()
+                            if (fails > maxAllowedFailures) {
+                                throw (lastSegErr ?: IllegalStateException("分片 #$idx 下载失败"))
+                            }
+                            0L
+                        } else {
+                            var processed = segBytes
+                            if (seg.keyUri != null) {
+                                val keyBytes = keyCache.getOrPut(seg.keyUri) {
+                                    var kb: ByteArray? = null
+                                    var kErr: Throwable? = null
+                                    for (ka in 0 until 3) {
+                                        try {
+                                            kb = fetchBytes(seg.keyUri, userAgent, refererUrl, proxy)
+                                            break
+                                        } catch (e: Throwable) {
+                                            kErr = e
+                                            if (ka < 2) kotlinx.coroutines.delay(250L)
+                                        }
+                                    }
+                                    kb ?: throw (kErr ?: IllegalStateException("密钥获取失败"))
+                                }
+                                if (keyBytes.size == 16) {
+                                    val iv = buildHlsIv(seg.keyIvHex, seg.seq)
+                                    val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
+                                    processed = cipher.doFinal(processed)
+                                }
+                            }
+                            if (mapUri == null) {
+                                if (processed.size > 377 &&
+                                    !(processed[0] == 0x47.toByte() && processed[188] == 0x47.toByte() && processed[376] == 0x47.toByte())
+                                ) {
+                                    var foundTsOff = -1
+                                    val limit = minOf(processed.size - 377, 524288)
+                                    for (off in 1 until limit) {
+                                        if (processed[off] == 0x47.toByte() &&
+                                            processed[off + 188] == 0x47.toByte() &&
+                                            processed[off + 376] == 0x47.toByte() &&
+                                            (off + 564 >= processed.size || processed[off + 564] == 0x47.toByte())
+                                        ) {
+                                            foundTsOff = off
+                                            break
+                                        }
+                                    }
+                                    if (foundTsOff > 0) {
+                                        processed = processed.copyOfRange(foundTsOff, processed.size)
+                                    } else {
+                                        val hexHead = processed.take(16).joinToString(" ") { "%02X".format(it) }
+                                        AppLogManager.log("DOWNLOAD", "跳过非TS分片#$idx len=${processed.size} head=$hexHead")
+                                        processed = ByteArray(0)
                                     }
                                 }
-                                if (foundTsOff > 0) {
-                                    segBytes = segBytes.copyOfRange(foundTsOff, segBytes.size)
-                                } else {
-                                    val hexHead = segBytes.take(16).joinToString(" ") { "%02X".format(it) }
-                                    AppLogManager.log("DOWNLOAD", "跳过非TS分片#$idx len=${segBytes.size} head=$hexHead")
-                                    segBytes = ByteArray(0)
-                                }
                             }
+                            if (processed.isNotEmpty()) {
+                                segFile.writeBytes(processed)
+                                validCount.incrementAndGet()
+                            }
+                            processed.size.toLong()
                         }
-                        if (segBytes.isNotEmpty()) {
-                            segFile.writeBytes(segBytes)
-                        }
-                        segBytes.size.toLong()
                     }
                     val curBytes = downloadedBytes.addAndGet(segSize)
                     val curDone = doneCount.incrementAndGet()
                     if (updateProgress) {
-                        val estTotal = ((curBytes.toDouble() / curDone.toDouble()) * totalSegs).toLong()
+                        val avg = if (curDone > 0) curBytes.toDouble() / curDone.toDouble() else 0.0
+                        val estTotal = (avg * totalSegs).toLong()
                         updateItem(taskId) {
                             it.copy(
                                 downloadedBytes = curBytes,
@@ -920,6 +994,10 @@ class BrowserDownloadManager(
                     segFile.inputStream().use { it.copyTo(out) }
                 }
             }
+        }
+        if (validCount.get() == 0 || outFile.length() < 32 * 1024L) {
+            runCatching { outFile.delete() }
+            throw IllegalStateException("未获取到有效视频分片（链接可能已失效或受防盗链限制）")
         }
         mapUri != null
     }

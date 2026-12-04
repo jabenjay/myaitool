@@ -1,5 +1,5 @@
 # Android 更新日志
 
-- 修复安卓端拖动进度条回弹及横屏切换半屏时进度回退的问题：
-  - 为 `doSeekTo` 增加 1.2 秒异步定位保护期（`seekHoldUntilMs`），防止 `seekTo` 尚未完成前 200ms 轮询读取到旧进度将进度条拉回原位；原生 `MediaPlayer` 定位方式升级为精确 `SEEK_CLOSEST`。
-  - 在 `doSeekTo`、`doPause` 及原生 `MediaPlayer` 释放前立即同步最新播放位置至 `initialSeekMs`，并将 `useNativeForUrl` 状态提升至详情页层级，彻底消除全屏/半屏切换时进度回退或重新等待缓冲的问题。
+- 修复安卓端部分在线影视源播放报错（403 / `unexpected end of stream`）并优化本地容器直读：
+  - 将 `sharedExoPlayer` 在线数据源升级为基于 `OkHttpClient` 的自定义 `BaseDataSource`，支持宽松 TLS 证书校验、15 秒短连接保活池、失败自动重试以及自动附加 `Referer` / `Origin` 请求头，解决光速/非凡等片源 403 防盗链及长连接复用断开报错。
+  - 为 `localExoPlayer` 跳过 `.mp4`/`.mkv`/`.mov` 等标准容器的前导探测逻辑，直接由原生 `DefaultDataSource` 零额外开销读取（旧版转封装受损的 `.mp4` 需删除后重新下载 `.ts` 原流即可满帧流畅播放）。

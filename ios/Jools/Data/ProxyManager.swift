@@ -123,23 +123,27 @@ final class ProxyManager: ObservableObject {
         }
     }
 
-    nonisolated static func makeDownloadSession(proxyDict: [AnyHashable: Any]? = nil, timeoutSec: TimeInterval = 20) -> URLSession {
+    nonisolated static func makeDownloadSession(
+        proxyDict: [AnyHashable: Any]? = nil,
+        timeoutSec: TimeInterval = 15,
+        resourceTimeoutSec: TimeInterval = 3600
+    ) -> URLSession {
         let cfg = URLSessionConfiguration.default
-        cfg.httpMaximumConnectionsPerHost = 24
+        cfg.httpMaximumConnectionsPerHost = 32
         cfg.httpShouldUsePipelining = true
         cfg.networkServiceType = .responsiveData
         cfg.urlCache = nil
-        cfg.waitsForConnectivity = true
+        cfg.waitsForConnectivity = false
         cfg.allowsCellularAccess = true
         cfg.allowsExpensiveNetworkAccess = true
         cfg.allowsConstrainedNetworkAccess = true
         cfg.timeoutIntervalForRequest = timeoutSec
-        cfg.timeoutIntervalForResource = 3600
+        cfg.timeoutIntervalForResource = resourceTimeoutSec
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         if let proxyDict, !proxyDict.isEmpty {
             cfg.connectionProxyDictionary = proxyDict
         }
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: PermissiveDownloadTrustDelegate.shared, delegateQueue: nil)
     }
 }
 
@@ -292,5 +296,22 @@ final class BackgroundChunkStream: NSObject, @unchecked Sendable {
             }
         }
         task = nil
+    }
+}
+
+
+private final class PermissiveDownloadTrustDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+    static let shared = PermissiveDownloadTrustDelegate()
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.performDefaultHandling, nil)
+        }
     }
 }

@@ -1,7 +1,5 @@
 import SwiftUI
 import UniformTypeIdentifiers
-import AVKit
-import AVFoundation
 
 struct DownloaderView: View {
     @ObservedObject var prefs: AppPreferences
@@ -34,7 +32,6 @@ struct DownloaderView: View {
     @State private var aria2SecretInput = ""
     @State private var maxConcurrentDownloads: Int = UniversalDownloaderEngine.shared.maxConcurrentDownloads
     @State private var shareFileURL: URL? = nil
-    @State private var playingVideoURL: URL? = nil
     @State private var toastMsg: String? = nil
     @State private var isSelectionMode = false
     @State private var isInputCardCollapsed = false
@@ -161,13 +158,7 @@ struct DownloaderView: View {
         )) { item in
             DownloaderActivitySheet(activityItems: [item.url])
         }
-        .fullScreenCover(item: Binding(
-            get: { playingVideoURL.map { IdentifiableURL(url: $0) } },
-            set: { if $0 == nil { playingVideoURL = nil } }
-        )) { item in
-            DownloaderAVPlayerSheet(url: item.url)
-                .ignoresSafeArea()
-        }
+
         .alert(toastMsg ?? "", isPresented: Binding(get: { toastMsg != nil }, set: { if !$0 { toastMsg = nil } })) {
             Button("确定", role: .cancel) {}
         }
@@ -494,20 +485,6 @@ struct DownloaderView: View {
         }
     }
 
-    private func playLocalVideo(url: URL) {
-        if url.pathExtension.lowercased() == "ts" {
-            Task {
-                if let hlsURL = await LocalTsHlsServer.shared.url(for: url) {
-                    await MainActor.run { playingVideoURL = hlsURL }
-                } else {
-                    await MainActor.run { playingVideoURL = url }
-                }
-            }
-        } else {
-            playingVideoURL = url
-        }
-    }
-
     private func browserVideoActiveRow(_ vItem: BrowserDownloadItem) -> some View {
         let pct = vItem.totalBytes > 0 ? min(100, Int((Double(vItem.downloadedBytes) / Double(vItem.totalBytes)) * 100)) : 0
         let title = (!vItem.vodTitle.isEmpty && !vItem.episodeTitle.isEmpty)
@@ -600,15 +577,16 @@ struct DownloaderView: View {
             .buttonStyle(.plain)
 
             if isExp {
-                ForEach(sorted) { epItem in
+                ForEach(Array(sorted.enumerated()), id: \.element.id) { epIdx, epItem in
                     let _ = fileCheckTick
                     let epLocalURL = browserDm.localFileURL(for: epItem)
                     let isEpDeleted = epLocalURL == nil
                     let epSz = ByteCountFormatter.string(fromByteCount: max(epItem.totalBytes, epItem.downloadedBytes), countStyle: .file)
                     HStack(spacing: 12) {
                         Button {
-                            if let u = epLocalURL {
-                                playLocalVideo(url: u)
+                            if epLocalURL != nil {
+                                browserDm.pendingTvBoxPlayRequest = (title, sorted, epIdx)
+                                NotificationCenter.default.post(name: .joolsOpenTool, object: JoolsToolId.tvBox)
                             } else {
                                 toastMsg = "本地文件已删除"
                             }
@@ -919,26 +897,4 @@ private struct DownloaderActivitySheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-
-private struct DownloaderAVPlayerSheet: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        let vc = AVPlayerViewController()
-        let player = AVPlayer(url: url)
-        vc.player = player
-        vc.allowsPictureInPicturePlayback = true
-        player.play()
-        return vc
-    }
-
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
-
-    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
-        uiViewController.player?.pause()
-        uiViewController.player = nil
-    }
 }

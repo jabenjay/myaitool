@@ -572,7 +572,7 @@ struct BuiltInVideoPlayerView: View {
             let lockMask: UIInterfaceOrientationMask = landscape ? .landscape : .portrait
             OrientationManager.shared.apply(mask: lockMask, preferred: target)
         } else {
-            OrientationManager.shared.apply(mask: .allButUpsideDown, preferred: .portrait)
+            OrientationManager.shared.restoreDefault()
         }
     }
 

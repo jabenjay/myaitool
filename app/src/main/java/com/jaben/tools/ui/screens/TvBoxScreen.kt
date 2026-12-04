@@ -436,12 +436,121 @@ fun TvBoxScreen(
     val repo = remember { TvBoxRepository(context) }
     val danmakuMgr = remember { TvBoxDanmakuManager(context) }
     val sharedExoPlayer = remember {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-            .setAllowCrossProtocolRedirects(true)
-            .setKeepPostFor302Redirects(true)
-            .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(12_000)
+        val sslFactory = runCatching {
+            val tm = arrayOf<javax.net.ssl.TrustManager>(object : javax.net.ssl.X509TrustManager {
+                override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+            })
+            val sc = javax.net.ssl.SSLContext.getInstance("TLS")
+            sc.init(null, tm, java.security.SecureRandom())
+            sc.socketFactory
+        }.getOrNull()
+        val okClientBuilder = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectionPool(okhttp3.ConnectionPool(16, 15, java.util.concurrent.TimeUnit.SECONDS))
+            .hostnameVerifier { _, _ -> true }
+        if (sslFactory != null) {
+            val tm = object : javax.net.ssl.X509TrustManager {
+                override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
+                override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+            }
+            okClientBuilder.sslSocketFactory(sslFactory, tm)
+        }
+        val okClient = okClientBuilder.build()
+        val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        val httpFactory = androidx.media3.datasource.DataSource.Factory {
+            object : androidx.media3.datasource.BaseDataSource(true) {
+                private var response: okhttp3.Response? = null
+                private var stream: java.io.InputStream? = null
+                private var openedUri: android.net.Uri? = null
+                private var bytesRemaining: Long = 0L
+
+                override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                    transferInitializing(dataSpec)
+                    val urlStr = dataSpec.uri.toString()
+                    val reqBuilder = okhttp3.Request.Builder()
+                        .url(urlStr)
+                        .header("User-Agent", ua)
+                        .header("Accept", "*/*")
+                    runCatching {
+                        val u = java.net.URL(urlStr)
+                        val origin = "${u.protocol}://${u.authority}"
+                        reqBuilder.header("Referer", "$origin/")
+                        reqBuilder.header("Origin", origin)
+                    }
+                    dataSpec.httpRequestHeaders.forEach { (k, v) ->
+                        reqBuilder.header(k, v)
+                    }
+                    if (dataSpec.position > 0L || dataSpec.length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                        val end = if (dataSpec.length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                            (dataSpec.position + dataSpec.length - 1).toString()
+                        } else ""
+                        reqBuilder.header("Range", "bytes=${dataSpec.position}-$end")
+                    }
+                    val resp = okClient.newCall(reqBuilder.build()).execute()
+                    response = resp
+                    if (!resp.isSuccessful) {
+                        val code = resp.code
+                        resp.close()
+                        throw androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+                            code,
+                            resp.message,
+                            null,
+                            resp.headers.toMultimap(),
+                            dataSpec,
+                            ByteArray(0)
+                        )
+                    }
+                    val body = resp.body ?: throw java.io.IOException("Empty body")
+                    stream = body.byteStream()
+                    openedUri = dataSpec.uri
+                    val contentLen = body.contentLength()
+                    bytesRemaining = if (dataSpec.length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                        dataSpec.length
+                    } else if (contentLen >= 0L) {
+                        contentLen
+                    } else {
+                        androidx.media3.common.C.LENGTH_UNSET.toLong()
+                    }
+                    transferStarted(dataSpec)
+                    return bytesRemaining
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (length == 0) return 0
+                    if (bytesRemaining == 0L) return androidx.media3.common.C.RESULT_END_OF_INPUT
+                    val toRead = if (bytesRemaining == androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                        length
+                    } else {
+                        minOf(length.toLong(), bytesRemaining).toInt()
+                    }
+                    val n = stream?.read(buffer, offset, toRead) ?: -1
+                    if (n == -1) return androidx.media3.common.C.RESULT_END_OF_INPUT
+                    if (bytesRemaining != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                        bytesRemaining -= n
+                    }
+                    bytesTransferred(n)
+                    return n
+                }
+
+                override fun getUri(): android.net.Uri? = openedUri
+
+                override fun close() {
+                    openedUri = null
+                    runCatching { stream?.close() }
+                    runCatching { response?.close() }
+                    stream = null
+                    response = null
+                    transferEnded()
+                }
+            }
+        }
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
@@ -477,6 +586,13 @@ fun TvBoxScreen(
                     inner.addTransferListener(transferListener)
                 }
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                    val uriLower = dataSpec.uri.toString().lowercase()
+                    val isDirectContainer = uriLower.endsWith(".mp4") || uriLower.endsWith(".mkv") ||
+                        uriLower.endsWith(".mov") || uriLower.endsWith(".m4v") ||
+                        uriLower.endsWith(".webm") || uriLower.endsWith(".flv")
+                    if (isDirectContainer) {
+                        return inner.open(dataSpec)
+                    }
                     if (dataSpec.position == 0L) {
                         val quickLen = 512
                         val quickBuf = ByteArray(quickLen)

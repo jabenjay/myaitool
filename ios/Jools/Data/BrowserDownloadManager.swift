@@ -113,6 +113,8 @@ final class BrowserDownloadManager: ObservableObject {
     static let shared = BrowserDownloadManager()
 
     @Published var items: [BrowserDownloadItem] = []
+    var pendingTvBoxPlayRequest: (folderTitle: String, items: [BrowserDownloadItem], clickedIndex: Int)? = nil
+    var pendingTvBoxPlayRequest: (folderTitle: String, items: [BrowserDownloadItem], clickedIndex: Int)? = nil
 
     private let fm = FileManager.default
     private var downloadsDir: URL {
@@ -121,7 +123,8 @@ final class BrowserDownloadManager: ObservableObject {
     }
     private var metaURL: URL { downloadsDir.appendingPathComponent("downloads_meta.json") }
     private var activeTasks: [String: Task<Void, Never>] = [:]
-    nonisolated private let dlSession: URLSession = ProxyManager.makeDownloadSession()
+    nonisolated private let dlSession: URLSession = ProxyManager.makeDownloadSession(timeoutSec: 15, resourceTimeoutSec: 3600)
+    nonisolated private let hlsSession: URLSession = ProxyManager.makeDownloadSession(timeoutSec: 12, resourceTimeoutSec: 35)
     private var pendingQueue: [(String, URL?)] = []
 
     var maxConcurrentDownloads: Int {
@@ -639,8 +642,8 @@ final class BrowserDownloadManager: ObservableObject {
         activeTasks[id] = task
     }
 
-    private func fetchHlsData(url: URL, refererUrl: String?) async throws -> Data {
-        var req = URLRequest(url: url, timeoutInterval: 45)
+    nonisolated private func fetchHlsData(url: URL, refererUrl: String?) async throws -> Data {
+        var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
         if let ref = refererUrl, !ref.isEmpty {
             req.setValue(ref, forHTTPHeaderField: "Referer")
@@ -649,7 +652,7 @@ final class BrowserDownloadManager: ObservableObject {
                 req.setValue("\(scheme)://\(host)\(portStr)", forHTTPHeaderField: "Origin")
             }
         }
-        let (data, resp) = try await dlSession.data(for: req)
+        let (data, resp) = try await hlsSession.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NSError(domain: "JoolsDownload", code: http.statusCode, userInfo: [
                 NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"
@@ -883,44 +886,72 @@ final class BrowserDownloadManager: ObservableObject {
             totalDownloaded += (try? fm.attributesOfItem(atPath: initFile.path)[.size] as? NSNumber)?.int64Value ?? 0
         }
 
-        // Pre-fetch unique keys once so concurrent workers don't duplicate key fetches
+        // Pre-fetch unique keys with 3x retry
         var keyCache: [URL: Data] = [:]
         for seg in segments {
             if let kUrl = seg.keyUri, keyCache[kUrl] == nil {
-                if let fetched = try? await fetchHlsData(url: kUrl, refererUrl: refererUrl) {
-                    keyCache[kUrl] = fetched
+                var fetchedKey: Data? = nil
+                for ka in 0..<3 {
+                    if let d = try? await fetchHlsData(url: kUrl, refererUrl: refererUrl), !d.isEmpty {
+                        fetchedKey = d
+                        break
+                    }
+                    if ka < 2 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                }
+                if let fetchedKey {
+                    keyCache[kUrl] = fetchedKey
                 }
             }
         }
 
-        let maxConcurrent = max(1, min(16, threads))
+        let maxConcurrent = threads <= 8 ? 16 : max(1, min(24, threads))
+        let maxAllowedFailures = max(2, totalCount / 50)
         var doneCount = 0
+        var validSegCount = 0
+        var failedSegCount = 0
         var nextIdx = 0
         let localKeyCache = keyCache
         let destName = destURL.lastPathComponent
 
-        try await withThrowingTaskGroup(of: Int64.self) { (group: inout ThrowingTaskGroup<Int64, Error>) in
+        try await withThrowingTaskGroup(of: (Int64, Bool).self) { (group: inout ThrowingTaskGroup<(Int64, Bool), Error>) in
             let initialCount = min(maxConcurrent, segments.count)
             while nextIdx < initialCount {
                 let seg = segments[nextIdx]
                 let segURL = segDir.appendingPathComponent(String(format: "seg_%06d.bin", nextIdx))
                 let keyData = seg.keyUri.flatMap { localKeyCache[$0] }
                 group.addTask {
-                    try await self.downloadOneHlsSegment(
-                        segUrl: seg.url,
-                        seq: seg.seq,
-                        ivHex: seg.ivHex,
-                        keyData: keyData,
-                        refererUrl: refererUrl,
-                        segURL: segURL
-                    )
+                    do {
+                        let sz = try await self.downloadOneHlsSegment(
+                            segUrl: seg.url,
+                            seq: seg.seq,
+                            ivHex: seg.ivHex,
+                            keyData: keyData,
+                            refererUrl: refererUrl,
+                            segURL: segURL
+                        )
+                        return (sz, true)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        return (0, false)
+                    }
                 }
                 nextIdx += 1
             }
 
-            for try await segSize in group {
+            for try await (segSize, ok) in group {
                 if Task.isCancelled { throw CancellationError() }
                 doneCount += 1
+                if ok && segSize > 0 {
+                    validSegCount += 1
+                } else if !ok {
+                    failedSegCount += 1
+                    if failedSegCount > maxAllowedFailures {
+                        throw NSError(domain: "JoolsDownload", code: -10, userInfo: [
+                            NSLocalizedDescriptionKey: "多个视频分片下载失败，请检查网络或切换播放源"
+                        ])
+                    }
+                }
                 totalDownloaded += segSize
                 if reportProgress {
                     let avgBytes: Double = Double(totalDownloaded) / Double(max(1, doneCount))
@@ -933,14 +964,21 @@ final class BrowserDownloadManager: ObservableObject {
                     let segURL = segDir.appendingPathComponent(String(format: "seg_%06d.bin", nextIdx))
                     let keyData = seg.keyUri.flatMap { localKeyCache[$0] }
                     group.addTask {
-                        try await self.downloadOneHlsSegment(
-                            segUrl: seg.url,
-                            seq: seg.seq,
-                            ivHex: seg.ivHex,
-                            keyData: keyData,
-                            refererUrl: refererUrl,
-                            segURL: segURL
-                        )
+                        do {
+                            let sz = try await self.downloadOneHlsSegment(
+                                segUrl: seg.url,
+                                seq: seg.seq,
+                                ivHex: seg.ivHex,
+                                keyData: keyData,
+                                refererUrl: refererUrl,
+                                segURL: segURL
+                            )
+                            return (sz, true)
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            return (0, false)
+                        }
                     }
                     nextIdx += 1
                 }
@@ -955,12 +993,21 @@ final class BrowserDownloadManager: ObservableObject {
         if mapUri != nil, let initData = try? Data(contentsOf: initFile) {
             try handle.write(contentsOf: initData)
         }
+        var mergedBytes: Int64 = 0
         for idx in 0..<segments.count {
             if Task.isCancelled { throw CancellationError() }
             let segURL = segDir.appendingPathComponent(String(format: "seg_%06d.bin", idx))
             if let data = try? Data(contentsOf: segURL) {
                 try handle.write(contentsOf: data)
+                mergedBytes += Int64(data.count)
             }
+        }
+        if validSegCount == 0 || mergedBytes < 32 * 1024 {
+            try? handle.close()
+            try? fm.removeItem(at: destURL)
+            throw NSError(domain: "JoolsDownload", code: -11, userInfo: [
+                NSLocalizedDescriptionKey: "未获取到有效视频分片（链接可能已失效或受防盗链限制）"
+            ])
         }
 
         return mapUri != nil
@@ -981,7 +1028,25 @@ final class BrowserDownloadManager: ObservableObject {
            szNum.int64Value > 0 {
             return szNum.int64Value
         }
-        var segData = try await fetchHlsData(url: segUrl, refererUrl: refererUrl)
+        var segDataOpt: Data? = nil
+        var lastSegErr: Error? = nil
+        for attempt in 0..<3 {
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                segDataOpt = try await fetchHlsData(url: segUrl, refererUrl: refererUrl)
+                break
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastSegErr = error
+                if attempt < 2 {
+                    try? await Task.sleep(nanoseconds: UInt64(300_000_000 * (attempt + 1)))
+                }
+            }
+        }
+        guard var segData = segDataOpt else {
+            throw (lastSegErr ?? NSError(domain: "JoolsDownload", code: -12, userInfo: [NSLocalizedDescriptionKey: "分片下载超时"]))
+        }
         if let keyData {
             let iv = buildHlsIvData(ivHex: ivHex, seq: seq)
             if let dec = decryptAes128Cbc(data: segData, key: keyData, iv: iv) {
@@ -1035,7 +1100,7 @@ final class BrowserDownloadManager: ObservableObject {
     private func remuxTsToMp4(tsURL: URL, mp4URL: URL) async -> Bool {
         let asset = AVURLAsset(url: tsURL)
         let srcAudioCount = (try? await asset.loadTracks(withMediaType: .audio).count) ?? 0
-        let presets = [AVAssetExportPresetPassthrough, AVAssetExportPresetHighestQuality]
+        let presets = [AVAssetExportPresetPassthrough]
         for preset in presets {
             guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
             guard exporter.supportedFileTypes.contains(.mp4) else { continue }

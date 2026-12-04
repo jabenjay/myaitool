@@ -451,6 +451,10 @@ struct TvBoxView: View {
     }
 
     private func handleOnAppear() {
+        if let req = downloadMgr.pendingTvBoxPlayRequest {
+            downloadMgr.pendingTvBoxPlayRequest = nil
+            playDownloadedFolder(folderTitle: req.folderTitle, folderItems: req.items, clickedIndex: req.clickedIndex)
+        }
         if parsedConfig == nil {
             let active = repo.subscriptions.first(where: { $0.id == repo.activeSubscriptionId }) ?? repo.subscriptions.first
             if let active {
@@ -469,7 +473,7 @@ struct TvBoxView: View {
     private func handleOnDisappear() {
         stopLongPressSeek()
         player.pause()
-        OrientationManager.shared.apply(mask: .allButUpsideDown, preferred: .portrait)
+        OrientationManager.shared.restoreDefault()
     }
 
     private func handleFullscreenChange(_ fs: Bool) {
@@ -478,7 +482,7 @@ struct TvBoxView: View {
             OrientationManager.shared.apply(mask: .landscape, preferred: .landscapeRight)
         } else {
             stopLongPressSeek()
-            OrientationManager.shared.apply(mask: .allButUpsideDown, preferred: .portrait)
+            OrientationManager.shared.restoreDefault()
         }
         if wasPlaying {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
@@ -772,19 +776,6 @@ struct TvBoxView: View {
                         }
                     }
 
-                    if !categories.isEmpty {
-                        Section("分类") {
-                            ForEach(orderedCategories) { cat in
-                                Button {
-                                    selectCategory(cat)
-                                } label: {
-                                    Text(cat.typeName)
-                                        .font(.system(size: 13.5))
-                                        .foregroundColor(selectedCategoryId == cat.typeId ? .accentColor : .primary)
-                                }
-                            }
-                        }
-                    }
                 }
                 .listStyle(.sidebar)
                 .frame(width: 240)
@@ -842,7 +833,29 @@ struct TvBoxView: View {
                         .clipShape(Capsule())
                         .contentShape(Rectangle())
                     }
-                    Spacer()
+                    if isIPadWide && !categories.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(orderedCategories) { c in
+                                    Button {
+                                        selectCategory(c)
+                                    } label: {
+                                        Text(c.typeName)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(selectedCategoryId == c.typeId ? Color.accentColor.opacity(0.18) : Color(.secondarySystemBackground))
+                                            .foregroundColor(selectedCategoryId == c.typeId ? .accentColor : .primary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer()
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 6)

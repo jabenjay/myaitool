@@ -156,7 +156,7 @@ final class QuickActionManager {
 
 final class OrientationManager {
     static let shared = OrientationManager()
-    var mask: UIInterfaceOrientationMask = .allButUpsideDown
+    var mask: UIInterfaceOrientationMask = UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
 
     func apply(mask: UIInterfaceOrientationMask, preferred: UIInterfaceOrientationMask? = nil) {
         self.mask = mask
@@ -168,6 +168,15 @@ final class OrientationManager {
             if let target = preferred {
                 scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in }
             }
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+    }
+
+    func restoreDefault() {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            apply(mask: .all, preferred: nil)
+        } else {
+            apply(mask: .allButUpsideDown, preferred: .portrait)
         }
     }
 }
