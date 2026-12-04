@@ -477,6 +477,7 @@ fun ToolboxHomeScreen(
             SmoothCollapsingHeader(
                 title = if (isEditMode) "编辑主页" else "Jools",
                 collapseProgress = headerState.progress,
+                subtitleFullWidth = true,
                 subtitleContent = {
                     if (isEditMode) {
                         Text(
@@ -524,7 +525,7 @@ fun ToolboxHomeScreen(
                             val textMeasurer = rememberTextMeasurer()
                             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                                 val density = androidx.compose.ui.platform.LocalDensity.current
-                                val availTextPx = with(density) { (maxWidth - 28.dp).coerceAtLeast(40.dp).toPx() }
+                                val availTextPx = with(density) { (maxWidth - (if (weatherLocations.size > 1) 66.dp else 30.dp)).coerceAtLeast(40.dp).toPx() }
                                 val label = if (w != null) {
                                     val today = w.days.firstOrNull()
                                     val tempRange = if (today != null) "${today.minC}~${today.maxC}°C" else "${w.tempC}°C"

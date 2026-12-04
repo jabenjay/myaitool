@@ -190,6 +190,15 @@ struct TvBoxView: View {
         )
     }
 
+    private func normalizeEpKey(_ name: String) -> String {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let range = clean.range(of: "\\d+", options: .regularExpression),
+           let num = Int(clean[range]) {
+            return "ep_\(num)"
+        }
+        return clean
+    }
+
     private func playDownloadedFolder(folderTitle: String, folderItems: [BrowserDownloadItem], clickedIndex: Int) {
         var validPairs: [(item: BrowserDownloadItem, url: URL)] = []
         for it in folderItems {
@@ -201,17 +210,19 @@ struct TvBoxView: View {
         showDownloadsSheet = false
         let safeIdx = min(max(0, clickedIndex), validPairs.count - 1)
         let clicked = validPairs[safeIdx]
-        let eps = validPairs.map { pair in
+        let clickedUrlStr = clicked.url.absoluteString
+        let localEps = validPairs.map { pair in
             let base = (pair.item.fileName as NSString).deletingPathExtension
             let fallbackEp = base.contains("_") ? String(base.split(separator: "_", maxSplits: 1).last ?? Substring(base)) : base
             let epTitle = pair.item.episodeTitle.isEmpty ? fallbackEp : pair.item.episodeTitle
             return VodEpisode(name: epTitle, url: pair.url.absoluteString)
         }
+        let savedVodId = validPairs.first(where: { !$0.item.vodId.isEmpty })?.item.vodId ?? "local_\(folderTitle)"
         let fakeVod = VodItem(
-            vodId: "local_\(folderTitle)",
+            vodId: savedVodId,
             vodName: folderTitle,
             vodPic: "",
-            vodRemarks: "本地已下载 (\(eps.count)集)",
+            vodRemarks: "本地已下载 (\(localEps.count)集)",
             vodYear: "",
             vodArea: "",
             vodActor: "",
@@ -220,20 +231,110 @@ struct TvBoxView: View {
             siteKey: "__local__",
             siteName: "本地下载"
         )
-        let detail = VodDetail(
+        let initialDetail = VodDetail(
             item: fakeVod,
-            playLines: [VodPlayLine(flag: "本地文件", episodes: eps)]
+            playLines: [VodPlayLine(flag: "本地文件", episodes: localEps)]
         )
-        selectedDetail = detail
+        selectedDetail = initialDetail
         triedLineIndices = []
         triedSiteKeys = []
         triedSubIds = []
-        playEpisode(detail: detail, lineIdx: 0, epIdx: safeIdx, seekSec: 0)
+        playEpisode(detail: initialDetail, lineIdx: 0, epIdx: safeIdx, seekSec: 0)
         if danmakuComments.isEmpty {
             let localDm = danmakuMgr.loadLocalDanmaku(for: clicked.item.fileName)
             if !localDm.isEmpty {
                 danmakuComments = localDm
                 danmakuLabel = "本地弹幕 (\(localDm.count)条)"
+            }
+        }
+
+        // 后台拉取原片源全部在线线路与完整剧集，未下载集数可直接在线观看
+        Task {
+            var seenSiteIds = Set<String>()
+            var allSites: [TvBoxSite] = []
+            for s in ((parsedConfig?.sites ?? []) + Array(knownSitesByKey.values) + TvBoxRepository.builtinDirectCmsSites) {
+                let k = "\(s.key)|\(s.effectiveApi)"
+                if seenSiteIds.insert(k).inserted {
+                    allSites.append(s)
+                }
+            }
+            var targetSite: TvBoxSite? = nil
+            var targetVodId: String = ""
+            if let meta = validPairs.first(where: { !$0.item.vodId.isEmpty && (!$0.item.siteKey.isEmpty || !$0.item.siteApi.isEmpty) })?.item {
+                targetSite = allSites.first(where: { !$0.effectiveApi.isEmpty && $0.effectiveApi == meta.siteApi })
+                    ?? allSites.first(where: { !$0.key.isEmpty && $0.key == meta.siteKey })
+                targetVodId = meta.vodId
+            }
+            if targetSite == nil || targetVodId.isEmpty {
+                if let hist = repo.watchHistory.first(where: { $0.siteKey != "__local__" && $0.vodName.caseInsensitiveCompare(folderTitle) == .orderedSame }) {
+                    targetSite = allSites.first(where: { $0.key == hist.siteKey })
+                    targetVodId = hist.vodId
+                }
+            }
+
+            var onlineDetail: VodDetail? = nil
+            if let site = targetSite, !targetVodId.isEmpty {
+                onlineDetail = try? await repo.fetchVodDetail(site: site, vodId: targetVodId)
+            }
+            if onlineDetail == nil || onlineDetail?.playLines.isEmpty == true {
+                let searchSites = Array(allSites.filter { $0.isAnySupported }.prefix(18))
+                let candidates = await repo.searchSitesConcurrently(sites: searchSites, keyword: folderTitle, threads: 32)
+                let bestCand = candidates.first(where: { $0.vodName.caseInsensitiveCompare(folderTitle) == .orderedSame }) ?? candidates.first
+                if let cand = bestCand,
+                   let candSite = allSites.first(where: { !$0.effectiveApi.isEmpty && $0.effectiveApi == cand.siteApi })
+                    ?? allSites.first(where: { $0.key == cand.siteKey }) {
+                    onlineDetail = try? await repo.fetchVodDetail(site: candSite, vodId: cand.vodId)
+                }
+            }
+
+            guard let fetched = onlineDetail, !fetched.playLines.isEmpty else { return }
+            guard selectedDetail?.item.vodName == folderTitle else { return }
+
+            var localByKey: [String: VodEpisode] = [:]
+            for lep in localEps {
+                let k = normalizeEpKey(lep.name)
+                if localByKey[k] == nil { localByKey[k] = lep }
+            }
+            var usedLocalUrls = Set<String>()
+            let primaryOnlineEps = fetched.playLines[0].episodes
+            var mergedEps: [VodEpisode] = primaryOnlineEps.map { oep in
+                if let matched = localByKey[normalizeEpKey(oep.name)] {
+                    usedLocalUrls.insert(matched.url)
+                    return VodEpisode(name: oep.name, url: matched.url)
+                }
+                return oep
+            }
+            for lep in localEps where !usedLocalUrls.contains(lep.url) {
+                mergedEps.append(lep)
+            }
+
+            let newEpIdx = mergedEps.firstIndex(where: { $0.url == clickedUrlStr })
+                ?? min(max(0, safeIdx), max(0, mergedEps.count - 1))
+            let updatedItem = VodItem(
+                vodId: fetched.item.vodId,
+                vodName: fetched.item.vodName,
+                vodPic: fetched.item.vodPic,
+                vodRemarks: "本地已下载 (\(localEps.count)/\(mergedEps.count)集)",
+                vodYear: fetched.item.vodYear,
+                vodArea: fetched.item.vodArea,
+                vodActor: fetched.item.vodActor,
+                vodContent: fetched.item.vodContent,
+                typeName: fetched.item.typeName,
+                siteKey: fetched.item.siteKey,
+                siteName: fetched.item.siteName,
+                latencyMs: fetched.item.latencyMs,
+                speedKbps: fetched.item.speedKbps,
+                resolutionLabel: fetched.item.resolutionLabel,
+                siteApi: fetched.item.siteApi,
+                episodeCount: mergedEps.count
+            )
+            let mergedDetail = VodDetail(
+                item: updatedItem,
+                playLines: [VodPlayLine(flag: "本地文件", episodes: mergedEps)] + fetched.playLines
+            )
+            selectedDetail = mergedDetail
+            if currentLineIndex == 0 {
+                currentEpisodeIndex = newEpIdx
             }
         }
     }
@@ -1814,6 +1915,9 @@ struct TvBoxView: View {
         return TvBoxEpisodeDownloadSheet(
             vodName: detail.item.vodName,
             site: site,
+            siteKey: detail.item.siteKey.isEmpty ? (site?.key ?? "") : detail.item.siteKey,
+            siteApi: detail.item.siteApi.isEmpty ? (site?.effectiveApi ?? "") : detail.item.siteApi,
+            vodId: detail.item.vodId,
             episodes: eps,
             currentEpisodeIndex: currentEpisodeIndex,
             currentDanmakuComments: danmakuComments,
@@ -2672,7 +2776,7 @@ struct TvBoxView: View {
         triggerDailyWallBackgroundRefreshIfNeeded()
         guard !detail.playLines.isEmpty else { return }
         var safeLine = min(max(0, lineIdx), detail.playLines.count - 1)
-        if !isAutoFailover && lineIdx == 0 && detail.playLines.count > 1 {
+        if !isAutoFailover && lineIdx == 0 && detail.playLines.count > 1 && detail.playLines[0].flag != "本地文件" {
             let curEps = detail.playLines[0].episodes
             let curUrl = curEps[min(max(0, epIdx), max(0, curEps.count - 1))].url
             if !isDirectMediaURL(curUrl) {
@@ -2728,7 +2832,8 @@ struct TvBoxView: View {
             sniffingURL = target
         }
 
-        if detail.item.siteKey != "__local__" {
+        let isLocalFileUrl = raw.hasPrefix("file://") || raw.hasPrefix("/")
+        if detail.item.siteKey != "__local__" && !isLocalFileUrl {
             scheduleFailoverWatchdog(token: token, detail: detail, epIdx: safeEp, seekSec: seekSec)
         }
 
@@ -2739,7 +2844,7 @@ struct TvBoxView: View {
             positionSec: effectiveSeekSec, updatedAt: Date().timeIntervalSince1970
         ))
 
-        if detail.item.siteKey == "__local__" {
+        if detail.item.siteKey == "__local__" || isLocalFileUrl {
             let cleanVod = detail.item.vodName.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
             let ext = URL(string: ep.url)?.pathExtension.lowercased() ?? "mp4"
@@ -4209,6 +4314,9 @@ private struct TvBoxPlayerGestureOverlay: UIViewRepresentable {
 private struct TvBoxEpisodeDownloadSheet: View {
     let vodName: String
     let site: TvBoxSite?
+    var siteKey: String = ""
+    var siteApi: String = ""
+    var vodId: String = ""
     let episodes: [VodEpisode]
     let currentEpisodeIndex: Int
     var currentDanmakuComments: [DanmakuComment] = []
@@ -4309,7 +4417,10 @@ private struct TvBoxEpisodeDownloadSheet: View {
                     customSubPath: "Downloads/Videos/\(cleanVod)",
                     threadCount: repo.downloadThreads,
                     vodTitle: cleanVod,
-                    episodeTitle: cleanEp
+                    episodeTitle: cleanEp,
+                    siteKey: siteKey.isEmpty ? (site?.key ?? "") : siteKey,
+                    siteApi: siteApi.isEmpty ? (site?.effectiveApi ?? "") : siteApi,
+                    vodId: vodId
                 )
                 if downloadDanmaku {
                     if idx == currentEpisodeIndex && !currentDanmakuComments.isEmpty {
@@ -5212,10 +5323,13 @@ private struct TvBoxCollapsibleEpisodeGrid: View {
 
     @ViewBuilder
     private func episodeGrid(range: Range<Int>) -> some View {
+        let hasAnyLocal = episodes.contains { $0.url.hasPrefix("file://") || $0.url.hasPrefix("/") }
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
             ForEach(Array(range), id: \.self) { idx in
                 let ep = episodes[idx]
                 let sel = idx == currentEpisodeIndex
+                let isLocalCached = ep.url.hasPrefix("file://") || ep.url.hasPrefix("/")
+                let isUndownloadedInLocal = hasAnyLocal && !isLocalCached
                 Button {
                     onSelectEpisode(idx)
                 } label: {
@@ -5225,10 +5339,31 @@ private struct TvBoxCollapsibleEpisodeGrid: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                         .background(
-                            sel ? Color.accentColor : (darkOverlay ? Color.white.opacity(0.12) : Color(.systemBackground))
+                            sel
+                            ? Color.accentColor
+                            : (isUndownloadedInLocal
+                               ? Color.clear
+                               : (hasAnyLocal && isLocalCached
+                                  ? (darkOverlay ? Color.white.opacity(0.24) : Color.accentColor.opacity(0.16))
+                                  : (darkOverlay ? Color.white.opacity(0.12) : Color(.systemBackground))))
                         )
-                        .foregroundColor(sel ? .white : (darkOverlay ? .white : .primary))
+                        .foregroundColor(
+                            sel
+                            ? .white
+                            : (isUndownloadedInLocal
+                               ? (darkOverlay ? Color.white.opacity(0.75) : Color.secondary)
+                               : (darkOverlay ? .white : .primary))
+                        )
                         .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(
+                                    isUndownloadedInLocal && !sel
+                                    ? (darkOverlay ? Color.white.opacity(0.45) : Color.secondary.opacity(0.45))
+                                    : Color.clear,
+                                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                                )
+                        )
                 }
                 .buttonStyle(.plain)
             }

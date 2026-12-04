@@ -140,24 +140,67 @@ struct ToolboxHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     // 顶部栏
-                    HStack(alignment: .center, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .center, spacing: 10) {
                             Text("Jools")
                                 .font(.system(size: 32, weight: .bold, design: .rounded))
+                            Spacer()
                             if isEditMode {
-                                Text("拖动重排或叠放合并文件夹，点击可改名换图标")
-                                    .font(.system(size: 12.5))
-                                    .foregroundColor(.accentColor)
-                                    .lineLimit(1)
-                                    .frame(maxWidth: UIScreen.main.bounds.width * 0.72, alignment: .leading)
+                                Button {
+                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                                        isEditMode = false
+                                        draggedItemId = nil
+                                        dragStartCenter = nil
+                                        dragTranslation = .zero
+                                        mergeTargetId = nil
+                                        mergeReadyTargetId = nil
+                                    }
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                        Text("完成")
+                                            .font(.system(size: 13, weight: .semibold))
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.accentColor)
+                                    .foregroundColor(.white)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
                             } else {
-                                HStack(spacing: 4) {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    onOpenScanner()
+                                } label: {
+                                    Image(systemName: "qrcode.viewfinder")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .frame(width: 36, height: 36)
+                                        .background(Color.primary.opacity(0.07))
+                                        .foregroundColor(.primary)
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("扫一扫")
+                            }
+                        }
+
+                        if isEditMode {
+                            Text("拖动重排或叠放合并文件夹，点击可改名换图标")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(.accentColor)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            HStack(spacing: 4) {
                                     ZStack(alignment: .leading) {
                                         Group {
                                             if homeWeather == nil && isLoadingWeather {
                                                 HomeLocatingPulseLabel()
                                             } else {
-                                                let availW = max(UIScreen.main.bounds.width - 110.0, 140.0)
+                                                let availW = max(UIScreen.main.bounds.width - (weatherLocations.count > 1 ? 102.0 : 66.0), 160.0)
                                                 let label: String = {
                                                     if let w = homeWeather {
                                                         let today = w.days.first
@@ -270,50 +313,6 @@ struct ToolboxHomeView: View {
                                 )
                             }
                         }
-
-                        Spacer()
-
-                        if isEditMode {
-                            Button {
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
-                                    isEditMode = false
-                                    draggedItemId = nil
-                                    dragStartCenter = nil
-                                    dragTranslation = .zero
-                                    mergeTargetId = nil
-                                    mergeReadyTargetId = nil
-                                }
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                    Text("完成")
-                                        .font(.system(size: 13, weight: .semibold))
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(Color.accentColor)
-                                .foregroundColor(.white)
-                                .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                onOpenScanner()
-                            } label: {
-                                Image(systemName: "qrcode.viewfinder")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .frame(width: 36, height: 36)
-                                    .background(Color.primary.opacity(0.07))
-                                    .foregroundColor(.primary)
-                                    .clipShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("扫一扫")
-                        }
-                    }
                     .padding(.horizontal, 4)
                     .padding(.top, 6)
 

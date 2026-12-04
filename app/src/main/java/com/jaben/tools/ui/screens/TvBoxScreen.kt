@@ -145,6 +145,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -4698,6 +4701,11 @@ private fun TvBoxCollapsibleEpisodeGrid(
     darkOverlay: Boolean,
     onSelectEpisode: (Int) -> Unit
 ) {
+    val hasAnyLocalInLine = episodes.any { ep ->
+        ep.url.startsWith("file://", ignoreCase = true) ||
+            ep.url.startsWith("content://", ignoreCase = true) ||
+            ep.url.startsWith("/")
+    }
     val groupSize = 50
     val activeGroup = (currentEpisodeIndex.coerceAtLeast(0)) / groupSize
     var expandedGroups by remember(episodes.size, currentEpisodeIndex) {
@@ -4709,6 +4717,7 @@ private fun TvBoxCollapsibleEpisodeGrid(
             indexedEpisodes = episodes.withIndex().toList(),
             currentEpisodeIndex = currentEpisodeIndex,
             darkOverlay = darkOverlay,
+            hasAnyLocalInLine = hasAnyLocalInLine,
             onSelectEpisode = onSelectEpisode
         )
         return
@@ -4757,6 +4766,7 @@ private fun TvBoxCollapsibleEpisodeGrid(
                     indexedEpisodes = episodes.withIndex().toList().subList(start, end),
                     currentEpisodeIndex = currentEpisodeIndex,
                     darkOverlay = darkOverlay,
+                    hasAnyLocalInLine = hasAnyLocalInLine,
                     onSelectEpisode = onSelectEpisode
                 )
             }
@@ -4769,12 +4779,15 @@ private fun TvBoxEpisodeRows(
     indexedEpisodes: List<IndexedValue<VodEpisode>>,
     currentEpisodeIndex: Int,
     darkOverlay: Boolean,
+    hasAnyLocalInLine: Boolean = false,
     onSelectEpisode: (Int) -> Unit
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
+        val hasAnyLocal = hasAnyLocalInLine
+        val dashedColor = if (darkOverlay) Color.White.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
         val chunked = indexedEpisodes.chunked(4)
         chunked.forEach { rowEps ->
             Row(
@@ -4784,33 +4797,57 @@ private fun TvBoxEpisodeRows(
                 rowEps.forEach { (eIdx, ep) ->
                     val selected = eIdx == currentEpisodeIndex
                     val isLocalCached = ep.url.startsWith("file://", ignoreCase = true) ||
-                        ep.url.startsWith("content://", ignoreCase = true)
+                        ep.url.startsWith("content://", ignoreCase = true) ||
+                        ep.url.startsWith("/")
+                    val isUndownloadedInLocal = hasAnyLocal && !isLocalCached && !selected
                     Surface(
                         onClick = { onSelectEpisode(eIdx) },
                         shape = RoundedCornerShape(10.dp),
                         color = when {
                             selected -> MaterialTheme.colorScheme.primary
-                            isLocalCached && darkOverlay -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                            isLocalCached -> MaterialTheme.colorScheme.secondaryContainer
+                            isUndownloadedInLocal -> Color.Transparent
+                            isLocalCached && darkOverlay -> Color.White.copy(alpha = 0.24f)
+                            isLocalCached -> MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                             darkOverlay -> Color.White.copy(alpha = 0.12f)
                             else -> MaterialTheme.colorScheme.surface
                         },
-                        border = if (darkOverlay) null else BorderStroke(
-                            1.dp,
-                            when {
-                                selected -> MaterialTheme.colorScheme.primary
-                                isLocalCached -> MaterialTheme.colorScheme.secondaryContainer
-                                else -> MaterialTheme.colorScheme.outlineVariant
-                            }
-                        ),
-                        modifier = Modifier.weight(1f)
+                        border = when {
+                            isUndownloadedInLocal -> null
+                            darkOverlay -> null
+                            else -> BorderStroke(
+                                1.dp,
+                                when {
+                                    selected -> MaterialTheme.colorScheme.primary
+                                    isLocalCached -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                    else -> MaterialTheme.colorScheme.outlineVariant
+                                }
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(
+                                if (isUndownloadedInLocal) {
+                                    Modifier.drawBehind {
+                                        val r = 10.dp.toPx()
+                                        drawRoundRect(
+                                            color = dashedColor,
+                                            cornerRadius = CornerRadius(r, r),
+                                            style = Stroke(
+                                                width = 1.dp.toPx(),
+                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                                            )
+                                        )
+                                    }
+                                } else Modifier
+                            )
                     ) {
                         Text(
                             text = ep.name,
                             fontSize = 12.sp,
                             color = when {
                                 selected -> MaterialTheme.colorScheme.onPrimary
-                                isLocalCached && !darkOverlay -> MaterialTheme.colorScheme.onSecondaryContainer
+                                isUndownloadedInLocal -> if (darkOverlay) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                isLocalCached && !darkOverlay -> MaterialTheme.colorScheme.onSurface
                                 darkOverlay -> Color.White
                                 else -> MaterialTheme.colorScheme.onSurface
                             },

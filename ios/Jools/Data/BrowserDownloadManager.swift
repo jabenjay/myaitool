@@ -29,6 +29,9 @@ struct BrowserDownloadItem: Identifiable, Codable, Equatable {
     var threadCount: Int = 4
     var vodTitle: String = ""
     var episodeTitle: String = ""
+    var siteKey: String = ""
+    var siteApi: String = ""
+    var vodId: String = ""
 
     init(
         id: String = UUID().uuidString,
@@ -49,7 +52,10 @@ struct BrowserDownloadItem: Identifiable, Codable, Equatable {
         refererUrl: String? = nil,
         threadCount: Int = 4,
         vodTitle: String = "",
-        episodeTitle: String = ""
+        episodeTitle: String = "",
+        siteKey: String = "",
+        siteApi: String = "",
+        vodId: String = ""
     ) {
         self.id = id
         self.fileName = fileName
@@ -70,6 +76,9 @@ struct BrowserDownloadItem: Identifiable, Codable, Equatable {
         self.threadCount = threadCount
         self.vodTitle = vodTitle
         self.episodeTitle = episodeTitle
+        self.siteKey = siteKey
+        self.siteApi = siteApi
+        self.vodId = vodId
     }
 
     init(from decoder: Decoder) throws {
@@ -93,6 +102,9 @@ struct BrowserDownloadItem: Identifiable, Codable, Equatable {
         threadCount = try c.decodeIfPresent(Int.self, forKey: .threadCount) ?? 4
         vodTitle = try c.decodeIfPresent(String.self, forKey: .vodTitle) ?? ""
         episodeTitle = try c.decodeIfPresent(String.self, forKey: .episodeTitle) ?? ""
+        siteKey = try c.decodeIfPresent(String.self, forKey: .siteKey) ?? ""
+        siteApi = try c.decodeIfPresent(String.self, forKey: .siteApi) ?? ""
+        vodId = try c.decodeIfPresent(String.self, forKey: .vodId) ?? ""
     }
 }
 
@@ -246,7 +258,10 @@ final class BrowserDownloadManager: ObservableObject {
         refererUrl: String? = nil,
         threadCount: Int = 4,
         vodTitle: String = "",
-        episodeTitle: String = ""
+        episodeTitle: String = "",
+        siteKey: String = "",
+        siteApi: String = "",
+        vodId: String = ""
     ) {
         ensureDir()
         guard let url = URL(string: urlStr) else { return }
@@ -274,7 +289,10 @@ final class BrowserDownloadManager: ObservableObject {
             refererUrl: refererUrl,
             threadCount: max(1, min(16, threadCount)),
             vodTitle: vodTitle,
-            episodeTitle: episodeTitle
+            episodeTitle: episodeTitle,
+            siteKey: siteKey,
+            siteApi: siteApi,
+            vodId: vodId
         )
         items.insert(item, at: 0)
         saveMeta()
