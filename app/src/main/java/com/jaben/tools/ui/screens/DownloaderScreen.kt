@@ -49,6 +49,9 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Pause
@@ -752,6 +755,7 @@ fun DownloaderScreen(
                                 DownloadStatus.PAUSED -> "已暂停 ${pct}%"
                                 DownloadStatus.FAILED -> vItem.errorMessage?.ifBlank { null } ?: "下载失败"
                                 DownloadStatus.COMPLETED -> "已完成"
+                                else -> "已取消"
                             }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -796,7 +800,9 @@ fun DownloaderScreen(
                         }
                     }
                     if (filterTab == 1 && doneVideoFolders.isNotEmpty()) {
-                        items(doneVideoFolders, key = { "bf_${it.first}" }) { (folderTitle, eps) ->
+                        items(doneVideoFolders, key = { "bf_${it.key}" }) { entry ->
+                            val folderTitle = entry.key
+                            val eps = entry.value
                             val isExp = folderTitle in expandedVideoFolders
                             val totalSz = eps.sumOf { maxOf(it.totalBytes, it.downloadedBytes) }
                             Surface(
