@@ -833,6 +833,18 @@ class BrowserDownloadManager(
                                 segBytes = cipher.doFinal(segBytes)
                             }
                         }
+                        if (mapUri == null && segBytes.size > 377 && segBytes[0] != 0x47.toByte()) {
+                            val limit = minOf(segBytes.size - 377, 4096)
+                            for (off in 1 until limit) {
+                                if (segBytes[off] == 0x47.toByte() &&
+                                    segBytes[off + 188] == 0x47.toByte() &&
+                                    segBytes[off + 376] == 0x47.toByte()
+                                ) {
+                                    segBytes = segBytes.copyOfRange(off, segBytes.size)
+                                    break
+                                }
+                            }
+                        }
                         segFile.writeBytes(segBytes)
                         segBytes.size.toLong()
                     }

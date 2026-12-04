@@ -1,4 +1,4 @@
 # Android 更新日志
 
-- 修复 `TvBoxScreen.kt` 中 `searchGridState` 与 `searchSelectedSiteKey` 声明位于 `activeSearchKeyword` 之前导致的 Kotlin 编译报错。
-- 保留影视搜索结果返回后保持原滚动进度与站点筛选状态、网络连接与下载性能优化及剧集文件夹长按批量删除等全部功能。
+- 修复部分本地已下载视频播放时报错 `Source error` 的问题：在下载 HLS TS 分片时自动识别并剥离片源伪装图片头（PNG/GIF 等非 `0x47` 前缀），同时为本地 `ExoPlayer` 增加流同步探测包装器以兼容已缓存的带伪装头本地文件，并在播放报错时展示详细原因。
+- 保留此前右上角下载管理弹窗、搜索结果保持进度、剧集文件夹长按批量删除及网络连接优化等全部功能。

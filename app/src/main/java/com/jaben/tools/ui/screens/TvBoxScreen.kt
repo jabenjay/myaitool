@@ -462,7 +462,58 @@ fun TvBoxScreen(
             }
     }
     val localExoPlayer = remember {
-        val dataSourceFactory = DefaultDataSource.Factory(context)
+        val baseFactory = DefaultDataSource.Factory(context)
+        val dataSourceFactory = androidx.media3.datasource.DataSource.Factory {
+            val inner = baseFactory.createDataSource()
+            object : androidx.media3.datasource.DataSource {
+                private var skipOffset = 0L
+                override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
+                    inner.addTransferListener(transferListener)
+                }
+                override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                    if (dataSpec.position == 0L) {
+                        val probeLen = 8192
+                        val probeSpec = dataSpec.buildUpon().setLength(probeLen.toLong()).build()
+                        val totalLen = runCatching { inner.open(probeSpec) }.getOrDefault(-1L)
+                        val probeBuf = ByteArray(probeLen)
+                        var readTotal = 0
+                        while (readTotal < probeLen) {
+                            val r = runCatching { inner.read(probeBuf, readTotal, probeLen - readTotal) }.getOrDefault(-1)
+                            if (r <= 0) break
+                            readTotal += r
+                        }
+                        runCatching { inner.close() }
+                        var foundSync = 0
+                        if (readTotal > 376 && probeBuf[0] != 0x47.toByte()) {
+                            val isMp4 = readTotal >= 8 && probeBuf[4] == 'f'.code.toByte() && probeBuf[5] == 't'.code.toByte()
+                            val isFlv = readTotal >= 3 && probeBuf[0] == 'F'.code.toByte() && probeBuf[1] == 'L'.code.toByte() && probeBuf[2] == 'V'.code.toByte()
+                            val isMkv = readTotal >= 4 && probeBuf[0] == 0x1A.toByte() && probeBuf[1] == 0x45.toByte()
+                            if (!isMp4 && !isFlv && !isMkv) {
+                                for (idx in 1 until (readTotal - 376)) {
+                                    if (probeBuf[idx] == 0x47.toByte() &&
+                                        probeBuf[idx + 188] == 0x47.toByte() &&
+                                        probeBuf[idx + 376] == 0x47.toByte()
+                                    ) {
+                                        foundSync = idx
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        skipOffset = foundSync.toLong()
+                        val realSpec = if (skipOffset > 0L) {
+                            dataSpec.buildUpon().setPosition(skipOffset).build()
+                        } else dataSpec
+                        return inner.open(realSpec)
+                    }
+                    return inner.open(dataSpec)
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int = inner.read(buffer, offset, length)
+                override fun getUri(): android.net.Uri? = inner.uri
+                override fun getResponseHeaders(): Map<String, List<String>> = inner.responseHeaders
+                override fun close() = inner.close()
+            }
+        }
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
@@ -610,6 +661,7 @@ fun TvBoxScreen(
     var tvDownloadThreads by remember { mutableIntStateOf(repo.getDownloadThreads()) }
     var tvShowInGallery by remember { mutableStateOf(repo.getShowDownloadedInGallery()) }
     var showHistoryDialog by remember { mutableStateOf(false) }
+    var showDownloadsDialog by remember { mutableStateOf(false) }
     var showDanmakuSearchDialog by remember { mutableStateOf(false) }
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
     var wasPlayingBeforeDanmakuModal by remember { mutableStateOf(false) }
@@ -2031,14 +2083,9 @@ fun TvBoxScreen(
                             }
                         }
                         IconButton(onClick = {
-                            if (selectedDetail != null) {
-                                sharedExoPlayer.pause()
-                                localExoPlayer.pause()
-                                selectedDetail = null
-                            }
-                            homeTab = 1
+                            showDownloadsDialog = true
                         }) {
-                            Icon(Icons.Rounded.Download, contentDescription = "已下载影片")
+                            Icon(Icons.Rounded.Download, contentDescription = "下载管理")
                         }
                         IconButton(onClick = {
                             watchHistory = repo.getWatchHistory()
@@ -3208,6 +3255,105 @@ fun TvBoxScreen(
     }
 
     // ==================== 观看历史弹窗 ====================
+    if (showDownloadsDialog) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showDownloadsDialog = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth(0.94f)
+                    .fillMaxHeight(0.80f)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (videoDownloads.isNotEmpty()) "下载管理 (${videoDownloads.size})" else "下载管理",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        TextButton(onClick = { showDownloadsDialog = false }) {
+                            Text("关闭", maxLines = 1)
+                        }
+                    }
+                    HorizontalDivider()
+                    TvBoxDownloadedTab(
+                        items = videoDownloads,
+                        danmakuMgr = danmakuMgr,
+                        danmakuVersion = danmakuCacheVersion,
+                        onDanmakuSaved = { danmakuCacheVersion++ },
+                        onPlayDownloaded = { folderTitle, folderItems, clickedIdx ->
+                            val valid = folderItems.filter { !it.savedUri.isNullOrBlank() }
+                            val safeIdx = clickedIdx.coerceIn(0, (valid.size - 1).coerceAtLeast(0))
+                            val clicked = valid.getOrNull(safeIdx)
+                            if (clicked != null && !clicked.savedUri.isNullOrBlank()) {
+                                val eps = valid.map { d ->
+                                    val epLabel = d.episodeTitle.ifBlank {
+                                        d.fileName.substringBeforeLast('.').substringAfter('_', d.fileName.substringBeforeLast('.'))
+                                    }
+                                    VodEpisode(name = epLabel, url = d.savedUri!!)
+                                }
+                                val fakeVod = VodItem(
+                                    vodId = "local_${folderTitle.hashCode()}",
+                                    vodName = folderTitle,
+                                    vodPic = "",
+                                    vodRemarks = "本地已下载 (${eps.size}集)",
+                                    siteKey = "__local__",
+                                    siteName = "本地下载"
+                                )
+                                val detail = VodDetail(
+                                    item = fakeVod,
+                                    playLines = listOf(VodPlayLine(lineName = "本地缓存", episodes = eps))
+                                )
+                                showDownloadsDialog = false
+                                selectedDetail = detail
+                                selectedLineIndex = 0
+                                selectedEpIndex = safeIdx
+                                playUrl = clicked.savedUri!!
+                                isSniffing = false
+                                userPaused = false
+                                val savedPos = repo.findSavedEpisodePosition(fakeVod.vodId, fakeVod.vodName, safeIdx)
+                                initialSeekMs = savedPos
+                                playerSeekMs = savedPos
+                                val localDm = danmakuMgr.loadLocalDanmaku(clicked.fileName)
+                                if (localDm.isNotEmpty()) {
+                                    danmakuComments = localDm
+                                    danmakuLabel = "本地弹幕 (${localDm.size}条)"
+                                } else {
+                                    danmakuComments = emptyList()
+                                    danmakuLabel = ""
+                                }
+                            }
+                        },
+                        onPauseDownload = { item -> downloadManager.pauseDownload(item.id) },
+                        onResumeDownload = { item -> downloadManager.resumeDownload(item.id) },
+                        onDeleteDownloaded = { item, deleteFile ->
+                            if (deleteFile) {
+                                danmakuMgr.deleteLocalDanmaku(item.fileName)
+                            }
+                            downloadManager.deleteItem(item.id, deleteLocalFile = deleteFile)
+                        },
+                        onOpenDownloader = {
+                            showDownloadsDialog = false
+                            onOpenDownloader()
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+
     if (showHistoryDialog) {
         AlertDialog(
             onDismissRequest = { showHistoryDialog = false },
@@ -3494,7 +3640,9 @@ private fun TvBoxPlayerSection(
             }
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                playerError = error.localizedMessage ?: "视频播放失败"
+                val causeMsg = error.cause?.message?.takeIf { it.isNotBlank() }
+                val baseMsg = error.localizedMessage ?: "视频播放失败"
+                playerError = if (causeMsg != null && !baseMsg.contains(causeMsg)) "$baseMsg ($causeMsg)" else baseMsg
             }
         }
         exoPlayer.addListener(listener)

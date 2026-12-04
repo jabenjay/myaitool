@@ -970,6 +970,18 @@ final class BrowserDownloadManager: ObservableObject {
                 segData = dec
             }
         }
+        if segData.count > 377, segData[0] != 0x47 {
+            let isFmp4Head = segData.count >= 8 && segData[4] == 0x66 && segData[5] == 0x74 && segData[6] == 0x79 && segData[7] == 0x70
+            if !isFmp4Head {
+                let limit = min(segData.count - 377, 4096)
+                for off in 1..<limit {
+                    if segData[off] == 0x47 && segData[off + 188] == 0x47 && segData[off + 376] == 0x47 {
+                        segData = segData.subdata(in: off..<segData.count)
+                        break
+                    }
+                }
+            }
+        }
         try segData.write(to: segURL)
         return Int64(segData.count)
     }

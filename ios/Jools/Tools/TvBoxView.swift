@@ -78,6 +78,7 @@ struct TvBoxView: View {
 
     @State private var showSettingsSheet = false
     @State private var showHistorySheet = false
+    @State private var showDownloadsSheet = false
     @State private var showDanmakuSearchSheet = false
     @State private var showDanmakuStyleSheet = false
     @State private var showEpisodeDownloadSheet = false
@@ -197,6 +198,7 @@ struct TvBoxView: View {
             }
         }
         guard !validPairs.isEmpty else { return }
+        showDownloadsSheet = false
         let safeIdx = min(max(0, clickedIndex), validPairs.count - 1)
         let clicked = validPairs[safeIdx]
         let eps = validPairs.map { pair in
@@ -313,12 +315,7 @@ struct TvBoxView: View {
                 }
             }
             Button {
-                if selectedDetail != nil {
-                    stopLongPressSeek()
-                    player.pause()
-                    selectedDetail = nil
-                }
-                homeTab = 1
+                showDownloadsSheet = true
             } label: {
                 Image(systemName: "arrow.down.circle")
             }
@@ -505,6 +502,33 @@ struct TvBoxView: View {
                         loadSubscription(sub, preferFirstSite: true)
                     }
                 )
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showDownloadsSheet) {
+                NavigationStack {
+                    TvBoxDownloadedTabView(
+                        items: videoDownloads,
+                        danmakuMgr: danmakuMgr,
+                        downloadMgr: downloadMgr,
+                        danmakuVersion: danmakuCacheVersion,
+                        onDanmakuSaved: { danmakuCacheVersion += 1 },
+                        onPlayDownloaded: playDownloadedFolder,
+                        onPauseDownload: { item in downloadMgr.pauseDownload(item) },
+                        onResumeDownload: { item in downloadMgr.resumeDownload(item) },
+                        onDeleteDownloaded: deleteDownloadedItem,
+                        onOpenDownloader: {
+                            showDownloadsSheet = false
+                            onOpenDownloader?()
+                        }
+                    )
+                    .navigationTitle(videoDownloads.isEmpty ? "下载管理" : "下载管理 (\(videoDownloads.count))")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("关闭") { showDownloadsSheet = false }
+                        }
+                    }
+                }
                 .presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $showHistorySheet) {
