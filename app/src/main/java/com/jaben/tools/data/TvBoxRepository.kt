@@ -1271,6 +1271,33 @@ class TvBoxRepository(context: Context) {
         val itemResMap = java.util.concurrent.ConcurrentHashMap<String, String>()
         val itemEpCountMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
         val sem = Semaphore(10)
+        val lastEmitMs = java.util.concurrent.atomic.AtomicLong(0L)
+        val emitMutex = kotlinx.coroutines.sync.Mutex()
+
+        fun buildRankedSnapshot(): List<VodItem> {
+            val enriched = initial.map { item ->
+                val kbps = siteSpeedMap[item.siteKey] ?: item.speedKbps
+                val res = itemResMap["${item.siteKey}_${item.vodId}"] ?: item.resolutionLabel
+                val epCount = itemEpCountMap["${item.siteKey}_${item.vodId}"] ?: item.episodeCount
+                if (kbps != item.speedKbps || res != item.resolutionLabel || epCount != item.episodeCount) {
+                    item.copy(speedKbps = kbps, resolutionLabel = res, episodeCount = epCount)
+                } else item
+            }
+            return rankSearchResults(enriched, normKw)
+        }
+
+        suspend fun maybeEmitIncremental() {
+            val now = System.currentTimeMillis()
+            val prev = lastEmitMs.get()
+            if (now - prev < 250L) return
+            if (!lastEmitMs.compareAndSet(prev, now)) return
+            emitMutex.lock()
+            try {
+                onUpdated(buildRankedSnapshot())
+            } finally {
+                emitMutex.unlock()
+            }
+        }
 
         withTimeoutOrNull(9_500L) {
             coroutineScope {
@@ -1290,7 +1317,10 @@ class TvBoxRepository(context: Context) {
                             } ?: allUrls.firstOrNull {
                                 val l = it.lowercase(Locale.ROOT)
                                 (l.startsWith("http://") || l.startsWith("https://")) && !l.contains(".html") && !l.contains(".htm")
-                            } ?: return@withPermit
+                            } ?: run {
+                                maybeEmitIncremental()
+                                return@withPermit
+                            }
                             val (kbps, res) = probeStreamSpeedAndResolution(streamUrl)
                             if (kbps > 0.0) {
                                 siteSpeedMap[item.siteKey] = kbps
@@ -1298,21 +1328,14 @@ class TvBoxRepository(context: Context) {
                             if (res.isNotEmpty()) {
                                 itemResMap["${item.siteKey}_${item.vodId}"] = res
                             }
+                            maybeEmitIncremental()
                         }
                     }
                 }.awaitAll()
             }
         }
 
-        val enriched = initial.map { item ->
-            val kbps = siteSpeedMap[item.siteKey] ?: item.speedKbps
-            val res = itemResMap["${item.siteKey}_${item.vodId}"] ?: item.resolutionLabel
-            val epCount = itemEpCountMap["${item.siteKey}_${item.vodId}"] ?: item.episodeCount
-            if (kbps != item.speedKbps || res != item.resolutionLabel || epCount != item.episodeCount) {
-                item.copy(speedKbps = kbps, resolutionLabel = res, episodeCount = epCount)
-            } else item
-        }
-        val ranked = rankSearchResults(enriched, normKw)
+        val ranked = buildRankedSnapshot()
         onUpdated(ranked)
         ranked
     }

@@ -1345,7 +1345,8 @@ final class TvBoxRepository: ObservableObject {
     func probeSearchResultsMetrics(
         items: [VodItem],
         sites: [TvBoxSite],
-        keyword: String
+        keyword: String,
+        onUpdated: (([VodItem]) async -> Void)? = nil
     ) async -> [VodItem] {
         guard !items.isEmpty else { return items }
         var siteMap: [String: TvBoxSite] = [:]
@@ -1378,7 +1379,24 @@ final class TvBoxRepository: ObservableObject {
         if candidates.count > 28 { candidates = Array(candidates.prefix(28)) }
         guard !candidates.isEmpty else { return initial }
 
-        let metrics = await withTaskGroup(of: (String, String, Double, String, Int)?.self) { group in
+        var siteSpeedMap: [String: Double] = [:]
+        var itemResMap: [String: String] = [:]
+        var itemEpCountMap: [String: Int] = [:]
+
+        func buildRankedSnapshot() -> [VodItem] {
+            let enriched = initial.map { item -> VodItem in
+                var copy = item
+                if let kbps = siteSpeedMap[item.siteKey] { copy.speedKbps = kbps }
+                if let res = itemResMap["\(item.siteKey)_\(item.vodId)"], !res.isEmpty { copy.resolutionLabel = res }
+                if let ep = itemEpCountMap["\(item.siteKey)_\(item.vodId)"], ep > 0 { copy.episodeCount = ep }
+                return copy
+            }
+            return rankSearchResults(enriched, normKw: normKw)
+        }
+
+        await onUpdated?(initial)
+
+        await withTaskGroup(of: (String, String, Double, String, Int)?.self) { group in
             for item in candidates {
                 guard let site = (!item.siteApi.isEmpty ? siteApiMap[item.siteApi] : nil) ?? siteMap[item.siteKey] else { continue }
                 group.addTask {
@@ -1399,30 +1417,22 @@ final class TvBoxRepository: ObservableObject {
                     return (item.siteKey, item.vodId, kbps, res, epCount)
                 }
             }
-            var out: [(String, String, Double, String, Int)] = []
+            var lastEmit = Date.distantPast
             for await res in group {
-                if let r = res { out.append(r) }
+                guard let (sKey, vId, kbps, resLabel, epCount) = res else { continue }
+                if kbps > 0 { siteSpeedMap[sKey] = kbps }
+                if !resLabel.isEmpty { itemResMap["\(sKey)_\(vId)"] = resLabel }
+                if epCount > 0 { itemEpCountMap["\(sKey)_\(vId)"] = epCount }
+                if let onUpdated, Date().timeIntervalSince(lastEmit) >= 0.25 {
+                    lastEmit = Date()
+                    await onUpdated(buildRankedSnapshot())
+                }
             }
-            return out
         }
 
-        var siteSpeedMap: [String: Double] = [:]
-        var itemResMap: [String: String] = [:]
-        var itemEpCountMap: [String: Int] = [:]
-        for (sKey, vId, kbps, res, epCount) in metrics {
-            if kbps > 0 { siteSpeedMap[sKey] = kbps }
-            if !res.isEmpty { itemResMap["\(sKey)_\(vId)"] = res }
-            if epCount > 0 { itemEpCountMap["\(sKey)_\(vId)"] = epCount }
-        }
-
-        let enriched = initial.map { item -> VodItem in
-            var copy = item
-            if let kbps = siteSpeedMap[item.siteKey] { copy.speedKbps = kbps }
-            if let res = itemResMap["\(item.siteKey)_\(item.vodId)"], !res.isEmpty { copy.resolutionLabel = res }
-            if let ep = itemEpCountMap["\(item.siteKey)_\(item.vodId)"], ep > 0 { copy.episodeCount = ep }
-            return copy
-        }
-        return rankSearchResults(enriched, normKw: normKw)
+        let ranked = buildRankedSnapshot()
+        await onUpdated?(ranked)
+        return ranked
     }
 
     func fetchVodDetail(site: TvBoxSite, vodId: String) async throws -> VodDetail {

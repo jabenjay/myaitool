@@ -863,7 +863,7 @@ fun TvBoxScreen(
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
     var wasPlayingBeforeDanmakuModal by remember { mutableStateOf(false) }
 
-    val anyDanmakuModalOpen = showDanmakuSearchDialog || showDanmakuStyleDialog || showDownloadsDialog
+    val anyDanmakuModalOpen = showDanmakuSearchDialog || showDanmakuStyleDialog || showDownloadsDialog || showEpisodeDownloadDialog
     LaunchedEffect(anyDanmakuModalOpen) {
         if (anyDanmakuModalOpen) {
             if (selectedDetail != null && !wasPlayingBeforeDanmakuModal) {

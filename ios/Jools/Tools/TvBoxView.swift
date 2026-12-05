@@ -920,7 +920,7 @@ struct TvBoxView: View {
             .sheet(isPresented: $showHistorySheet) {
                 historySheet
             }
-            .onChange(of: showDanmakuSearchSheet || showDanmakuStyleSheet || showDownloadsSheet) { showing in
+            .onChange(of: showDanmakuSearchSheet || showDanmakuStyleSheet || showDownloadsSheet || showEpisodeDownloadSheet) { showing in
                 if showing {
                     if selectedDetail != nil && !wasPlayingBeforeDanmakuSearch {
                         wasPlayingBeforeDanmakuSearch = !userPaused
@@ -2894,7 +2894,13 @@ struct TvBoxView: View {
             isSearchingVod = false
             if !results.isEmpty && activeSearchKeyword == q {
                 isProbingMetrics = true
-                let enriched = await repo.probeSearchResultsMetrics(items: results, sites: allSites, keyword: q)
+                let enriched = await repo.probeSearchResultsMetrics(items: results, sites: allSites, keyword: q) { partialEnriched in
+                    await MainActor.run {
+                        if activeSearchKeyword == q {
+                            searchResultItems = partialEnriched
+                        }
+                    }
+                }
                 if activeSearchKeyword == q {
                     searchResultItems = enriched
                     isProbingMetrics = false
