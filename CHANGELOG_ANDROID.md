@@ -1,1 +1,1 @@
-- 修复部分联发科芯片等设备硬解特定片源（如 `c2.mtk.avc.decoder` 解码 `720×576` 视频）报错失败问题：开启 `DefaultRenderersFactory.setEnableDecoderFallback(true)`，并在遇到硬解器初始化或首帧解码失败时自动无缝回退至系统软件解码器（`c2.android.*` / `OMX.google.*`）重新起播
+- 修复 `TvBoxScreen.kt` 中 `tvBoxSoftwareDecoderFlags` 误插在 `@Composable` 注解与 `TvBoxPlayerSection` 之间导致的 Release APK 编译失败问题

@@ -4178,12 +4178,12 @@ fun TvBoxScreen(
     }
 }
 
-@kotlin.OptIn(UnstableApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
 private val tvBoxSoftwareDecoderFlags = java.util.Collections.synchronizedMap(
     java.util.WeakHashMap<ExoPlayer, java.util.concurrent.atomic.AtomicBoolean>()
 )
 
+@kotlin.OptIn(UnstableApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
 private fun TvBoxPlayerSection(
     exoPlayer: ExoPlayer,
     streamUrl: String,
