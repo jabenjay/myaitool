@@ -1523,6 +1523,14 @@ fun TvBoxScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        val req = BrowserDownloadManager.pendingTvBoxPlayRequest
+        if (req != null) {
+            BrowserDownloadManager.pendingTvBoxPlayRequest = null
+            openDownloadedFolder(req.folderTitle, req.items, req.clickedIndex)
+        }
+    }
+
     fun openVodItem(item: VodItem, resumeLine: Int = 0, resumeEp: Int = 0, resumePosMs: Long = 0L) {
         failoverJob?.cancel()
         activePlaybackToken++

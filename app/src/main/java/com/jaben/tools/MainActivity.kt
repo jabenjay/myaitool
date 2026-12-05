@@ -578,6 +578,7 @@ fun PocketToolboxApp(
                             val encoded = Uri.encode(targetUrl)
                             navController.navigate("tool/browser?url=$encoded")
                         },
+                        onOpenTvBoxPlayer = { safeNavigate("tool/tvbox") },
                         onBack = { navController.popBackStack() }
                     )
                 }

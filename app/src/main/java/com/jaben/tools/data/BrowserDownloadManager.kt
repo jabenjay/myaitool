@@ -1268,7 +1268,16 @@ class BrowserDownloadManager(
         }
     }
 
-    private companion object {
+    data class PendingTvBoxPlayRequest(
+        val folderTitle: String,
+        val items: List<DownloadTaskItem>,
+        val clickedIndex: Int
+    )
+
+    companion object {
+        @Volatile
+        var pendingTvBoxPlayRequest: PendingTvBoxPlayRequest? = null
+
         const val KEY_HISTORY = "download_history_json"
     }
 }

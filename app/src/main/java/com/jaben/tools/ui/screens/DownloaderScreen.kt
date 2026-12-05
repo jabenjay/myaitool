@@ -133,6 +133,7 @@ import kotlinx.coroutines.launch
 fun DownloaderScreen(
     proxyManager: ProxyManager,
     onOpenInBrowser: (String) -> Unit,
+    onOpenTvBoxPlayer: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -943,13 +944,14 @@ fun DownloaderScreen(
                                                                 if (!epExists || uriStr.isNullOrBlank()) {
                                                                     Toast.makeText(context, "本地文件已删除", Toast.LENGTH_SHORT).show()
                                                                 } else {
-                                                                    val playUri = if (uriStr.startsWith("/")) Uri.fromFile(java.io.File(uriStr)).toString() else uriStr
-                                                                    val epTitle = if (epItem.vodTitle.isNotBlank() && epItem.episodeTitle.isNotBlank()) {
-                                                                        "${epItem.vodTitle} · ${epItem.episodeTitle}"
-                                                                    } else {
-                                                                        epItem.episodeTitle.ifBlank { epItem.fileName }
-                                                                    }
-                                                                    playingLocalVideo = playUri to epTitle
+                                                                    val sortedEps = eps.sortedBy { it.episodeTitle.ifBlank { it.fileName } }
+                                                                    val clickedIdx = sortedEps.indexOfFirst { it.id == epItem.id }.coerceAtLeast(0)
+                                                                    BrowserDownloadManager.pendingTvBoxPlayRequest = BrowserDownloadManager.PendingTvBoxPlayRequest(
+                                                                        folderTitle = folderTitle,
+                                                                        items = sortedEps,
+                                                                        clickedIndex = clickedIdx
+                                                                    )
+                                                                    onOpenTvBoxPlayer()
                                                                 }
                                                             }
                                                         },
