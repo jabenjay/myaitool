@@ -9,6 +9,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -151,6 +156,7 @@ fun QrToolScreen(
     var caption by rememberSaveable { mutableStateOf("") }
     var centerText by rememberSaveable { mutableStateOf("") }
     var centerLogo by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     val centerLogoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -161,8 +167,7 @@ fun QrToolScreen(
                     android.graphics.BitmapFactory.decodeStream(input)
                 }
             }.getOrNull()?.let { bmp ->
-                centerLogo = bmp
-                centerText = ""
+                pendingCropBitmap = bmp
             }
         }
     }
@@ -637,10 +642,11 @@ fun QrToolScreen(
                                         OutlinedTextField(
                                             value = centerText,
                                             onValueChange = {
-                                                centerText = it
-                                                if (it.isNotBlank()) centerLogo = null
+                                                val limited = it.replace("\n", "").take(9)
+                                                centerText = limited
+                                                if (limited.isNotBlank()) centerLogo = null
                                             },
-                                            label = { Text("中央文字（可选）") },
+                                            label = { Text("中央文字（最多9字，每行3字）") },
                                             singleLine = true,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -911,6 +917,162 @@ fun QrToolScreen(
                     }
                 }
             )
+        }
+    }
+
+    pendingCropBitmap?.let { cropSource ->
+        QrSquareCropDialog(
+            bitmap = cropSource,
+            onDismiss = { pendingCropBitmap = null },
+            onConfirm = { cropped ->
+                centerLogo = cropped
+                centerText = ""
+                pendingCropBitmap = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun QrSquareCropDialog(
+    bitmap: Bitmap,
+    onDismiss: () -> Unit,
+    onConfirm: (Bitmap) -> Unit
+) {
+    var scale by remember { mutableStateOf(1f) }
+    var offsetX by remember { mutableStateOf(0f) }
+    var offsetY by remember { mutableStateOf(0f) }
+    var boxSizePx by remember { mutableStateOf(600f) }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "裁切中心图标（1:1 比例）",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black)
+                        .onSizeChanged { sz ->
+                            if (sz.width > 0) boxSizePx = sz.width.toFloat()
+                        }
+                        .pointerInput(bitmap) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                val baseScale = maxOf(
+                                    boxSizePx / bitmap.width.toFloat().coerceAtLeast(1f),
+                                    boxSizePx / bitmap.height.toFloat().coerceAtLeast(1f)
+                                ) * scale
+                                val drawW = bitmap.width * baseScale
+                                val drawH = bitmap.height * baseScale
+                                val maxOx = ((drawW - boxSizePx) / 2f).coerceAtLeast(0f)
+                                val maxOy = ((drawH - boxSizePx) / 2f).coerceAtLeast(0f)
+                                offsetX = (offsetX + dragAmount.x).coerceIn(-maxOx, maxOx)
+                                offsetY = (offsetY + dragAmount.y).coerceIn(-maxOy, maxOy)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val baseScale = maxOf(
+                        boxSizePx / bitmap.width.toFloat().coerceAtLeast(1f),
+                        boxSizePx / bitmap.height.toFloat().coerceAtLeast(1f)
+                    ) * scale
+                    val drawW = bitmap.width * baseScale
+                    val drawH = bitmap.height * baseScale
+                    val maxOx = ((drawW - boxSizePx) / 2f).coerceAtLeast(0f)
+                    val maxOy = ((drawH - boxSizePx) / 2f).coerceAtLeast(0f)
+                    val clampedX = offsetX.coerceIn(-maxOx, maxOx)
+                    val clampedY = offsetY.coerceIn(-maxOy, maxOy)
+
+                    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                        val dstLeft = (size.width - drawW) / 2f + clampedX
+                        val dstTop = (size.height - drawH) / 2f + clampedY
+                        drawContext.canvas.nativeCanvas.drawBitmap(
+                            bitmap,
+                            null,
+                            android.graphics.RectF(dstLeft, dstTop, dstLeft + drawW, dstTop + drawH),
+                            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("缩放", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    androidx.compose.material3.Slider(
+                        value = scale,
+                        onValueChange = { scale = it },
+                        valueRange = 1f..4f,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("取消", maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            val outSize = 512
+                            val outBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+                            val c = android.graphics.Canvas(outBmp)
+                            val baseScale = maxOf(
+                                boxSizePx / bitmap.width.toFloat().coerceAtLeast(1f),
+                                boxSizePx / bitmap.height.toFloat().coerceAtLeast(1f)
+                            ) * scale
+                            val drawW = bitmap.width * baseScale
+                            val drawH = bitmap.height * baseScale
+                            val maxOx = ((drawW - boxSizePx) / 2f).coerceAtLeast(0f)
+                            val maxOy = ((drawH - boxSizePx) / 2f).coerceAtLeast(0f)
+                            val clampedX = offsetX.coerceIn(-maxOx, maxOx)
+                            val clampedY = offsetY.coerceIn(-maxOy, maxOy)
+                            val factor = outSize / boxSizePx.coerceAtLeast(1f)
+                            val dstLeft = ((boxSizePx - drawW) / 2f + clampedX) * factor
+                            val dstTop = ((boxSizePx - drawH) / 2f + clampedY) * factor
+                            val dstW = drawW * factor
+                            val dstH = drawH * factor
+                            c.drawBitmap(
+                                bitmap,
+                                null,
+                                android.graphics.RectF(dstLeft, dstTop, dstLeft + dstW, dstTop + dstH),
+                                android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+                            )
+                            onConfirm(outBmp)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("确认裁切", maxLines = 1)
+                    }
+                }
+            }
         }
     }
 }

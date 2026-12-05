@@ -12,68 +12,114 @@ enum JoolsQRGenerator {
         let context = CIContext()
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
-        let hasBadge = centerLogo != nil || !centerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let cleanCenterText = String(
+            centerText
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\n", with: "")
+                .prefix(9)
+        )
+        let hasBadge = centerLogo != nil || !cleanCenterText.isEmpty
         filter.correctionLevel = hasBadge ? "H" : "M"
         guard let outputImage = filter.outputImage else { return nil }
-        let scale = size / max(outputImage.extent.size.width, 1)
+        let mw = max(1, Int(outputImage.extent.size.width.rounded()))
+        let scale = size / CGFloat(mw)
         let scaled = outputImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
         let baseImg = UIImage(cgImage: cgImage)
         if !hasBadge { return baseImg }
 
+        let cellSize = size / CGFloat(mw)
+        var clearModules = max(5, Int((CGFloat(mw) * 0.25).rounded()))
+        if clearModules % 2 != mw % 2 { clearModules += 1 }
+        clearModules = min(clearModules, max(5, mw - 14))
+        let clearStart = (mw - clearModules) / 2
+        let clearRect = CGRect(
+            x: CGFloat(clearStart) * cellSize,
+            y: CGFloat(clearStart) * cellSize,
+            width: CGFloat(clearModules) * cellSize,
+            height: CGFloat(clearModules) * cellSize
+        )
+
         let canvasSize = CGSize(width: size, height: size)
         let renderer = UIGraphicsImageRenderer(size: canvasSize)
-        return renderer.image { _ in
+        return renderer.image { ctx in
+            ctx.cgContext.interpolationQuality = .none
             baseImg.draw(in: CGRect(origin: .zero, size: canvasSize))
+
+            // Erase exact module-aligned center block so zero outer dots are half-clipped
+            UIColor.white.setFill()
+            UIRectFill(clearRect)
+
+            let outerGap = cellSize * 0.35
+            let badgeRect = clearRect.insetBy(dx: outerGap, dy: outerGap)
+            let badgeSize = badgeRect.width
+            let badgeRadius = badgeSize * 0.16
+            let bgPath = UIBezierPath(roundedRect: badgeRect, cornerRadius: badgeRadius)
+            UIColor.white.setFill()
+            bgPath.fill()
+            UIColor.black.withAlphaComponent(0.18).setStroke()
+            bgPath.lineWidth = max(1, size * 0.004)
+            bgPath.stroke()
+
             if let logo = centerLogo {
-                let badgeSize = size * 0.22
-                let badgeRect = CGRect(
-                    x: (size - badgeSize) / 2,
-                    y: (size - badgeSize) / 2,
-                    width: badgeSize,
-                    height: badgeSize
-                )
-                let bgPath = UIBezierPath(roundedRect: badgeRect, cornerRadius: badgeSize * 0.18)
-                UIColor.white.setFill()
-                bgPath.fill()
-                UIColor.black.withAlphaComponent(0.15).setStroke()
-                bgPath.lineWidth = max(1, size * 0.004)
-                bgPath.stroke()
-
-                let pad = badgeSize * 0.1
+                let pad = badgeSize * 0.06
                 let imgRect = badgeRect.insetBy(dx: pad, dy: pad)
-                let imgPath = UIBezierPath(roundedRect: imgRect, cornerRadius: badgeSize * 0.13)
+                let imgPath = UIBezierPath(roundedRect: imgRect, cornerRadius: badgeRadius * 0.8)
+                ctx.cgContext.saveGState()
                 imgPath.addClip()
+                ctx.cgContext.interpolationQuality = .high
                 logo.draw(in: imgRect)
-            } else {
-                let clean = String(centerText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8))
-                if !clean.isEmpty {
-                    let fontSize: CGFloat = clean.count <= 2 ? size * 0.068 : (clean.count <= 4 ? size * 0.048 : size * 0.036)
-                    let font = UIFont.boldSystemFont(ofSize: fontSize)
-                    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.black]
-                    let tSize = (clean as NSString).size(withAttributes: attrs)
-                    let badgeW = min(max(tSize.width + size * 0.06, size * 0.16), size * 0.28)
-                    let badgeH = max(tSize.height + size * 0.04, size * 0.13)
-                    let badgeRect = CGRect(
-                        x: (size - badgeW) / 2,
-                        y: (size - badgeH) / 2,
-                        width: badgeW,
-                        height: badgeH
-                    )
-                    let bgPath = UIBezierPath(roundedRect: badgeRect, cornerRadius: badgeH * 0.28)
-                    UIColor.white.setFill()
-                    bgPath.fill()
-                    UIColor.black.withAlphaComponent(0.22).setStroke()
-                    bgPath.lineWidth = max(1, size * 0.004)
-                    bgPath.stroke()
-
-                    let textRect = CGRect(
-                        x: badgeRect.midX - tSize.width / 2,
-                        y: badgeRect.midY - tSize.height / 2,
-                        width: tSize.width,
+                ctx.cgContext.restoreGState()
+            } else if !cleanCenterText.isEmpty {
+                var lines: [String] = []
+                var idx = cleanCenterText.startIndex
+                while idx < cleanCenterText.endIndex {
+                    let next = cleanCenterText.index(idx, offsetBy: 3, limitedBy: cleanCenterText.endIndex) ?? cleanCenterText.endIndex
+                    lines.append(String(cleanCenterText[idx..<next]))
+                    idx = next
+                }
+                let maxLineLen = lines.map(\.count).max() ?? 1
+                var fontSize: CGFloat = {
+                    switch lines.count {
+                    case 1:
+                        if maxLineLen <= 1 { return badgeSize * 0.44 }
+                        if maxLineLen == 2 { return badgeSize * 0.34 }
+                        return badgeSize * 0.27
+                    case 2:
+                        return badgeSize * 0.25
+                    default:
+                        return badgeSize * 0.21
+                    }
+                }()
+                let availW = badgeSize * 0.84
+                let availH = badgeSize * 0.84
+                while fontSize > 8 {
+                    let f = UIFont.boldSystemFont(ofSize: fontSize)
+                    let widest = lines.map { ($0 as NSString).size(withAttributes: [.font: f]).width }.max() ?? 0
+                    let lineH = f.lineHeight * 1.08
+                    if widest <= availW && lineH * CGFloat(lines.count) <= availH { break }
+                    fontSize *= 0.92
+                }
+                let font = UIFont.boldSystemFont(ofSize: fontSize)
+                let para = NSMutableParagraphStyle()
+                para.alignment = .center
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: UIColor.black,
+                    .paragraphStyle: para
+                ]
+                let lineH = font.lineHeight * 1.08
+                let totalH = lineH * CGFloat(lines.count)
+                let startTop = badgeRect.midY - totalH / 2
+                for (i, line) in lines.enumerated() {
+                    let tSize = (line as NSString).size(withAttributes: attrs)
+                    let lineRect = CGRect(
+                        x: badgeRect.minX,
+                        y: startTop + lineH * CGFloat(i) + (lineH - tSize.height) / 2,
+                        width: badgeRect.width,
                         height: tSize.height
                     )
-                    (clean as NSString).draw(in: textRect, withAttributes: attrs)
+                    (line as NSString).draw(in: lineRect, withAttributes: attrs)
                 }
             }
         }

@@ -69,6 +69,18 @@ object QrCodeHelper {
             val drawArea = sizePx - padding * 2f
             val cellSize = drawArea / mw.toFloat()
 
+            val cleanCenterText = centerText.trim().replace("\n", "").take(9)
+            val hasCenterBadge = centerLogo != null || cleanCenterText.isNotEmpty()
+            var clearStart = -1
+            var clearEnd = -1
+            if (hasCenterBadge) {
+                var clearModules = kotlin.math.round(mw * 0.25f).toInt().coerceAtLeast(5)
+                if (clearModules % 2 != mw % 2) clearModules += 1
+                clearModules = clearModules.coerceAtMost((mw - 16).coerceAtLeast(5))
+                clearStart = (mw - clearModules) / 2
+                clearEnd = clearStart + clearModules - 1
+            }
+
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = fgColor
                 style = Paint.Style.FILL
@@ -76,6 +88,9 @@ object QrCodeHelper {
 
             for (y in 0 until mh) {
                 for (x in 0 until mw) {
+                    if (hasCenterBadge && x in clearStart..clearEnd && y in clearStart..clearEnd) {
+                        continue
+                    }
                     if (matrix.get(x, y)) {
                         val left = padding + x * cellSize
                         val top = padding + y * cellSize
@@ -103,73 +118,85 @@ object QrCodeHelper {
                 }
             }
 
-            if (centerLogo != null) {
-                val badgeSize = sizePx * 0.22f
-                val left = (sizePx - badgeSize) / 2f
-                val top = (sizePx - badgeSize) / 2f
-                val badgeRect = RectF(left, top, left + badgeSize, top + badgeSize)
-                val badgeRadius = badgeSize * 0.18f
+            if (hasCenterBadge && clearStart >= 0) {
+                val clearModulesCount = (clearEnd - clearStart + 1).toFloat()
+                val clearLeft = padding + clearStart * cellSize
+                val clearTop = padding + clearStart * cellSize
+                val clearSize = clearModulesCount * cellSize
+                val outerGap = cellSize * 0.35f
+                val badgeLeft = clearLeft + outerGap
+                val badgeTop = clearTop + outerGap
+                val badgeSize = (clearSize - outerGap * 2f).coerceAtLeast(cellSize * 3f)
+                val badgeRect = RectF(badgeLeft, badgeTop, badgeLeft + badgeSize, badgeTop + badgeSize)
+                val badgeRadius = badgeSize * 0.16f
+
                 val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = bgColor
                     style = Paint.Style.FILL
                 }
                 val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = fgColor
-                    alpha = 40
+                    alpha = 45
                     style = Paint.Style.STROKE
                     strokeWidth = sizePx * 0.004f
                 }
                 canvas.drawRoundRect(badgeRect, badgeRadius, badgeRadius, bgPaint)
                 canvas.drawRoundRect(badgeRect, badgeRadius, badgeRadius, borderPaint)
 
-                val pad = badgeSize * 0.1f
-                val imgRect = RectF(left + pad, top + pad, left + badgeSize - pad, top + badgeSize - pad)
-                val clipPath = android.graphics.Path().apply {
-                    addRoundRect(imgRect, badgeRadius * 0.75f, badgeRadius * 0.75f, android.graphics.Path.Direction.CW)
-                }
-                canvas.save()
-                canvas.clipPath(clipPath)
-                val srcSize = minOf(centerLogo.width, centerLogo.height)
-                val sx = (centerLogo.width - srcSize) / 2
-                val sy = (centerLogo.height - srcSize) / 2
-                val srcRect = android.graphics.Rect(sx, sy, sx + srcSize, sy + srcSize)
-                canvas.drawBitmap(centerLogo, srcRect, imgRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                canvas.restore()
-            } else if (centerText.isNotBlank()) {
-                val cleanCenter = centerText.trim().take(8)
-                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = fgColor
-                    isFakeBoldText = true
-                    textAlign = Paint.Align.CENTER
-                    textSize = when {
-                        cleanCenter.length <= 2 -> sizePx * 0.068f
-                        cleanCenter.length <= 4 -> sizePx * 0.048f
-                        else -> sizePx * 0.036f
+                if (centerLogo != null) {
+                    val pad = badgeSize * 0.06f
+                    val imgRect = RectF(badgeLeft + pad, badgeTop + pad, badgeLeft + badgeSize - pad, badgeTop + badgeSize - pad)
+                    val clipPath = android.graphics.Path().apply {
+                        addRoundRect(imgRect, badgeRadius * 0.8f, badgeRadius * 0.8f, android.graphics.Path.Direction.CW)
+                    }
+                    canvas.save()
+                    canvas.clipPath(clipPath)
+                    val srcSize = minOf(centerLogo.width, centerLogo.height)
+                    val sx = (centerLogo.width - srcSize) / 2
+                    val sy = (centerLogo.height - srcSize) / 2
+                    val srcRect = android.graphics.Rect(sx, sy, sx + srcSize, sy + srcSize)
+                    canvas.drawBitmap(centerLogo, srcRect, imgRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    canvas.restore()
+                } else if (cleanCenterText.isNotEmpty()) {
+                    val lines = cleanCenterText.chunked(3)
+                    val maxLineLen = lines.maxOfOrNull { it.length } ?: 1
+                    val availW = badgeSize * 0.84f
+                    val availH = badgeSize * 0.84f
+                    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = fgColor
+                        isFakeBoldText = true
+                        textAlign = Paint.Align.CENTER
+                        textSize = when (lines.size) {
+                            1 -> if (maxLineLen <= 1) badgeSize * 0.44f else if (maxLineLen == 2) badgeSize * 0.34f else badgeSize * 0.27f
+                            2 -> badgeSize * 0.25f
+                            else -> badgeSize * 0.21f
+                        }
+                    }
+                    // Auto-fit to guarantee no overflow for wide characters
+                    while (textPaint.textSize > 10f) {
+                        val widest = lines.maxOfOrNull { textPaint.measureText(it) } ?: 0f
+                        val fm = textPaint.fontMetrics
+                        val lineH = (fm.descent - fm.ascent) * 1.08f
+                        if (widest <= availW && lineH * lines.size <= availH) break
+                        textPaint.textSize *= 0.92f
+                    }
+                    val fm = textPaint.fontMetrics
+                    val lineH = (fm.descent - fm.ascent) * 1.08f
+                    val totalH = lineH * lines.size
+                    val cx = badgeRect.centerX()
+                    val startTop = badgeRect.centerY() - totalH / 2f
+                    val bounds = android.graphics.Rect()
+                    lines.forEachIndexed { idx, line ->
+                        val lineCenterY = startTop + lineH * (idx + 0.5f)
+                        textPaint.getTextBounds(line, 0, line.length, bounds)
+                        val baseline = if (bounds.height() > 0) {
+                            lineCenterY - (bounds.top + bounds.bottom) / 2f
+                        } else {
+                            lineCenterY - (fm.ascent + fm.descent) / 2f
+                        }
+                        canvas.drawText(line, cx, baseline, textPaint)
                     }
                 }
-                val textW = textPaint.measureText(cleanCenter)
-                val badgeW = (textW + sizePx * 0.06f).coerceIn(sizePx * 0.16f, sizePx * 0.28f)
-                val fm = textPaint.fontMetrics
-                val textH = fm.descent - fm.ascent
-                val badgeH = (textH + sizePx * 0.04f).coerceAtLeast(sizePx * 0.13f)
-                val cx = sizePx / 2f
-                val cy = sizePx / 2f
-                val badgeRect = RectF(cx - badgeW / 2f, cy - badgeH / 2f, cx + badgeW / 2f, cy + badgeH / 2f)
-                val r = badgeH * 0.28f
-                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = bgColor
-                    style = Paint.Style.FILL
-                }
-                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = fgColor
-                    alpha = 60
-                    style = Paint.Style.STROKE
-                    strokeWidth = sizePx * 0.004f
-                }
-                canvas.drawRoundRect(badgeRect, r, r, bgPaint)
-                canvas.drawRoundRect(badgeRect, r, r, borderPaint)
-                val baseline = cy - (fm.ascent + fm.descent) / 2f
-                canvas.drawText(cleanCenter, cx, baseline, textPaint)
             }
 
             if (caption.isNotBlank()) {

@@ -11,6 +11,8 @@ struct QrToolView: View {
     @State private var centerText = ""
     @State private var centerLogo: UIImage?
     @State private var selectedLogoItem: PhotosPickerItem?
+    @State private var pendingCropImage: UIImage?
+    @State private var showCropSheet = false
     @State private var qrImage: UIImage?
     @State private var toastMsg: String?
 
@@ -64,11 +66,29 @@ struct QrToolView: View {
                 if let data = try? await item?.loadTransferable(type: Data.self),
                    let uiImg = UIImage(data: data) {
                     await MainActor.run {
-                        centerLogo = uiImg
-                        centerText = ""
-                        regenerateQR()
+                        pendingCropImage = uiImg
+                        showCropSheet = true
                     }
                 }
+            }
+        }
+        .sheet(isPresented: $showCropSheet) {
+            if let cropImg = pendingCropImage {
+                QrSquareCropSheet(
+                    image: cropImg,
+                    onCancel: {
+                        showCropSheet = false
+                        pendingCropImage = nil
+                        selectedLogoItem = nil
+                    },
+                    onConfirm: { cropped in
+                        centerLogo = cropped
+                        centerText = ""
+                        showCropSheet = false
+                        pendingCropImage = nil
+                        regenerateQR()
+                    }
+                )
             }
         }
         .onChange(of: decodePhotoItem) { item in
@@ -145,10 +165,15 @@ struct QrToolView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("中央文字或图标（可选）").font(.system(size: 13, weight: .semibold))
                     HStack(spacing: 8) {
-                        TextField("中央文字", text: $centerText)
+                        TextField("中央文字（最多9字，每行3字）", text: $centerText)
                             .textFieldStyle(.roundedBorder)
                             .onChange(of: centerText) { newVal in
-                                if !newVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                let limited = String(newVal.replacingOccurrences(of: "\n", with: "").prefix(9))
+                                if limited != newVal {
+                                    centerText = limited
+                                    return
+                                }
+                                if !limited.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                     centerLogo = nil
                                 }
                                 regenerateQR()
@@ -407,6 +432,119 @@ struct QrToolView: View {
             ]
             try? SimpleZipArchive.createZip(entries: entries, to: outUrl)
             exportedShareURL = outUrl
+        }
+    }
+}
+
+
+private struct QrSquareCropSheet: View {
+    let image: UIImage
+    let onCancel: () -> Void
+    let onConfirm: (UIImage) -> Void
+
+    @State private var scale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var dragStartOffset: CGSize? = nil
+    @State private var cropBoxSize: CGFloat = 300
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                GeometryReader { geo in
+                    let boxSize = min(geo.size.width, geo.size.height)
+                    let imgW = max(image.size.width, 1)
+                    let imgH = max(image.size.height, 1)
+                    let baseScale = max(boxSize / imgW, boxSize / imgH) * scale
+                    let drawW = imgW * baseScale
+                    let drawH = imgH * baseScale
+                    let maxOx = max(0, (drawW - boxSize) / 2)
+                    let maxOy = max(0, (drawH - boxSize) / 2)
+                    let clampedX = min(max(offset.width, -maxOx), maxOx)
+                    let clampedY = min(max(offset.height, -maxOy), maxOy)
+
+                    ZStack {
+                        Color.black
+                        Image(uiImage: image)
+                            .resizable()
+                            .frame(width: drawW, height: drawH)
+                            .offset(x: clampedX, y: clampedY)
+                    }
+                    .onAppear {
+                        if boxSize > 10 { cropBoxSize = boxSize }
+                    }
+                    .onChange(of: boxSize) { newSz in
+                        if newSz > 10 { cropBoxSize = newSz }
+                    }
+                    .frame(width: boxSize, height: boxSize)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.white.opacity(0.85), lineWidth: 2)
+                    )
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture()
+                            .onChanged { value in
+                                let base = dragStartOffset ?? offset
+                                if dragStartOffset == nil { dragStartOffset = offset }
+                                offset = CGSize(
+                                    width: min(max(base.width + value.translation.width, -maxOx), maxOx),
+                                    height: min(max(base.height + value.translation.height, -maxOy), maxOy)
+                                )
+                            }
+                            .onEnded { _ in
+                                dragStartOffset = nil
+                            }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .aspectRatio(1, contentMode: .fit)
+                .padding(.horizontal, 20)
+
+                HStack(spacing: 10) {
+                    Text("缩放")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                    Slider(value: $scale, in: 1...4)
+                }
+                .padding(.horizontal, 20)
+
+                Spacer()
+            }
+            .padding(.top, 16)
+            .navigationTitle("裁切中心图标（1:1）")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { onCancel() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认裁切") {
+                        let outSize: CGFloat = 512
+                        let imgW = max(image.size.width, 1)
+                        let imgH = max(image.size.height, 1)
+                        let refBox: CGFloat = max(cropBoxSize, 10)
+                        let baseScale = max(refBox / imgW, refBox / imgH) * scale
+                        let drawW = imgW * baseScale
+                        let drawH = imgH * baseScale
+                        let maxOx = max(0, (drawW - refBox) / 2)
+                        let maxOy = max(0, (drawH - refBox) / 2)
+                        let clampedX = min(max(offset.width, -maxOx), maxOx)
+                        let clampedY = min(max(offset.height, -maxOy), maxOy)
+                        let factor = outSize / refBox
+                        let dstW = drawW * factor
+                        let dstH = drawH * factor
+                        let dstX = ((refBox - drawW) / 2 + clampedX) * factor
+                        let dstY = ((refBox - drawH) / 2 + clampedY) * factor
+                        let renderer = UIGraphicsImageRenderer(size: CGSize(width: outSize, height: outSize))
+                        let cropped = renderer.image { _ in
+                            image.draw(in: CGRect(x: dstX, y: dstY, width: dstW, height: dstH))
+                        }
+                        onConfirm(cropped)
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
         }
     }
 }
