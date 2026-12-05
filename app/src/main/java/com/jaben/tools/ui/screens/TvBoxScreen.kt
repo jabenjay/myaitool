@@ -2529,7 +2529,6 @@ fun TvBoxScreen(
                                         openDownloadedFolder(folderTitle, folderItems, clickedIdx)
                                     },
                                     onPauseDownload = { dlItem -> dm.pauseDownload(dlItem.id) },
-                                onSwitchDownloadSource = { dlItem -> scope.launch { autoSwitchDownloadSource(dlItem) } },
                                     onSwitchDownloadSource = { dlItem -> scope.launch { autoSwitchDownloadSource(dlItem) } },
                                     onResumeDownload = { dlItem -> dm.resumeDownload(dlItem.id) },
                                     onDeleteDownloaded = { dlItem, deleteLocalFile ->
