@@ -154,7 +154,7 @@ struct TvBoxView: View {
             for dlItem in items {
                 let isTvItem = !dlItem.vodTitle.isEmpty || (dlItem.customSubPath?.contains("/Videos/") == true)
                 guard isTvItem else { continue }
-                if dlItem.status == .preparing || dlItem.status == .pending || dlItem.status == .downloading {
+                if dlItem.status == .downloading {
                     sessionActiveDownloadIds.insert(dlItem.id)
                 } else if dlItem.status == .failed,
                           sessionActiveDownloadIds.contains(dlItem.id),
