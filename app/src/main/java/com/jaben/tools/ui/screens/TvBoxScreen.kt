@@ -1824,9 +1824,7 @@ fun TvBoxScreen(
                             ?: line.episodes.getOrNull((targetNum - 1).coerceAtLeast(0))
                     } else null
                 if (matchedEp == null || matchedEp.url.isBlank() || matchedEp.url == item.url) continue
-                val resolved = runCatching {
-                    repo.resolvePlayUrl(candSite, line.flag, matchedEp.url)
-                }.getOrNull() ?: matchedEp.url
+                val resolved = matchedEp.url
                 if (resolved.isBlank() || resolved == item.url) continue
                 if (probeDownloadableMediaUrl(resolved)) {
                     dm.replaceSourceAndRestart(
