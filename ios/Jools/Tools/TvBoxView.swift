@@ -84,6 +84,8 @@ struct TvBoxView: View {
     @State private var showDanmakuSearchSheet = false
     @State private var showDanmakuStyleSheet = false
     @State private var showEpisodeDownloadSheet = false
+    @State private var sessionActiveDownloadIds: Set<String> = []
+    @State private var autoSwitchedDownloadIds: Set<String> = []
     @State private var showDownloadNoticeOverlay = false
     @State private var alertMessage: String? = nil
     @State private var browserFallbackItem: VodItem? = nil
@@ -145,6 +147,21 @@ struct TvBoxView: View {
                 detailAndPlayerView(detail: detail, isIPadWide: isIPadWide)
             }
             snifferOverlayView
+        }
+        .onChange(of: downloadMgr.items) { items in
+            for dlItem in items {
+                let isTvItem = !dlItem.vodTitle.isEmpty || (dlItem.customSubPath?.contains("/Videos/") == true)
+                guard isTvItem else { continue }
+                if dlItem.status == .downloading {
+                    sessionActiveDownloadIds.insert(dlItem.id)
+                } else if dlItem.status == .failed,
+                          sessionActiveDownloadIds.contains(dlItem.id),
+                          !autoSwitchedDownloadIds.contains(dlItem.id),
+                          dlItem.errorMessage != "暂无有效下载源，请换个时间再试" {
+                    autoSwitchedDownloadIds.insert(dlItem.id)
+                    Task { await autoSwitchDownloadSource(dlItem) }
+                }
+            }
         }
     }
 

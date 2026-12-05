@@ -1842,6 +1842,28 @@ fun TvBoxScreen(
         dm.setTaskStatusMessage(item.id, DownloadStatus.FAILED, "暂无有效下载源，请换个时间再试")
     }
 
+    val sessionActiveDownloadIds = remember { mutableSetOf<String>() }
+    val autoSwitchedDownloadIds = remember { mutableSetOf<String>() }
+    LaunchedEffect(allDownloadItems) {
+        for (dlItem in allDownloadItems) {
+            val isTvItem = dlItem.vodTitle.isNotBlank() ||
+                (dlItem.customDirPath?.contains("TvBoxVideos") == true) ||
+                (dlItem.customDirPath?.contains("/Videos/") == true)
+            if (!isTvItem) continue
+            if (dlItem.status == DownloadStatus.DOWNLOADING) {
+                sessionActiveDownloadIds.add(dlItem.id)
+            } else if (
+                dlItem.status == DownloadStatus.FAILED &&
+                dlItem.id in sessionActiveDownloadIds &&
+                dlItem.id !in autoSwitchedDownloadIds &&
+                dlItem.errorMessage != "暂无有效下载源，请换个时间再试"
+            ) {
+                autoSwitchedDownloadIds.add(dlItem.id)
+                scope.launch { autoSwitchDownloadSource(dlItem) }
+            }
+        }
+    }
+
     suspend fun prepareCacheMoreData(folderName: String, folderItems: List<DownloadTaskItem>): TvBoxCacheMoreData? {
         val cleanTitle = folderName.trim()
         if (cleanTitle.isBlank()) return null
