@@ -117,6 +117,9 @@ struct TvBoxView: View {
     @State private var dragSeekTargetSec: Double = 0
     @State private var isBarSeeking: Bool = false
     @State private var barSliderRatio: Double = 0
+    @State private var pendingSeekTargetSec: Double? = nil
+    @State private var pendingSeekDeadline: Date = .distantPast
+    @State private var pendingSeekToken: Int = 0
 
     private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     private let progressTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
@@ -753,11 +756,44 @@ struct TvBoxView: View {
         }
     }
 
+    private func seekPlayerWithLock(toSeconds targetSec: Double) {
+        let clamped = durationSec > 0 ? min(max(0.0, targetSec), durationSec) : max(0.0, targetSec)
+        currentTimeSec = clamped
+        if durationSec > 0 {
+            barSliderRatio = clamped / durationSec
+        }
+        pendingSeekToken &+= 1
+        let token = pendingSeekToken
+        pendingSeekTargetSec = clamped
+        pendingSeekDeadline = Date().addingTimeInterval(5.0)
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+            DispatchQueue.main.async {
+                guard pendingSeekToken == token else { return }
+                if finished || Date() >= pendingSeekDeadline {
+                    pendingSeekTargetSec = nil
+                }
+            }
+        }
+    }
+
     private func handleProgressTick() {
         guard selectedDetail != nil else { return }
         if !isBarSeeking && !isHorizontalDragging {
             let t = player.currentTime().seconds
-            if t.isFinite && t >= 0 {
+            if let lockTarget = pendingSeekTargetSec {
+                if t.isFinite && abs(t - lockTarget) <= 1.2 {
+                    pendingSeekTargetSec = nil
+                } else if Date() < pendingSeekDeadline {
+                    currentTimeSec = lockTarget
+                    if durationSec > 0 {
+                        barSliderRatio = min(max(lockTarget / durationSec, 0), 1)
+                    }
+                } else {
+                    pendingSeekTargetSec = nil
+                }
+            }
+            if pendingSeekTargetSec == nil && t.isFinite && t >= 0 {
                 currentTimeSec = t
                 if t > 3.0, let detail = selectedDetail,
                    Date().timeIntervalSince(lastProgressSaveAt) >= 4.0,
@@ -1704,9 +1740,7 @@ struct TvBoxView: View {
                         let cur = player.currentTime().seconds.isFinite ? player.currentTime().seconds : currentTimeSec
                         let maxDur = durationSec > 0 ? durationSec : (cur + 10.0)
                         let target = min(max(0.0, cur + Double(zone * 10)), maxDur)
-                        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-                        currentTimeSec = target
-                        if durationSec > 0 { barSliderRatio = target / durationSec }
+                        seekPlayerWithLock(toSeconds: target)
                         seekOverlayAccumSec = (seekOverlaySide == zone) ? (seekOverlayAccumSec + 10) : 10
                         seekOverlaySide = zone
                         seekOverlayDismissWork?.cancel()
@@ -1741,9 +1775,7 @@ struct TvBoxView: View {
                 },
                 onHorizontalDragEnded: {
                     if isHorizontalDragging {
-                        let target = CMTime(seconds: dragSeekTargetSec, preferredTimescale: 600)
-                        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-                        currentTimeSec = dragSeekTargetSec
+                        seekPlayerWithLock(toSeconds: dragSeekTargetSec)
                         isHorizontalDragging = false
                     }
                 },
@@ -2101,8 +2133,7 @@ struct TvBoxView: View {
                                     currentTimeSec = frac * durationSec
                                 },
                                 onEnded: {
-                                    let target = CMTime(seconds: barSliderRatio * durationSec, preferredTimescale: 600)
-                                    player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                                    seekPlayerWithLock(toSeconds: barSliderRatio * durationSec)
                                     isBarSeeking = false
                                 }
                             )

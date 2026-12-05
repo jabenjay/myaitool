@@ -10,7 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -282,6 +283,7 @@ fun QrToolScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = innerPadding.calculateTopPadding())
+                .imePadding()
         ) {
             SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
@@ -681,11 +683,17 @@ fun QrToolScreen(
                                         OutlinedTextField(
                                             value = centerText,
                                             onValueChange = {
-                                                val limited = it.replace("\n", "").take(9)
-                                                centerText = limited
-                                                if (limited.isNotBlank()) centerLogo = null
+                                                centerText = it
+                                                if (it.isNotBlank()) centerLogo = null
                                             },
-                                            label = { Text("中央文字（最多9字，每行3字）") },
+                                            label = {
+                                                Text(
+                                                    text = "最多输入9个字",
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                )
+                                            },
                                             singleLine = true,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -982,6 +990,9 @@ private fun QrSquareCropDialog(
     var offsetX by remember { mutableStateOf(0f) }
     var offsetY by remember { mutableStateOf(0f) }
     var boxSizePx by remember { mutableStateOf(600f) }
+    var fillWhite by remember { mutableStateOf(true) }
+    val fillComposeColor = if (fillWhite) Color.White else Color.Black
+    val fillAndroidColor = if (fillWhite) android.graphics.Color.WHITE else android.graphics.Color.BLACK
 
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -995,33 +1006,47 @@ private fun QrSquareCropDialog(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "裁切中心图标（1:1 比例）",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "裁切中心图标（1:1 比例）",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(
+                        onClick = { fillWhite = !fillWhite },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(if (fillWhite) "白底" else "黑底", fontSize = 11.5.sp, maxLines = 1)
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color.Black)
+                        .background(fillComposeColor)
                         .onSizeChanged { sz ->
                             if (sz.width > 0) boxSizePx = sz.width.toFloat()
                         }
                         .pointerInput(bitmap) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val newScale = (scale * zoom).coerceIn(0.25f, 10f)
+                                scale = newScale
                                 val baseScale = maxOf(
                                     boxSizePx / bitmap.width.toFloat().coerceAtLeast(1f),
                                     boxSizePx / bitmap.height.toFloat().coerceAtLeast(1f)
-                                ) * scale
+                                ) * newScale
                                 val drawW = bitmap.width * baseScale
                                 val drawH = bitmap.height * baseScale
-                                val maxOx = ((drawW - boxSizePx) / 2f).coerceAtLeast(0f)
-                                val maxOy = ((drawH - boxSizePx) / 2f).coerceAtLeast(0f)
-                                offsetX = (offsetX + dragAmount.x).coerceIn(-maxOx, maxOx)
-                                offsetY = (offsetY + dragAmount.y).coerceIn(-maxOy, maxOy)
+                                val maxOx = kotlin.math.abs(drawW - boxSizePx) / 2f
+                                val maxOy = kotlin.math.abs(drawH - boxSizePx) / 2f
+                                offsetX = (offsetX + pan.x).coerceIn(-maxOx, maxOx)
+                                offsetY = (offsetY + pan.y).coerceIn(-maxOy, maxOy)
                             }
                         },
                     contentAlignment = Alignment.Center
@@ -1032,12 +1057,13 @@ private fun QrSquareCropDialog(
                     ) * scale
                     val drawW = bitmap.width * baseScale
                     val drawH = bitmap.height * baseScale
-                    val maxOx = ((drawW - boxSizePx) / 2f).coerceAtLeast(0f)
-                    val maxOy = ((drawH - boxSizePx) / 2f).coerceAtLeast(0f)
+                    val maxOx = kotlin.math.abs(drawW - boxSizePx) / 2f
+                    val maxOy = kotlin.math.abs(drawH - boxSizePx) / 2f
                     val clampedX = offsetX.coerceIn(-maxOx, maxOx)
                     val clampedY = offsetY.coerceIn(-maxOy, maxOy)
 
                     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawRect(color = fillComposeColor)
                         val dstLeft = (size.width - drawW) / 2f + clampedX
                         val dstTop = (size.height - drawH) / 2f + clampedY
                         drawContext.canvas.nativeCanvas.drawBitmap(
@@ -1050,23 +1076,16 @@ private fun QrSquareCropDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+                            .border(2.dp, Color.Gray.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("缩放", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    androidx.compose.material3.Slider(
-                        value = scale,
-                        onValueChange = { scale = it },
-                        valueRange = 1f..4f,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                Text(
+                    text = "双指缩放（0.25x～10x），单指拖动位置",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1083,14 +1102,15 @@ private fun QrSquareCropDialog(
                             val outSize = 512
                             val outBmp = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
                             val c = android.graphics.Canvas(outBmp)
+                            c.drawColor(fillAndroidColor)
                             val baseScale = maxOf(
                                 boxSizePx / bitmap.width.toFloat().coerceAtLeast(1f),
                                 boxSizePx / bitmap.height.toFloat().coerceAtLeast(1f)
                             ) * scale
                             val drawW = bitmap.width * baseScale
                             val drawH = bitmap.height * baseScale
-                            val maxOx = ((drawW - boxSizePx) / 2f).coerceAtLeast(0f)
-                            val maxOy = ((drawH - boxSizePx) / 2f).coerceAtLeast(0f)
+                            val maxOx = kotlin.math.abs(drawW - boxSizePx) / 2f
+                            val maxOy = kotlin.math.abs(drawH - boxSizePx) / 2f
                             val clampedX = offsetX.coerceIn(-maxOx, maxOx)
                             val clampedY = offsetY.coerceIn(-maxOy, maxOy)
                             val factor = outSize / boxSizePx.coerceAtLeast(1f)

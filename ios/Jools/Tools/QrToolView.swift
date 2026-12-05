@@ -172,15 +172,11 @@ struct QrToolView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("中央文字或图标（可选）").font(.system(size: 13, weight: .semibold))
                     HStack(spacing: 8) {
-                        TextField("中央文字（最多9字，每行3字）", text: $centerText)
+                        TextField("最多输入9个字", text: $centerText)
                             .textFieldStyle(.roundedBorder)
+                            .lineLimit(1)
                             .onChange(of: centerText) { newVal in
-                                let limited = String(newVal.replacingOccurrences(of: "\n", with: "").prefix(9))
-                                if limited != newVal {
-                                    centerText = limited
-                                    return
-                                }
-                                if !limited.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                if !newVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                     centerLogo = nil
                                 }
                                 regenerateQR()
@@ -478,13 +474,15 @@ private struct QrSquareCropSheet: View {
     let onConfirm: (UIImage) -> Void
 
     @State private var scale: CGFloat = 1.0
+    @State private var pinchBaseScale: CGFloat? = nil
     @State private var offset: CGSize = .zero
     @State private var dragStartOffset: CGSize? = nil
     @State private var cropBoxSize: CGFloat = 300
+    @State private var fillWhite: Bool = true
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
                 GeometryReader { geo in
                     let boxSize = min(geo.size.width, geo.size.height)
                     let imgW = max(image.size.width, 1)
@@ -492,13 +490,13 @@ private struct QrSquareCropSheet: View {
                     let baseScale = max(boxSize / imgW, boxSize / imgH) * scale
                     let drawW = imgW * baseScale
                     let drawH = imgH * baseScale
-                    let maxOx = max(0, (drawW - boxSize) / 2)
-                    let maxOy = max(0, (drawH - boxSize) / 2)
+                    let maxOx = abs(drawW - boxSize) / 2
+                    let maxOy = abs(drawH - boxSize) / 2
                     let clampedX = min(max(offset.width, -maxOx), maxOx)
                     let clampedY = min(max(offset.height, -maxOy), maxOy)
 
                     ZStack {
-                        Color.black
+                        (fillWhite ? Color.white : Color.black)
                         Image(uiImage: image)
                             .resizable()
                             .frame(width: drawW, height: drawH)
@@ -514,7 +512,7 @@ private struct QrSquareCropSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(Color.white.opacity(0.85), lineWidth: 2)
+                            .stroke(Color.gray.opacity(0.55), lineWidth: 2)
                     )
                     .contentShape(Rectangle())
                     .gesture(
@@ -531,16 +529,40 @@ private struct QrSquareCropSheet: View {
                                 dragStartOffset = nil
                             }
                     )
+                    .simultaneousGesture(
+                        MagnificationGesture()
+                            .onChanged { val in
+                                let base = pinchBaseScale ?? scale
+                                if pinchBaseScale == nil { pinchBaseScale = scale }
+                                scale = min(max(base * val, 0.25), 10.0)
+                            }
+                            .onEnded { _ in
+                                pinchBaseScale = nil
+                            }
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .aspectRatio(1, contentMode: .fit)
                 .padding(.horizontal, 20)
 
-                HStack(spacing: 10) {
-                    Text("缩放")
-                        .font(.system(size: 13))
+                HStack {
+                    Text("双指缩放（0.25x～10x），单指拖动位置")
+                        .font(.system(size: 12))
                         .foregroundColor(.secondary)
-                    Slider(value: $scale, in: 1...4)
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        fillWhite.toggle()
+                    } label: {
+                        Text(fillWhite ? "白底" : "黑底")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor.opacity(0.14))
+                            .foregroundColor(.accentColor)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 20)
 
@@ -562,8 +584,8 @@ private struct QrSquareCropSheet: View {
                         let baseScale = max(refBox / imgW, refBox / imgH) * scale
                         let drawW = imgW * baseScale
                         let drawH = imgH * baseScale
-                        let maxOx = max(0, (drawW - refBox) / 2)
-                        let maxOy = max(0, (drawH - refBox) / 2)
+                        let maxOx = abs(drawW - refBox) / 2
+                        let maxOy = abs(drawH - refBox) / 2
                         let clampedX = min(max(offset.width, -maxOx), maxOx)
                         let clampedY = min(max(offset.height, -maxOy), maxOy)
                         let factor = outSize / refBox
@@ -573,6 +595,8 @@ private struct QrSquareCropSheet: View {
                         let dstY = ((refBox - drawH) / 2 + clampedY) * factor
                         let renderer = UIGraphicsImageRenderer(size: CGSize(width: outSize, height: outSize))
                         let cropped = renderer.image { _ in
+                            (fillWhite ? UIColor.white : UIColor.black).setFill()
+                            UIRectFill(CGRect(origin: .zero, size: CGSize(width: outSize, height: outSize)))
                             image.draw(in: CGRect(x: dstX, y: dstY, width: dstW, height: dstH))
                         }
                         onConfirm(cropped)
