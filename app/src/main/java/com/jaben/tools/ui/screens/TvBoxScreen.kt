@@ -2683,8 +2683,6 @@ fun TvBoxScreen(
                                     },
                                     onPauseDownload = { dlItem -> dm.pauseDownload(dlItem.id) },
                                     onSwitchDownloadSource = { dlItem -> scope.launch { autoSwitchDownloadSource(dlItem) } },
-                                onSearchCacheMore = { fName, fItems -> prepareCacheMoreData(fName, fItems) },
-                                onStartCacheMoreDownload = { cData, eps, dlDm -> startCacheMoreDownload(cData, eps, dlDm) },
                                     onSearchCacheMore = { fName, fItems -> prepareCacheMoreData(fName, fItems) },
                                     onStartCacheMoreDownload = { cData, eps, dlDm -> startCacheMoreDownload(cData, eps, dlDm) },
                                     onResumeDownload = { dlItem -> dm.resumeDownload(dlItem.id) },
@@ -3195,6 +3193,8 @@ fun TvBoxScreen(
                                     }
                                     dm.removeRecord(dlItem.id)
                                 },
+                                onSearchCacheMore = { fName, fItems -> prepareCacheMoreData(fName, fItems) },
+                                onStartCacheMoreDownload = { cData, eps, dlDm -> startCacheMoreDownload(cData, eps, dlDm) },
                                 onOpenDownloader = onOpenDownloader,
                                 modifier = Modifier.weight(1f).fillMaxWidth()
                             )

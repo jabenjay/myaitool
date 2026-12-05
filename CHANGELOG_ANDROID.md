@@ -1,4 +1,3 @@
 # Android 更新日志
 
-- 修复 `TvBoxScreen.kt` 中「缓存更多剧集」条幅错位导致的编译报错，将其正确放置于已下载剧集文件夹展开底部。
-- 优化 `PushGit` 构建历史弹窗加载态：当从消息通知直接跳转并处于加载中状态时，弹窗内显示无进度旋转加载动画与「正在加载构建记录...」，不再误显示「暂无构建记录」。
+- 修复 `TvBoxScreen.kt` 中 `TvBoxDownloadedTab` 重复传入 `onSearchCacheMore` / `onStartCacheMoreDownload` 参数导致的编译报错，并补全主页「已下载」标签页对应回调。
