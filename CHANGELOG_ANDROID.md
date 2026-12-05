@@ -1,1 +1,1 @@
-- PushGit 选择目标仓库下拉列表底部新增「新建仓库」选项，点击后弹出创建弹窗，支持填写仓库名称、仓库介绍、设置是否私有及是否自动初始化 README（自动创建 `main` 分支），创建成功后自动加入列表并切换为当前目标仓库
+- 修复 `PushGitScreen.kt` 缺失 `HorizontalDivider` 包名限定及误用 `snackbarHostState`（改用 `Toast.makeText`）导致的 Android Release 编译失败问题

@@ -625,7 +625,7 @@ fun PushGitScreen(
                                         }
                                     )
                                 }
-                                HorizontalDivider()
+                                androidx.compose.material3.HorizontalDivider()
                                 DropdownMenuItem(
                                     text = {
                                         Row(
@@ -1457,7 +1457,7 @@ fun PushGitScreen(
                                 branches = listOf(defaultBranch)
                                 diffSummary = null
                                 engine.saveConfig(pat, fullName, defaultBranch, commitMessage)
-                                snackbarHostState.showSnackbar("已创建并切换至仓库 $fullName")
+                                Toast.makeText(context, "已创建并切换至仓库 $fullName", Toast.LENGTH_SHORT).show()
                             }.onFailure { err ->
                                 isCreatingRepo = false
                                 createRepoError = err.message ?: "创建仓库失败"
