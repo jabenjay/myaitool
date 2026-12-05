@@ -622,6 +622,27 @@ final class PushGitEngine: ObservableObject {
         return (sha, text)
     }
 
+    func uploadRepoFileBytes(_ pat: String, repo: String, branch: String, path: String, data: Data, knownSha: String? = nil, message: String = "") async throws {
+        let encodedPath = path.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }.joined(separator: "/")
+        let cleanBranch = branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "main" : branch
+        var resolvedSha = knownSha
+        if resolvedSha == nil || resolvedSha?.isEmpty == true {
+            let refQ = cleanBranch.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cleanBranch
+            if let metaData = try? await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/contents/\(encodedPath)?ref=\(refQ)", pat: pat, body: nil),
+               let obj = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any],
+               let sha = obj["sha"] as? String, !sha.isEmpty {
+                resolvedSha = sha
+            }
+        }
+        var body: [String: Any] = [
+            "message": message.isEmpty ? "Upload \(path) via PushGit" : message,
+            "content": data.base64EncodedString(),
+            "branch": cleanBranch
+        ]
+        if let sha = resolvedSha, !sha.isEmpty { body["sha"] = sha }
+        _ = try await apiRequest(method: "PUT", urlStr: "https://api.github.com/repos/\(repo)/contents/\(encodedPath)", pat: pat, body: body)
+    }
+
     func updateRepoFile(_ pat: String, repo: String, branch: String, path: String, sha: String?, content: String, message: String) async throws {
         let encodedPath = path.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }.joined(separator: "/")
         var body: [String: Any] = [

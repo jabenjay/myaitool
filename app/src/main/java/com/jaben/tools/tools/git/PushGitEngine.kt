@@ -1124,6 +1124,40 @@ class PushGitEngine(private val context: Context) {
         }
     }
 
+    suspend fun uploadRepoFileBytes(
+        pat: String,
+        ownerRepoInput: String,
+        branch: String,
+        path: String,
+        bytes: ByteArray,
+        knownSha: String? = null,
+        message: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val repo = parseOwnerRepo(ownerRepoInput)
+            val cleanBranch = branch.trim().ifBlank { "main" }
+            val encodedPath = encodeGitHubPath(path)
+            val resolvedSha = knownSha?.takeIf { it.isNotBlank() } ?: runCatching {
+                val metaResp = apiRequest(
+                    "GET",
+                    "https://api.github.com/repos/$repo/contents/$encodedPath?ref=${java.net.URLEncoder.encode(cleanBranch, "UTF-8")}",
+                    pat,
+                    null
+                )
+                JSONObject(metaResp).optString("sha").takeIf { it.isNotBlank() }
+            }.getOrNull()
+            val encodedContent = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val body = JSONObject().apply {
+                put("message", message.trim().ifBlank { "Upload $path via PushGit" })
+                put("content", encodedContent)
+                put("branch", cleanBranch)
+                if (!resolvedSha.isNullOrBlank()) put("sha", resolvedSha)
+            }.toString()
+            val resp = apiRequest("PUT", "https://api.github.com/repos/$repo/contents/$encodedPath", pat, body)
+            JSONObject(resp).optJSONObject("commit")?.optString("sha").orEmpty().ifBlank { "committed" }
+        }
+    }
+
     suspend fun updateRepoFile(
         pat: String,
         ownerRepoInput: String,

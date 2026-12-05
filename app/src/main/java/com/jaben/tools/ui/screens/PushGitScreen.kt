@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.ManageSearch
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -2713,6 +2714,70 @@ private fun RepoBrowserEditorDialog(
         }
     }
 
+    var isUploadingFiles by remember { mutableStateOf(false) }
+    val uploadRepoFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        isUploadingFiles = true
+        scope.launch {
+            var uploadedCount = 0
+            var lastError: String? = null
+            for (uri in uris) {
+                val filePair = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        var displayName = ""
+                        context.contentResolver.query(
+                            uri,
+                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null,
+                            null,
+                            null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) displayName = cursor.getString(idx).orEmpty()
+                            }
+                        }
+                        if (displayName.isBlank()) {
+                            displayName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null }
+                                ?: "upload_${System.currentTimeMillis()}"
+                        }
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: throw IllegalStateException("无法读取文件 $displayName")
+                        displayName to bytes
+                    }.getOrElse { err ->
+                        lastError = err.message
+                        null
+                    }
+                } ?: continue
+                val (fileName, bytes) = filePair
+                val targetPath = if (currentPath.isBlank()) fileName else "$currentPath/$fileName"
+                val knownSha = items.firstOrNull { it.path == targetPath }?.sha
+                engine.uploadRepoFileBytes(
+                    pat = pat,
+                    ownerRepoInput = repo,
+                    branch = branch,
+                    path = targetPath,
+                    bytes = bytes,
+                    knownSha = knownSha,
+                    message = "Upload $fileName via PushGit"
+                ).onSuccess {
+                    uploadedCount++
+                }.onFailure { err ->
+                    lastError = err.message ?: "上传失败"
+                }
+            }
+            isUploadingFiles = false
+            if (uploadedCount > 0) {
+                Toast.makeText(context, "已上传 $uploadedCount 个文件到当前目录", Toast.LENGTH_SHORT).show()
+                loadDirectory(currentPath)
+            } else if (!lastError.isNullOrBlank()) {
+                Toast.makeText(context, "上传失败: $lastError", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     var isChunkedMode by remember { mutableStateOf(false) }
     var editorChunks by remember { mutableStateOf<List<String>>(emptyList()) }
     var currentChunkIdx by remember { mutableStateOf(0) }
@@ -2823,29 +2888,83 @@ private fun RepoBrowserEditorDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (editingPath == null) {
-                        IconButton(
-                            onClick = {
-                                newFileName = ""
-                                showNewFileDialog = true
-                            },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "新建文件", modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(
-                            onClick = { loadDirectory(currentPath) },
-                            enabled = !isLoading,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "刷新", modifier = Modifier.size(19.dp))
-                        }
-                    }
-                    TextButton(
-                        onClick = onDismiss,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text("关闭", fontSize = 13.sp)
+                        if (editingPath == null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !isLoading && !isUploadingFiles) {
+                                        uploadRepoFileLauncher.launch(arrayOf("*/*"))
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isUploadingFiles) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.Upload,
+                                        contentDescription = "上传文件",
+                                        tint = if (!isLoading) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        newFileName = ""
+                                        showNewFileDialog = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "新建文件",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !isLoading) {
+                                        loadDirectory(currentPath)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = "刷新",
+                                    tint = if (!isLoading) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onDismiss)
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "关闭",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 

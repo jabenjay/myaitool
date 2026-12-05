@@ -1356,6 +1356,8 @@ struct RepoBrowserEditorSheet: View {
     @State private var commitMsg = ""
     @State private var isSaving = false
     @State private var copyToast: String? = nil
+    @State private var showUploadImporter = false
+    @State private var isUploadingFiles = false
 
     var body: some View {
         NavigationStack {
@@ -1531,6 +1533,75 @@ struct RepoBrowserEditorSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
+                }
+                if editingPath == nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        HStack(spacing: 10) {
+                            Button {
+                                showUploadImporter = true
+                            } label: {
+                                if isUploadingFiles {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "arrow.up.doc")
+                                        .font(.system(size: 15))
+                                }
+                            }
+                            .disabled(isLoading || isUploadingFiles)
+                            Button {
+                                Task { await loadDir(currentPath) }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 15))
+                            }
+                            .disabled(isLoading)
+                        }
+                    }
+                }
+            }
+            .fileImporter(
+                isPresented: $showUploadImporter,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: true
+            ) { result in
+                guard case .success(let urls) = result, !urls.isEmpty else { return }
+                isUploadingFiles = true
+                Task {
+                    var uploadedCount = 0
+                    var lastErr: String?
+                    for url in urls {
+                        let accessed = url.startAccessingSecurityScopedResource()
+                        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                        do {
+                            let data = try Data(contentsOf: url)
+                            let fileName = url.lastPathComponent
+                            let targetPath = currentPath.isEmpty ? fileName : "\(currentPath)/\(fileName)"
+                            let knownSha = items.first(where: { $0.path == targetPath })?.sha
+                            try await engine.uploadRepoFileBytes(
+                                pat,
+                                repo: repo,
+                                branch: branch,
+                                path: targetPath,
+                                data: data,
+                                knownSha: knownSha,
+                                message: "Upload \(fileName) via PushGit"
+                            )
+                            uploadedCount += 1
+                        } catch {
+                            lastErr = error.localizedDescription
+                        }
+                    }
+                    await MainActor.run {
+                        isUploadingFiles = false
+                        if uploadedCount > 0 {
+                            copyToast = "已上传 \(uploadedCount) 个文件到当前目录"
+                        } else if let err = lastErr {
+                            copyToast = "上传失败: \(err)"
+                        }
+                    }
+                    if uploadedCount > 0 {
+                        await loadDir(currentPath)
+                    }
                 }
             }
             .task { await loadDir("") }
