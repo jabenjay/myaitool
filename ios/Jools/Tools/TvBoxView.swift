@@ -85,7 +85,9 @@ struct TvBoxView: View {
     @State private var showDanmakuStyleSheet = false
     @State private var showEpisodeDownloadSheet = false
     @State private var sessionActiveDownloadIds: Set<String> = []
-    @State private var autoSwitchedDownloadIds: Set<String> = []
+    @State private var autoSwitchAttemptsById: [String: Int] = [:]
+    @State private var activeAutoSwitchIds: Set<String> = []
+    @State private var triedUrlsById: [String: Set<String>] = [:]
     @State private var showDownloadNoticeOverlay = false
     @State private var alertMessage: String? = nil
     @State private var browserFallbackItem: VodItem? = nil
@@ -152,14 +154,15 @@ struct TvBoxView: View {
             for dlItem in items {
                 let isTvItem = !dlItem.vodTitle.isEmpty || (dlItem.customSubPath?.contains("/Videos/") == true)
                 guard isTvItem else { continue }
-                if dlItem.status == .downloading {
+                if dlItem.status == .preparing || dlItem.status == .pending || dlItem.status == .downloading {
                     sessionActiveDownloadIds.insert(dlItem.id)
                 } else if dlItem.status == .failed,
                           sessionActiveDownloadIds.contains(dlItem.id),
-                          !autoSwitchedDownloadIds.contains(dlItem.id),
+                          !activeAutoSwitchIds.contains(dlItem.id),
+                          (autoSwitchAttemptsById[dlItem.id] ?? 0) < 6,
                           dlItem.errorMessage != "暂无有效下载源，请换个时间再试" {
-                    autoSwitchedDownloadIds.insert(dlItem.id)
-                    Task { await autoSwitchDownloadSource(dlItem) }
+                    autoSwitchAttemptsById[dlItem.id, default: 0] += 1
+                    Task { await autoSwitchDownloadSource(dlItem, isManual: false) }
                 }
             }
         }
@@ -204,7 +207,7 @@ struct TvBoxView: View {
             onDanmakuSaved: { danmakuCacheVersion += 1 },
             onPlayDownloaded: playDownloadedFolder,
             onPauseDownload: { item in downloadMgr.pauseDownload(item) },
-            onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item) } },
+            onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item, isManual: true) } },
             onSearchCacheMore: { fName, fItems in await prepareCacheMoreData(folderName: fName, folderItems: fItems) },
             onStartCacheMoreDownload: { cData, eps, dlDm in await startCacheMoreDownload(data: cData, selectedEps: eps, downloadDanmaku: dlDm) },
             onResumeDownload: { item in downloadMgr.resumeDownload(item) },
@@ -273,9 +276,12 @@ struct TvBoxView: View {
 
     private func probeDownloadableMediaUrl(_ urlStr: String) async -> Bool {
         guard let url = URL(string: urlStr) else { return false }
+        let isM3u8Url = urlStr.lowercased().contains(".m3u8")
         var req = URLRequest(url: url, timeoutInterval: 5)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
-        req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        if !isM3u8Url {
+            req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        }
         do {
             let (data, resp) = try await ProxyManager.makeDownloadSession(timeoutSec: 6).data(for: req)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) || http.statusCode == 206 else {
@@ -283,11 +289,11 @@ struct TvBoxView: View {
             }
             let ctype = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
             if ctype.contains("text/html") || data.isEmpty { return false }
-            let head = String(data: data.prefix(1024), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let head = String(data: data.prefix(4096), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if head.lowercased().hasPrefix("<html") || head.lowercased().hasPrefix("<!doctype") {
                 return false
             }
-            if urlStr.lowercased().contains(".m3u8") || head.hasPrefix("#EXTM3U") {
+            if isM3u8Url || head.hasPrefix("#EXTM3U") {
                 return head.contains("#EXTINF") || head.contains("#EXT-X-STREAM-INF")
             }
             return true
@@ -296,7 +302,17 @@ struct TvBoxView: View {
         }
     }
 
-    private func autoSwitchDownloadSource(_ item: BrowserDownloadItem) async {
+    private func autoSwitchDownloadSource(_ item: BrowserDownloadItem, isManual: Bool = false) async {
+        guard !activeAutoSwitchIds.contains(item.id) else { return }
+        activeAutoSwitchIds.insert(item.id)
+        defer { activeAutoSwitchIds.remove(item.id) }
+        if isManual {
+            autoSwitchAttemptsById[item.id] = 0
+        }
+        var triedSet = triedUrlsById[item.id] ?? []
+        if !item.sourceUrl.isEmpty { triedSet.insert(item.sourceUrl) }
+        triedUrlsById[item.id] = triedSet
+
         let baseName = (item.fileName as NSString).deletingPathExtension
         let vodTitle = item.vodTitle.isEmpty
             ? (baseName.contains("_") ? String(baseName.split(separator: "_", maxSplits: 1).first ?? Substring(baseName)) : baseName)
@@ -317,7 +333,9 @@ struct TvBoxView: View {
         }
         let searched = await repo.searchSitesConcurrently(sites: httpSites, keyword: vodTitle, threads: 32)
         let exact = searched.filter { $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(vodTitle) == .orderedSame }
-        let pool = exact.isEmpty ? searched.filter { $0.vodName.localizedCaseInsensitiveContains(vodTitle) } : exact
+        let exactKeys = Set(exact.map { "\($0.siteKey)|\($0.vodId)" })
+        let fuzzy = searched.filter { !exactKeys.contains("\($0.siteKey)|\($0.vodId)") && $0.vodName.localizedCaseInsensitiveContains(vodTitle) }
+        let pool = exact + fuzzy
         if pool.isEmpty {
             downloadMgr.setTaskStatusMessage(id: item.id, status: .failed, errorMessage: "暂无有效下载源，请换个时间再试")
             return
@@ -351,10 +369,12 @@ struct TvBoxView: View {
                     let idxFallback = max(0, n - 1)
                     return idxFallback < line.episodes.count ? line.episodes[idxFallback] : nil
                 }()
-                guard let ep = matchedEp, !ep.url.isEmpty, ep.url != item.sourceUrl else { continue }
+                guard let ep = matchedEp, !ep.url.isEmpty else { continue }
                 let resolved = ep.url
-                guard !resolved.isEmpty, resolved != item.sourceUrl else { continue }
+                guard !resolved.isEmpty, !triedSet.contains(resolved) else { continue }
                 if await probeDownloadableMediaUrl(resolved) {
+                    triedSet.insert(resolved)
+                    triedUrlsById[item.id] = triedSet
                     downloadMgr.replaceSourceAndRestart(
                         id: item.id,
                         newUrl: resolved,
@@ -364,6 +384,8 @@ struct TvBoxView: View {
                     )
                     return
                 }
+                triedSet.insert(resolved)
+                triedUrlsById[item.id] = triedSet
             }
         }
         downloadMgr.setTaskStatusMessage(id: item.id, status: .failed, errorMessage: "暂无有效下载源，请换个时间再试")
@@ -410,7 +432,12 @@ struct TvBoxView: View {
         }
 
         guard let finalDetail = chosenDetail else { return nil }
-        let cachedKeys = Set(folderItems.map { item in
+        let allForShow = downloadMgr.items.filter {
+            $0.status != .failed &&
+                ($0.vodTitle.caseInsensitiveCompare(cleanTitle) == .orderedSame ||
+                 $0.fileName.lowercased().hasPrefix("\(cleanTitle.lowercased())_"))
+        }
+        let cachedKeys = Set((folderItems + allForShow).map { item in
             let base = (item.fileName as NSString).deletingPathExtension
             let epRaw = item.episodeTitle.isEmpty
                 ? (base.contains("_") ? String(base.split(separator: "_", maxSplits: 1).last ?? Substring(base)) : base)
@@ -429,8 +456,29 @@ struct TvBoxView: View {
 
     private func startCacheMoreDownload(data: TvBoxCacheMoreData, selectedEps: [VodEpisode], downloadDanmaku: Bool) async -> Int {
         let cleanVod = data.folderName.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        let liveExistingKeys = Set(downloadMgr.items.filter {
+            $0.status != .failed &&
+                ($0.vodTitle.caseInsensitiveCompare(cleanVod) == .orderedSame ||
+                 $0.vodTitle.caseInsensitiveCompare(data.folderName) == .orderedSame ||
+                 $0.fileName.lowercased().hasPrefix("\(cleanVod.lowercased())_"))
+        }.map { item in
+            let base = (item.fileName as NSString).deletingPathExtension
+            let epRaw = item.episodeTitle.isEmpty
+                ? (base.contains("_") ? String(base.split(separator: "_", maxSplits: 1).last ?? Substring(base)) : base)
+                : item.episodeTitle
+            return normalizeEpKey(epRaw)
+        })
+        let filteredEps = selectedEps.filter { !liveExistingKeys.contains(normalizeEpKey($0.name)) }
+        if filteredEps.count < selectedEps.count {
+            let skipped = selectedEps.count - filteredEps.count
+            await MainActor.run {
+                alertMessage = filteredEps.isEmpty ? "所选剧集均已存在下载记录" : "已跳过 \(skipped) 集已存在下载记录的剧集"
+            }
+        }
+        guard !filteredEps.isEmpty else { return 0 }
+
         // 立即为每一集创建可见下载记录（状态：正在搜索可用下载源...），用户无需等待
-        let placeholderTasks: [(ep: VodEpisode, item: BrowserDownloadItem, fileName: String)] = selectedEps.map { ep in
+        let placeholderTasks: [(ep: VodEpisode, item: BrowserDownloadItem, fileName: String)] = filteredEps.map { ep in
             let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
             let placeholderName = "\(cleanVod)_\(cleanEp).mp4"
             let created = downloadMgr.createPreparingTask(
@@ -849,7 +897,7 @@ struct TvBoxView: View {
                         onDanmakuSaved: { danmakuCacheVersion += 1 },
                         onPlayDownloaded: playDownloadedFolder,
                         onPauseDownload: { item in downloadMgr.pauseDownload(item) },
-                        onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item) } },
+                        onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item, isManual: true) } },
                         onSearchCacheMore: { fName, fItems in await prepareCacheMoreData(folderName: fName, folderItems: fItems) },
                         onStartCacheMoreDownload: { cData, eps, dlDm in await startCacheMoreDownload(data: cData, selectedEps: eps, downloadDanmaku: dlDm) },
                         onResumeDownload: { item in downloadMgr.resumeDownload(item) },
@@ -1469,7 +1517,7 @@ struct TvBoxView: View {
                     .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 4) {
                         ForEach(Array(fullscreenSourceCandidates.enumerated()), id: \.offset) { _, cand in
                             let isCurrent = cand.siteKey == detail.item.siteKey && cand.vodId == detail.item.vodId
                             Button {
@@ -1870,7 +1918,7 @@ struct TvBoxView: View {
                             Spacer()
                         } else {
                             ScrollView {
-                                LazyVStack(spacing: 6) {
+                                LazyVStack(spacing: 4) {
                                     ForEach(Array(fullscreenSourceCandidates.enumerated()), id: \.offset) { _, cand in
                                         let isCurrent = cand.siteKey == detail.item.siteKey && cand.vodId == detail.item.vodId
                                         Button {
@@ -4763,7 +4811,34 @@ private struct TvBoxEpisodeDownloadSheet: View {
     @State private var downloadDanmaku: Bool = true
     @State private var isSubmitting: Bool = false
 
+    private func epKey(_ name: String) -> String {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let range = clean.range(of: "\\d+", options: .regularExpression),
+           let num = Int(clean[range]) {
+            return "ep_\(num)"
+        }
+        return clean
+    }
+
+    private var existingEpKeys: Set<String> {
+        let cleanVod = vodName.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        return Set(downloadMgr.items.filter {
+            $0.status != .failed &&
+                ($0.vodTitle.caseInsensitiveCompare(cleanVod) == .orderedSame ||
+                 $0.vodTitle.caseInsensitiveCompare(vodName) == .orderedSame ||
+                 $0.fileName.lowercased().hasPrefix("\(cleanVod.lowercased())_"))
+        }.map { item in
+            let base = (item.fileName as NSString).deletingPathExtension
+            let epRaw = item.episodeTitle.isEmpty
+                ? (base.contains("_") ? String(base.split(separator: "_", maxSplits: 1).last ?? Substring(base)) : base)
+                : item.episodeTitle
+            return epKey(epRaw)
+        })
+    }
+
     var body: some View {
+        let existingKeys = existingEpKeys
+        let uncachedIndices = episodes.indices.filter { !existingKeys.contains(epKey(episodes[$0].name)) }
         NavigationStack {
             VStack(spacing: 10) {
                 Toggle("同时下载弹幕", isOn: $downloadDanmaku)
@@ -4775,32 +4850,42 @@ private struct TvBoxEpisodeDownloadSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundColor(.secondary)
                     Spacer()
-                    Button(selectedIndices.count == episodes.count ? "取消全选" : "全选") {
-                        if selectedIndices.count == episodes.count {
+                    Button(uncachedIndices.isEmpty ? "已全部缓存" : (selectedIndices.count >= uncachedIndices.count ? "取消全选" : "全选")) {
+                        if selectedIndices.count >= uncachedIndices.count {
                             selectedIndices.removeAll()
                         } else {
-                            selectedIndices = Set(episodes.indices)
+                            selectedIndices = Set(uncachedIndices)
                         }
                     }
                     .font(.system(size: 13))
+                    .disabled(uncachedIndices.isEmpty)
                 }
                 .padding(.horizontal)
 
                 List(episodes.indices, id: \.self) { idx in
                     let ep = episodes[idx]
-                    let checked = selectedIndices.contains(idx)
+                    let isCached = existingKeys.contains(epKey(ep.name))
+                    let checked = !isCached && selectedIndices.contains(idx)
                     Button {
-                        if checked { selectedIndices.remove(idx) } else { selectedIndices.insert(idx) }
+                        if !isCached {
+                            if checked { selectedIndices.remove(idx) } else { selectedIndices.insert(idx) }
+                        }
                     } label: {
                         HStack {
-                            Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(checked ? .accentColor : .secondary)
+                            Image(systemName: isCached ? "checkmark.circle.fill" : (checked ? "checkmark.circle.fill" : "circle"))
+                                .foregroundColor(isCached ? .secondary.opacity(0.45) : (checked ? .accentColor : .secondary))
                             Text(ep.name)
-                                .foregroundColor(.primary)
+                                .foregroundColor(isCached ? .secondary : .primary)
                                 .lineLimit(1)
                             Spacer()
+                            if isCached {
+                                Text("已存在")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.accentColor)
+                            }
                         }
                     }
+                    .disabled(isCached)
                 }
             }
             .navigationTitle("选择下载集数")
@@ -4817,7 +4902,8 @@ private struct TvBoxEpisodeDownloadSheet: View {
                 }
             }
             .onAppear {
-                if episodes.indices.contains(currentEpisodeIndex) {
+                if episodes.indices.contains(currentEpisodeIndex),
+                   !existingEpKeys.contains(epKey(episodes[currentEpisodeIndex].name)) {
                     selectedIndices = [currentEpisodeIndex]
                 }
             }
@@ -6199,39 +6285,42 @@ private struct TvBoxCacheMoreSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundColor(.secondary)
                     Spacer()
-                    let targetPool = uncachedIndices.isEmpty ? Array(data.episodes.indices) : uncachedIndices
-                    Button(selectedIndices.count >= targetPool.count ? "取消全选" : "全选未缓存") {
-                        if selectedIndices.count >= targetPool.count {
+                    Button(uncachedIndices.isEmpty ? "已全部缓存" : (selectedIndices.count >= uncachedIndices.count ? "取消全选" : "全选未缓存")) {
+                        if selectedIndices.count >= uncachedIndices.count {
                             selectedIndices.removeAll()
                         } else {
-                            selectedIndices = Set(targetPool)
+                            selectedIndices = Set(uncachedIndices)
                         }
                     }
                     .font(.system(size: 13))
+                    .disabled(uncachedIndices.isEmpty)
                 }
                 .padding(.horizontal)
 
                 List(data.episodes.indices, id: \.self) { idx in
                     let ep = data.episodes[idx]
                     let isCached = data.cachedEpKeys.contains(epKey(ep.name))
-                    let checked = selectedIndices.contains(idx)
+                    let checked = !isCached && selectedIndices.contains(idx)
                     Button {
-                        if checked { selectedIndices.remove(idx) } else { selectedIndices.insert(idx) }
+                        if !isCached {
+                            if checked { selectedIndices.remove(idx) } else { selectedIndices.insert(idx) }
+                        }
                     } label: {
                         HStack {
-                            Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(checked ? .accentColor : .secondary)
+                            Image(systemName: isCached ? "checkmark.circle.fill" : (checked ? "checkmark.circle.fill" : "circle"))
+                                .foregroundColor(isCached ? .secondary.opacity(0.45) : (checked ? .accentColor : .secondary))
                             Text(ep.name)
-                                .foregroundColor(.primary)
+                                .foregroundColor(isCached ? .secondary : .primary)
                                 .lineLimit(1)
                             Spacer()
                             if isCached {
-                                Text("已缓存")
+                                Text("已存在")
                                     .font(.system(size: 11))
                                     .foregroundColor(.accentColor)
                             }
                         }
                     }
+                    .disabled(isCached)
                 }
             }
             .navigationTitle(data.folderName)
