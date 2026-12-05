@@ -157,12 +157,12 @@ fun DownloaderScreen(
     }
     val tasks by engine.tasks.collectAsState()
     val browserItems by browserDm.items.collectAsState()
-    val isVideoBrowserItem: (DownloadTaskItem) -> Boolean = remember {
-        val exts = setOf("mp4", "mkv", "ts", "mov", "m4v", "avi", "flv", "webm", "wmv", "3gp", "mpg", "mpeg")
-        { item ->
-            val ext = item.fileName.substringAfterLast('.', "").lowercase()
-            item.vodTitle.isNotBlank() || item.mimeType.startsWith("video/", ignoreCase = true) || ext in exts
-        }
+    val videoExts = remember {
+        setOf("mp4", "mkv", "ts", "mov", "m4v", "avi", "flv", "webm", "wmv", "3gp", "mpg", "mpeg")
+    }
+    fun isVideoBrowserItem(item: DownloadTaskItem): Boolean {
+        val ext = item.fileName.substringAfterLast('.', "").lowercase()
+        return item.vodTitle.isNotBlank() || item.mimeType.startsWith("video/", ignoreCase = true) || ext in videoExts
     }
     val activeBrowserItems = remember(browserItems) {
         browserItems.filter { it.status != DownloadStatus.COMPLETED }

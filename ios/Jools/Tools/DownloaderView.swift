@@ -204,7 +204,7 @@ struct DownloaderView: View {
                                 }
                                 selectedVideoIds.subtract(pendingDeleteVideoIds)
                             }
-                            if selectedTaskIds.isEmpty && selectedVideoIds.isEmpty && isSelectionMode && filteredTasks.isEmpty && activeVideoItems.isEmpty && doneVideoFolders.isEmpty {
+                            if selectedTaskIds.isEmpty && selectedVideoIds.isEmpty && isSelectionMode && filteredTasks.isEmpty && activeBrowserItems.isEmpty && doneVideoFolders.isEmpty && doneOtherBrowserItems.isEmpty {
                                 isSelectionMode = false
                             }
                             showDeleteConfirm = false
