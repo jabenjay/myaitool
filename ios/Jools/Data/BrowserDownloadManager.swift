@@ -360,7 +360,8 @@ final class BrowserDownloadManager: ObservableObject {
         items[idx].totalBytes = 0
         items[idx].speedBytesPerSec = 0
         items[idx].errorMessage = nil
-        items[idx].localRelativePath = nil
+        items[idx].localFileName = nil
+        items[idx].customSavedPath = nil
         saveMeta()
         enqueueOrLaunch(item: items[idx], customSaveDir: nil)
     }

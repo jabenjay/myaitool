@@ -1799,7 +1799,7 @@ fun TvBoxScreen(
             dm.setTaskStatusMessage(item.id, DownloadStatus.FAILED, "暂无有效下载源，请换个时间再试")
             return
         }
-        val probed = repo.probeSearchResultsMetrics(items = pool, sites = httpSites, keyword = vodTitle)
+        val probed = repo.probeSearchResultsMetrics(items = pool, sites = httpSites, keyword = vodTitle, onUpdated = {})
         val ranked = sortSourceCandidatesBySpeed(probed).let { list ->
             val others = list.filter { !(it.siteKey == item.siteKey && it.vodId == item.vodId) }
             val same = list.filter { it.siteKey == item.siteKey && it.vodId == item.vodId }
@@ -4802,6 +4802,7 @@ private fun TvBoxPlayerSection(
                 }
 
                 Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
@@ -4809,7 +4810,7 @@ private fun TvBoxPlayerSection(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) { controlTick++ }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     if (durationMs > 0L) {
                         TvBoxSlimSeekBar(
@@ -4829,12 +4830,15 @@ private fun TvBoxPlayerSection(
                         )
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.weight(1f, fill = false)
                         ) {
                             IconButton(
@@ -4848,7 +4852,7 @@ private fun TvBoxPlayerSection(
                                         doPlay()
                                     }
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -4857,7 +4861,7 @@ private fun TvBoxPlayerSection(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
-                            IconButton(onClick = { controlTick++; onNextEpisode() }, modifier = Modifier.size(28.dp)) {
+                            IconButton(onClick = { controlTick++; onNextEpisode() }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Rounded.SkipNext, contentDescription = "下一集", tint = Color.White, modifier = Modifier.size(20.dp))
                             }
                             Text(
@@ -4871,41 +4875,13 @@ private fun TvBoxPlayerSection(
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (isFullscreen && onOpenEpisodePicker != null) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .height(28.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            controlTick++
-                                            onOpenEpisodePicker()
-                                        }
-                                        .padding(horizontal = 6.dp)
-                                ) {
-                                    Text("选集", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                                }
-                            }
                             if (!isLocalMedia) {
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .height(28.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            controlTick++
-                                            onOpenSourcePicker()
-                                        }
-                                        .padding(horizontal = 6.dp)
-                                ) {
-                                    Text("换源", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                                }
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(28.dp)
+                                        .size(30.dp)
                                         .clip(CircleShape)
                                         .combinedClickable(
                                             onClick = {
@@ -4925,11 +4901,37 @@ private fun TvBoxPlayerSection(
                                         modifier = Modifier.size(17.dp)
                                     )
                                 }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            controlTick++
+                                            onOpenSourcePicker()
+                                        }
+                                        .padding(horizontal = 6.dp)
+                                ) {
+                                    Text("换源", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                }
                             }
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .height(28.dp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        controlTick++
+                                        fillZoomMode = !fillZoomMode
+                                    }
+                                    .padding(horizontal = 6.dp)
+                            ) {
+                                Text(if (fillZoomMode) "填充" else "适应", color = Color.White, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .height(30.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable {
                                         controlTick++
@@ -4938,25 +4940,27 @@ private fun TvBoxPlayerSection(
                                         playbackSpeed = next
                                         exoPlayer.setPlaybackSpeed(next)
                                     }
-                                    .padding(horizontal = 5.dp)
+                                    .padding(horizontal = 6.dp)
                             ) {
                                 val speedLabel = if (playbackSpeed == 1.0f) "1x" else "${playbackSpeed}x"
                                 Text(speedLabel, color = Color.White, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                             }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .height(28.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        controlTick++
-                                        fillZoomMode = !fillZoomMode
-                                    }
-                                    .padding(horizontal = 5.dp)
-                            ) {
-                                Text(if (fillZoomMode) "填充" else "适应", color = Color.White, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                            if (isFullscreen && onOpenEpisodePicker != null) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            controlTick++
+                                            onOpenEpisodePicker()
+                                        }
+                                        .padding(horizontal = 6.dp)
+                                ) {
+                                    Text("选集", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                }
                             }
-                            IconButton(onClick = { controlTick++; onToggleFullscreen() }, modifier = Modifier.size(28.dp)) {
+                            IconButton(onClick = { controlTick++; onToggleFullscreen() }, modifier = Modifier.size(32.dp)) {
                                 Icon(
                                     imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                                     contentDescription = "全屏切换",

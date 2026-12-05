@@ -187,7 +187,6 @@ struct TvBoxView: View {
             onDanmakuSaved: { danmakuCacheVersion += 1 },
             onPlayDownloaded: playDownloadedFolder,
             onPauseDownload: { item in downloadMgr.pauseDownload(item) },
-                        onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item) } },
             onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item) } },
             onResumeDownload: { item in downloadMgr.resumeDownload(item) },
             onDeleteDownloaded: deleteDownloadedItem,
@@ -259,7 +258,7 @@ struct TvBoxView: View {
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
         req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
         do {
-            let (data, resp) = try await ProxyManager.sharedURLSession(timeoutSec: 6).data(for: req)
+            let (data, resp) = try await ProxyManager.makeDownloadSession(timeoutSec: 6).data(for: req)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) || http.statusCode == 206 else {
                 return false
             }
@@ -334,7 +333,7 @@ struct TvBoxView: View {
                     return idxFallback < line.episodes.count ? line.episodes[idxFallback] : nil
                 }()
                 guard let ep = matchedEp, !ep.url.isEmpty, ep.url != item.sourceUrl else { continue }
-                let resolved = (try? await repo.resolvePlayUrl(site: candSite, flag: line.flag, rawUrl: ep.url)) ?? ep.url
+                let resolved = ep.url
                 guard !resolved.isEmpty, resolved != item.sourceUrl else { continue }
                 if await probeDownloadableMediaUrl(resolved) {
                     downloadMgr.replaceSourceAndRestart(
@@ -1838,7 +1837,7 @@ struct TvBoxView: View {
 
                     Spacer()
 
-                    VStack(spacing: 3) {
+                    VStack(spacing: 10) {
                         if durationSec > 0 {
                             TvBoxSlimSeekBar(
                                 value: barSliderRatio,
@@ -1854,7 +1853,7 @@ struct TvBoxView: View {
                                 }
                             )
                         }
-                        HStack(spacing: 12) {
+                        HStack(spacing: 10) {
                             Button {
                                 if player.timeControlStatus == .playing {
                                     userPaused = true
@@ -1867,6 +1866,8 @@ struct TvBoxView: View {
                                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                                     .foregroundColor(.white)
                                     .font(.system(size: 16))
+                                    .frame(width: 30, height: 30)
+                                    .contentShape(Rectangle())
                             }
                             Button {
                                 let eps = detail.playLines[safe: currentLineIndex]?.episodes ?? []
@@ -1874,49 +1875,23 @@ struct TvBoxView: View {
                                     playEpisode(detail: detail, lineIdx: currentLineIndex, epIdx: currentEpisodeIndex + 1, seekSec: 0)
                                 }
                             } label: {
-                                Image(systemName: "forward.end.fill").foregroundColor(.white).font(.system(size: 14))
+                                Image(systemName: "forward.end.fill")
+                                    .foregroundColor(.white)
+                                    .font(.system(size: 14))
+                                    .frame(width: 28, height: 30)
+                                    .contentShape(Rectangle())
                             }
                             Text("\(formatSec(currentTimeSec)) / \(formatSec(durationSec))")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(.white)
-                            Spacer()
-
-                            if fullscreenMode {
-                                Button {
-                                    showFullscreenSourcePicker = false
-                                    showFullscreenEpisodePicker.toggle()
-                                } label: {
-                                    Text("选集")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 3)
-                                }
-                            }
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
 
                             if detail.item.siteKey != "__local__" {
-                                Button {
-                                    showFullscreenEpisodePicker = false
-                                    if showFullscreenSourcePicker {
-                                        showFullscreenSourcePicker = false
-                                    } else {
-                                        openFullscreenSourcePicker(detail: detail)
-                                    }
-                                } label: {
-                                    Text("换源")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 3)
-                                }
-
-                                // 倍速左侧添加下载按钮：点击选集下载，长按跳转下载管理
                                 Image(systemName: "arrow.down.to.line")
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundColor(.white)
-                                    .frame(width: 28, height: 28)
+                                    .frame(width: 28, height: 30)
                                     .contentShape(Rectangle())
                                     .onTapGesture {
                                         openEpisodeDownload()
@@ -1931,6 +1906,35 @@ struct TvBoxView: View {
                                             onOpenDownloader?()
                                         }
                                     }
+
+                                Button {
+                                    showFullscreenEpisodePicker = false
+                                    if showFullscreenSourcePicker {
+                                        showFullscreenSourcePicker = false
+                                    } else {
+                                        openFullscreenSourcePicker(detail: detail)
+                                    }
+                                } label: {
+                                    Text("换源")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 5)
+                                        .frame(height: 30)
+                                        .contentShape(Rectangle())
+                                }
+                            }
+
+                            Button {
+                                fillZoomMode.toggle()
+                            } label: {
+                                Text(fillZoomMode ? "填充" : "适应")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 5)
+                                    .frame(height: 30)
+                                    .contentShape(Rectangle())
                             }
 
                             Button {
@@ -1941,26 +1945,41 @@ struct TvBoxView: View {
                                 Text(playbackRate == 1.0 ? "1x" : "\(String(format: "%.2g", playbackRate))x")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundColor(.white)
-                            }
-                            Button {
-                                fillZoomMode.toggle()
-                            } label: {
-                                Text(fillZoomMode ? "填充" : "适应")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(.white)
                                     .lineLimit(1)
+                                    .padding(.horizontal, 5)
+                                    .frame(height: 30)
+                                    .contentShape(Rectangle())
                             }
+
+                            if fullscreenMode {
+                                Button {
+                                    showFullscreenSourcePicker = false
+                                    showFullscreenEpisodePicker.toggle()
+                                } label: {
+                                    Text("选集")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 5)
+                                        .frame(height: 30)
+                                        .contentShape(Rectangle())
+                                }
+                            }
+
                             Button {
                                 isFullscreen = !fullscreenMode
                             } label: {
                                 Image(systemName: fullscreenMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                                     .foregroundColor(.white)
                                     .font(.system(size: 14))
+                                    .frame(width: 30, height: 30)
+                                    .contentShape(Rectangle())
                             }
                         }
+                        .padding(.top, 2)
                     }
                     .padding(.horizontal, fullscreenMode ? 24 : 10)
-                    .padding(.bottom, fullscreenMode ? 12 : 6)
+                    .padding(.bottom, fullscreenMode ? 12 : 8)
                     .padding(.top, 4)
                     .background(LinearGradient(colors: [.clear, Color.black.opacity(0.72)], startPoint: .top, endPoint: .bottom))
                     .contentShape(Rectangle())
