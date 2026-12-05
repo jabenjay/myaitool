@@ -429,12 +429,30 @@ struct TvBoxView: View {
 
     private func startCacheMoreDownload(data: TvBoxCacheMoreData, selectedEps: [VodEpisode], downloadDanmaku: Bool) async -> Int {
         let cleanVod = data.folderName.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
-        // 后台执行全站搜索与测速排序，用户无需在弹窗等待
+        // 立即为每一集创建可见下载记录（状态：正在搜索可用下载源...），用户无需等待
+        let placeholderTasks: [(ep: VodEpisode, item: BrowserDownloadItem, fileName: String)] = selectedEps.map { ep in
+            let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+            let placeholderName = "\(cleanVod)_\(cleanEp).mp4"
+            let created = downloadMgr.createPreparingTask(
+                suggestedName: placeholderName,
+                customSubPath: "Downloads/Videos/\(cleanVod)",
+                threadCount: repo.downloadThreads,
+                vodTitle: cleanVod,
+                episodeTitle: cleanEp,
+                statusMessage: "正在搜索可用下载源..."
+            )
+            return (ep, created, placeholderName)
+        }
+
+        // 后台执行全站搜索与测速排序
         let searched = await repo.searchSitesConcurrently(sites: data.sites, keyword: data.folderName, threads: 32)
         let exact = searched.filter { $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(data.folderName) == .orderedSame }
         let pool = exact.isEmpty ? searched.filter { $0.vodName.localizedCaseInsensitiveContains(data.folderName) } : exact
         let ranked: [VodItem]
         if !pool.isEmpty {
+            for (_, t, _) in placeholderTasks {
+                downloadMgr.setTaskStatusMessage(id: t.id, status: .downloading, errorMessage: "正在测速匹配下载源...")
+            }
             let probed = await repo.probeSearchResultsMetrics(items: pool, sites: data.sites, keyword: data.folderName)
             let sorted = probed.sorted { a, b in
                 if a.speedKbps != b.speedKbps { return a.speedKbps > b.speedKbps }
@@ -451,7 +469,7 @@ struct TvBoxView: View {
         var enqueued = 0
         var dmTasks: [(Int, String, String)] = []
 
-        for ep in selectedEps {
+        for (ep, placeholderItem, fileName) in placeholderTasks {
             let epKey = normalizeEpKey(ep.name)
             let epNum = Int(ep.name.filter { $0.isNumber })
             var pickedUrl = ""
@@ -496,19 +514,14 @@ struct TvBoxView: View {
                     pickedCand = ranked.first
                 }
             }
-            guard !pickedUrl.isEmpty else { continue }
+            guard !pickedUrl.isEmpty else {
+                downloadMgr.setTaskStatusMessage(id: placeholderItem.id, status: .failed, errorMessage: "暂无有效下载源，请换个时间再试")
+                continue
+            }
 
-            let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
-            let ext = pickedUrl.lowercased().contains(".mkv") ? "mkv" : "mp4"
-            let fileName = "\(cleanVod)_\(cleanEp).\(ext)"
-            downloadMgr.startDownload(
-                urlStr: pickedUrl,
-                suggestedName: fileName,
-                mimeType: "video/mp4",
-                customSubPath: "Downloads/Videos/\(cleanVod)",
-                threadCount: repo.downloadThreads,
-                vodTitle: cleanVod,
-                episodeTitle: cleanEp,
+            downloadMgr.replaceSourceAndRestart(
+                id: placeholderItem.id,
+                newUrl: pickedUrl,
                 siteKey: pickedCand?.siteKey ?? "",
                 siteApi: pickedCand?.siteApi ?? "",
                 vodId: pickedCand?.vodId ?? ""

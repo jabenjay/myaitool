@@ -1931,11 +1931,30 @@ fun TvBoxScreen(
 
     suspend fun startCacheMoreDownload(data: TvBoxCacheMoreData, selectedEps: List<VodEpisode>, downloadDanmaku: Boolean): Int {
         val cleanVod = data.folderName.replace('/', '_').trim()
-        // 后台执行全站搜索与测速排序，用户无需在弹窗等待
+        val customDir = if (tvShowInGallery) "Download/Jools/Videos/$cleanVod" else "app_private://TvBoxVideos/$cleanVod"
+        // 立即为每一集创建可见下载记录（状态：正在搜索可用下载源...），用户无需等待
+        val placeholderTasks = selectedEps.map { ep ->
+            val cleanEp = ep.name.replace('/', '_').trim()
+            val placeholderName = "${cleanVod}_${cleanEp}.mp4"
+            val task = dm.createPreparingTask(
+                fileName = placeholderName,
+                customDirPath = customDir,
+                threadCount = tvDownloadThreads,
+                vodTitle = cleanVod,
+                episodeTitle = cleanEp,
+                statusMessage = "正在搜索可用下载源..."
+            )
+            Triple(ep, task, placeholderName)
+        }
+
+        // 后台执行全站搜索与测速排序
         val searched = repo.searchSitesConcurrently(sites = data.sites, keyword = data.folderName, threads = tvSearchThreads)
         val exact = searched.filter { it.vodName.trim().equals(data.folderName, ignoreCase = true) }
         val pool = exact.ifEmpty { searched.filter { it.vodName.contains(data.folderName, ignoreCase = true) } }
         val ranked = if (pool.isNotEmpty()) {
+            placeholderTasks.forEach { (_, t, _) ->
+                dm.setTaskStatusMessage(t.id, DownloadStatus.DOWNLOADING, "正在测速匹配下载源...")
+            }
             val probed = repo.probeSearchResultsMetrics(items = pool, sites = data.sites, keyword = data.folderName, onUpdated = {})
             sortSourceCandidatesBySpeed(probed)
                 .filter { it.speedKbps > 0.0 || it.latencyMs > 0 }
@@ -1947,7 +1966,7 @@ fun TvBoxScreen(
         var enqueued = 0
         val dmTasks = mutableListOf<Triple<Int, String, String>>()
 
-        for (ep in selectedEps) {
+        for ((ep, placeholderTask, fileName) in placeholderTasks) {
             val epKey = normalizeEpKey(ep.name)
             val epNum = Regex("\\d+").find(ep.name)?.value?.toIntOrNull()
             var pickedUrl = ""
@@ -1984,22 +2003,14 @@ fun TvBoxScreen(
                     pickedCand = ranked.firstOrNull()
                 }
             }
-            if (pickedUrl.isBlank()) continue
+            if (pickedUrl.isBlank()) {
+                dm.setTaskStatusMessage(placeholderTask.id, DownloadStatus.FAILED, "暂无有效下载源，请换个时间再试")
+                continue
+            }
 
-            val cleanEp = ep.name.replace('/', '_').trim()
-            val ext = if (pickedUrl.contains(".mkv", ignoreCase = true)) "mkv" else "mp4"
-            val fileName = "${cleanVod}_${cleanEp}.$ext"
-            dm.startDownload(
-                url = pickedUrl,
-                userAgent = "Mozilla/5.0",
-                contentDisposition = null,
-                mimeType = "video/mp4",
-                contentLength = -1L,
-                customFileName = fileName,
-                customDirPath = if (tvShowInGallery) "Download/Jools/Videos/$cleanVod" else "app_private://TvBoxVideos/$cleanVod",
-                threadCount = tvDownloadThreads,
-                vodTitle = cleanVod,
-                episodeTitle = cleanEp,
+            dm.replaceSourceAndRestart(
+                id = placeholderTask.id,
+                newUrl = pickedUrl,
                 siteKey = pickedCand?.siteKey.orEmpty(),
                 siteApi = pickedCand?.siteApi.orEmpty(),
                 vodId = pickedCand?.vodId.orEmpty()

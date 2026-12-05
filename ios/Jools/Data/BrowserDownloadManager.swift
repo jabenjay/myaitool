@@ -329,6 +329,43 @@ final class BrowserDownloadManager: ObservableObject {
         resumeDownload(item)
     }
 
+    @discardableResult
+    func createPreparingTask(
+        suggestedName: String,
+        customSubPath: String?,
+        threadCount: Int,
+        vodTitle: String,
+        episodeTitle: String,
+        statusMessage: String = "正在搜索可用下载源..."
+    ) -> BrowserDownloadItem {
+        ensureDir()
+        let safeName = suggestedName.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "_")
+        let id = UUID().uuidString
+        let item = BrowserDownloadItem(
+            id: id,
+            fileName: safeName,
+            sourceUrl: "",
+            mimeType: "video/mp4",
+            status: .downloading,
+            progress: 0,
+            downloadedBytes: 0,
+            totalBytes: -1,
+            localFileName: nil,
+            createdAt: Date().timeIntervalSince1970,
+            errorMessage: statusMessage,
+            importedToUnsignedIpa: false,
+            speedBytesPerSec: 0,
+            customSubPath: customSubPath,
+            refererUrl: nil,
+            threadCount: max(1, min(16, threadCount)),
+            vodTitle: vodTitle,
+            episodeTitle: episodeTitle
+        )
+        items.insert(item, at: 0)
+        saveMeta()
+        return item
+    }
+
     func setTaskStatusMessage(id: String, status: BrowserDownloadStatus, errorMessage: String?) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         items[idx].status = status

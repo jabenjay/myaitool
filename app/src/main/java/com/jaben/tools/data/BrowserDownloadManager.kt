@@ -335,6 +335,32 @@ class BrowserDownloadManager(
 
     fun retryDownload(id: String) = resumeDownload(id)
 
+    fun createPreparingTask(
+        fileName: String,
+        customDirPath: String?,
+        threadCount: Int,
+        vodTitle: String,
+        episodeTitle: String,
+        statusMessage: String = "正在搜索可用下载源..."
+    ): DownloadTaskItem {
+        val item = DownloadTaskItem(
+            fileName = fileName.trim().replace("/", "_"),
+            url = "",
+            subFolder = OutputStorageHelper.SUB_VIDEOS,
+            mimeType = "video/mp4",
+            totalBytes = -1L,
+            status = DownloadStatus.DOWNLOADING,
+            customDirPath = customDirPath,
+            userAgent = "Mozilla/5.0",
+            threadCount = threadCount.coerceIn(1, 16),
+            vodTitle = vodTitle,
+            episodeTitle = episodeTitle,
+            errorMessage = statusMessage
+        )
+        updateList { listOf(item) + it }
+        return item
+    }
+
     fun setTaskStatusMessage(id: String, status: DownloadStatus, errorMessage: String?) {
         updateItem(id) {
             it.copy(status = status, errorMessage = errorMessage, speedBytesPerSec = 0L)
