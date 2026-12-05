@@ -2495,52 +2495,6 @@ fun TvBoxScreen(
                                                 }
                                             }
                                         }
-                                        if (onSearchCacheMore != null) {
-                                            val isSearchingThis = loadingCacheMoreFolder == folderName
-                                            Surface(
-                                                onClick = {
-                                                    if (loadingCacheMoreFolder == null) {
-                                                        loadingCacheMoreFolder = folderName
-                                                        dlScope.launch {
-                                                            val res = runCatching { onSearchCacheMore(folderName, folderItems) }.getOrNull()
-                                                            loadingCacheMoreFolder = null
-                                                            if (res != null) {
-                                                                cacheMoreData = res
-                                                            } else {
-                                                                android.widget.Toast.makeText(dlContext, "暂未搜到该剧集在线信息", android.widget.Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        }
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(top = 4.dp)
-                                                    .height(32.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    horizontalArrangement = Arrangement.Center,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    if (isSearchingThis) {
-                                                        CircularProgressIndicator(strokeWidth = 1.6.dp, modifier = Modifier.size(13.dp))
-                                                        Spacer(modifier = Modifier.width(6.dp))
-                                                        Text("正在搜索剧集...", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-                                                    } else {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Download,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(14.dp)
-                                                        )
-                                                        Spacer(modifier = Modifier.width(5.dp))
-                                                        Text("缓存更多剧集", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-                                                    }
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -7601,6 +7555,52 @@ private fun TvBoxDownloadedTab(
                                                         modifier = Modifier.size(28.dp)
                                                     ) {
                                                         Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(16.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (onSearchCacheMore != null) {
+                                            val isSearchingThis = loadingCacheMoreFolder == folderName
+                                            Surface(
+                                                onClick = {
+                                                    if (loadingCacheMoreFolder == null) {
+                                                        loadingCacheMoreFolder = folderName
+                                                        dlScope.launch {
+                                                            val res = runCatching { onSearchCacheMore(folderName, folderItems) }.getOrNull()
+                                                            loadingCacheMoreFolder = null
+                                                            if (res != null) {
+                                                                cacheMoreData = res
+                                                            } else {
+                                                                android.widget.Toast.makeText(dlContext, "暂未搜到该剧集在线信息", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 4.dp)
+                                                    .height(32.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    horizontalArrangement = Arrangement.Center,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (isSearchingThis) {
+                                                        CircularProgressIndicator(strokeWidth = 1.6.dp, modifier = Modifier.size(13.dp))
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text("正在搜索剧集...", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Download,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(5.dp))
+                                                        Text("缓存更多剧集", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                                                     }
                                                 }
                                             }

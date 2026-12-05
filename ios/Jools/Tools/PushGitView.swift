@@ -1538,6 +1538,22 @@ struct BuildHistorySheet: View {
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
+                Group {
+                    if runs.isEmpty {
+                        VStack(spacing: 10) {
+                            if isLoadingMore {
+                                ProgressView()
+                                Text("正在加载构建记录...")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.secondary)
+                            } else {
+                                Text("暂无构建记录")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
                 List {
                     ForEach(runs) { run in
                         VStack(alignment: .leading, spacing: 8) {
@@ -1722,6 +1738,8 @@ struct BuildHistorySheet: View {
                     }
                 }
             }
+                    }
+                }
             .navigationTitle("构建历史 (\(runs.count))")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

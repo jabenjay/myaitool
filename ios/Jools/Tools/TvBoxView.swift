@@ -205,8 +205,6 @@ struct TvBoxView: View {
             onPlayDownloaded: playDownloadedFolder,
             onPauseDownload: { item in downloadMgr.pauseDownload(item) },
             onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item) } },
-                        onSearchCacheMore: { fName, fItems in await prepareCacheMoreData(folderName: fName, folderItems: fItems) },
-                        onStartCacheMoreDownload: { cData, eps, dlDm in await startCacheMoreDownload(data: cData, selectedEps: eps, downloadDanmaku: dlDm) },
             onSearchCacheMore: { fName, fItems in await prepareCacheMoreData(folderName: fName, folderItems: fItems) },
             onStartCacheMoreDownload: { cData, eps, dlDm in await startCacheMoreDownload(data: cData, selectedEps: eps, downloadDanmaku: dlDm) },
             onResumeDownload: { item in downloadMgr.resumeDownload(item) },
@@ -811,6 +809,9 @@ struct TvBoxView: View {
                         onDanmakuSaved: { danmakuCacheVersion += 1 },
                         onPlayDownloaded: playDownloadedFolder,
                         onPauseDownload: { item in downloadMgr.pauseDownload(item) },
+                        onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item) } },
+                        onSearchCacheMore: { fName, fItems in await prepareCacheMoreData(folderName: fName, folderItems: fItems) },
+                        onStartCacheMoreDownload: { cData, eps, dlDm in await startCacheMoreDownload(data: cData, selectedEps: eps, downloadDanmaku: dlDm) },
                         onResumeDownload: { item in downloadMgr.resumeDownload(item) },
                         onDeleteDownloaded: deleteDownloadedItem,
                         onOpenDownloader: {

@@ -1513,7 +1513,20 @@ fun PushGitScreen(
                                 .weight(1f),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("暂无构建记录", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (isFetchingRuns) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Text("正在加载构建记录...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            } else {
+                                Text("暂无构建记录", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     } else {
                         LazyColumn(
