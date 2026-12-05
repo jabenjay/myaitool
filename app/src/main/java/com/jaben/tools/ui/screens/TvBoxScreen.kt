@@ -782,7 +782,7 @@ fun TvBoxScreen(
         }
     }
     val dm = remember(downloadManager, context) {
-        downloadManager ?: BrowserDownloadManager(context, ProxyManager(context, GfwRuleManager(context)))
+        downloadManager ?: BrowserDownloadManager.getInstance(context, ProxyManager(context, GfwRuleManager(context)))
     }
     val allDownloadItems by dm.items.collectAsState()
     var homeTab by remember { mutableIntStateOf(0) } // 0 = 影视库, 1 = 已下载

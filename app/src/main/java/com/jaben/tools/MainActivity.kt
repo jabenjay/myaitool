@@ -164,7 +164,7 @@ class MainActivity : ComponentActivity() {
         val gfwRuleManager = GfwRuleManager(applicationContext)
         val proxyManager = ProxyManager(applicationContext, gfwRuleManager)
         val bookmarkManager = BookmarkManager(applicationContext)
-        val downloadManager = BrowserDownloadManager(applicationContext, proxyManager)
+        val downloadManager = BrowserDownloadManager.getInstance(applicationContext, proxyManager)
         pendingShortcutState.value = AppShortcutHelper.extractRoute(intent)
         IncomingShareManager.handleIntent(applicationContext, intent)
 

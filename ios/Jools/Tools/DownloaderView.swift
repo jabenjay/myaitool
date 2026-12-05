@@ -50,20 +50,26 @@ struct DownloaderView: View {
         }
     }
 
-    private var videoBrowserItems: [BrowserDownloadItem] {
+    private func isVideoBrowserItem(_ item: BrowserDownloadItem) -> Bool {
         let exts: Set<String> = ["mp4", "mkv", "ts", "mov", "m4v", "avi", "flv", "webm", "wmv", "3gp", "mpg", "mpeg"]
-        return browserDm.items.filter { item in
-            let ext = (item.fileName as NSString).pathExtension.lowercased()
-            return !item.vodTitle.isEmpty || item.mimeType.lowercased().hasPrefix("video/") || exts.contains(ext)
-        }
+        let ext = (item.fileName as NSString).pathExtension.lowercased()
+        return !item.vodTitle.isEmpty || item.mimeType.lowercased().hasPrefix("video/") || exts.contains(ext)
     }
 
-    private var activeVideoItems: [BrowserDownloadItem] {
-        videoBrowserItems.filter { $0.status != .completed }
+    private var activeBrowserItems: [BrowserDownloadItem] {
+        browserDm.items.filter { $0.status != .completed }
+    }
+
+    private var doneBrowserItems: [BrowserDownloadItem] {
+        browserDm.items.filter { $0.status == .completed }
+    }
+
+    private var doneOtherBrowserItems: [BrowserDownloadItem] {
+        doneBrowserItems.filter { !isVideoBrowserItem($0) }
     }
 
     private var doneVideoFolders: [(title: String, items: [BrowserDownloadItem])] {
-        let done = videoBrowserItems.filter { $0.status == .completed }
+        let done = doneBrowserItems.filter { isVideoBrowserItem($0) }
         let grouped = Dictionary(grouping: done) { item -> String in
             if !item.vodTitle.isEmpty { return item.vodTitle }
             let base = (item.fileName as NSString).deletingPathExtension
@@ -403,8 +409,8 @@ struct DownloaderView: View {
     }
 
     private var filterTabBar: some View {
-        let activeCount = engine.tasks.filter { $0.status != .completed }.count + activeVideoItems.count
-        let doneCount = engine.tasks.filter { $0.status == .completed }.count + videoBrowserItems.filter { $0.status == .completed }.count
+        let activeCount = engine.tasks.filter { $0.status != .completed }.count + activeBrowserItems.count
+        let doneCount = engine.tasks.filter { $0.status == .completed }.count + doneBrowserItems.count
         return VStack(spacing: 8) {
             Picker("", selection: $filterTab) {
                 Text("进行中 (\(activeCount))").tag(0)
@@ -415,8 +421,8 @@ struct DownloaderView: View {
 
             if isSelectionMode {
                 let visibleVideoIds: Set<String> = filterTab == 0
-                    ? Set(activeVideoItems.map { $0.id })
-                    : Set(doneVideoFolders.flatMap { $0.items }.map { $0.id })
+                    ? Set(activeBrowserItems.map { $0.id })
+                    : Set(doneVideoFolders.flatMap { $0.items }.map { $0.id } + doneOtherBrowserItems.map { $0.id })
                 let totalSelectedCount = selectedTaskIds.count + selectedVideoIds.count
                 HStack(spacing: 8) {
                     Button("全选") {
@@ -468,8 +474,8 @@ struct DownloaderView: View {
 
     private var taskListSection: some View {
         let isEmptyTab = filterTab == 0
-            ? (filteredTasks.isEmpty && activeVideoItems.isEmpty)
-            : (filteredTasks.isEmpty && doneVideoFolders.isEmpty)
+            ? (filteredTasks.isEmpty && activeBrowserItems.isEmpty)
+            : (filteredTasks.isEmpty && doneVideoFolders.isEmpty && doneOtherBrowserItems.isEmpty)
         return Group {
             if isEmptyTab {
                 Spacer()
@@ -480,12 +486,15 @@ struct DownloaderView: View {
             } else {
                 List {
                     if filterTab == 0 {
-                        ForEach(activeVideoItems) { vItem in
+                        ForEach(activeBrowserItems) { vItem in
                             browserVideoActiveRow(vItem)
                         }
                     } else {
                         ForEach(doneVideoFolders, id: \.title) { folder in
                             browserVideoFolderRow(title: folder.title, items: folder.items)
+                        }
+                        ForEach(doneOtherBrowserItems) { bItem in
+                            browserOtherDoneRow(bItem)
                         }
                     }
                     ForEach(filteredTasks) { task in
@@ -583,6 +592,69 @@ struct DownloaderView: View {
         .onLongPressGesture(minimumDuration: 0.4) {
             isSelectionMode = true
             selectedVideoIds.insert(vItem.id)
+        }
+    }
+
+    private func browserOtherDoneRow(_ bItem: BrowserDownloadItem) -> some View {
+        let _ = fileCheckTick
+        let localURL = browserDm.localFileURL(for: bItem)
+        let exists = localURL != nil
+        let sz = max(bItem.totalBytes, bItem.downloadedBytes)
+        let szText = ByteCountFormatter.string(fromByteCount: sz, countStyle: .file)
+        let isSelected = selectedVideoIds.contains(bItem.id)
+        return HStack(spacing: 10) {
+            if isSelectionMode {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18))
+                    .foregroundColor(isSelected ? .accentColor : .secondary)
+            }
+            FilePreviewThumbnail(
+                fileName: bItem.fileName,
+                localURL: localURL,
+                size: 38,
+                cornerRadius: 8,
+                isDeleted: !exists
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(bItem.fileName)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .strikethrough(!exists)
+                    .foregroundColor(exists ? .primary : .secondary)
+                    .lineLimit(1)
+                Text(exists ? szText : "\(szText) · 已删除")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if let u = localURL {
+                Button("分享") { shareFileURL = u }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .lineLimit(1)
+            }
+            Button("删除", role: .destructive) {
+                pendingDeleteIds = []
+                pendingDeleteVideoIds = [bItem.id]
+                deleteLocalFile = true
+                showDeleteConfirm = true
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .lineLimit(1)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isSelectionMode {
+                if isSelected { selectedVideoIds.remove(bItem.id) } else { selectedVideoIds.insert(bItem.id) }
+            } else if let u = localURL {
+                shareFileURL = u
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.4) {
+            isSelectionMode = true
+            selectedVideoIds.insert(bItem.id)
         }
     }
 

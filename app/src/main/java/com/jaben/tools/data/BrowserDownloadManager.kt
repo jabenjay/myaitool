@@ -1302,6 +1302,17 @@ class BrowserDownloadManager(
 
     companion object {
         @Volatile
+        private var INSTANCE: BrowserDownloadManager? = null
+
+        fun getInstance(context: Context, proxyManager: ProxyManager): BrowserDownloadManager {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: BrowserDownloadManager(context.applicationContext, proxyManager).also {
+                    INSTANCE = it
+                }
+            }
+        }
+
+        @Volatile
         var pendingTvBoxPlayRequest: PendingTvBoxPlayRequest? = null
 
         const val KEY_HISTORY = "download_history_json"

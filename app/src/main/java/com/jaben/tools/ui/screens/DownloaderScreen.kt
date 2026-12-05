@@ -142,7 +142,7 @@ fun DownloaderScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val engine = remember(context, proxyManager) { UniversalDownloaderEngine.getInstance(context, proxyManager) }
-    val browserDm = remember(context, proxyManager) { BrowserDownloadManager(context, proxyManager) }
+    val browserDm = remember(context, proxyManager) { BrowserDownloadManager.getInstance(context, proxyManager) }
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
@@ -157,12 +157,24 @@ fun DownloaderScreen(
     }
     val tasks by engine.tasks.collectAsState()
     val browserItems by browserDm.items.collectAsState()
-    val videoBrowserItems = remember(browserItems) {
+    val isVideoBrowserItem: (DownloadTaskItem) -> Boolean = remember {
         val exts = setOf("mp4", "mkv", "ts", "mov", "m4v", "avi", "flv", "webm", "wmv", "3gp", "mpg", "mpeg")
-        browserItems.filter { item ->
+        { item ->
             val ext = item.fileName.substringAfterLast('.', "").lowercase()
             item.vodTitle.isNotBlank() || item.mimeType.startsWith("video/", ignoreCase = true) || ext in exts
         }
+    }
+    val activeBrowserItems = remember(browserItems) {
+        browserItems.filter { it.status != DownloadStatus.COMPLETED }
+    }
+    val doneBrowserItems = remember(browserItems) {
+        browserItems.filter { it.status == DownloadStatus.COMPLETED }
+    }
+    val doneVideoItems = remember(doneBrowserItems) {
+        doneBrowserItems.filter { isVideoBrowserItem(it) }
+    }
+    val doneOtherBrowserItems = remember(doneBrowserItems) {
+        doneBrowserItems.filter { !isVideoBrowserItem(it) }
     }
     var expandedVideoFolders by remember { mutableStateOf(setOf<String>()) }
 
@@ -662,12 +674,6 @@ fun DownloaderScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             // 1DM-style Status Tabs + 勾选管理按钮
-            val activeVideoItems = remember(videoBrowserItems) {
-                videoBrowserItems.filter { it.status != DownloadStatus.COMPLETED }
-            }
-            val doneVideoItems = remember(videoBrowserItems) {
-                videoBrowserItems.filter { it.status == DownloadStatus.COMPLETED }
-            }
             val doneVideoFolders = remember(doneVideoItems) {
                 doneVideoItems.groupBy { item ->
                     item.vodTitle.ifBlank {
@@ -676,8 +682,8 @@ fun DownloaderScreen(
                     }
                 }.entries.sortedByDescending { entry -> entry.value.maxOfOrNull { it.createdAtMs } ?: 0L }
             }
-            val activeCount = tasks.count { it.status != MultiDownloadStatus.COMPLETED } + activeVideoItems.size
-            val doneCount = tasks.count { it.status == MultiDownloadStatus.COMPLETED } + doneVideoItems.size
+            val activeCount = tasks.count { it.status != MultiDownloadStatus.COMPLETED } + activeBrowserItems.size
+            val doneCount = tasks.count { it.status == MultiDownloadStatus.COMPLETED } + doneBrowserItems.size
             TabRow(
                 selectedTabIndex = filterTab,
                 modifier = Modifier.fillMaxWidth()
@@ -696,9 +702,9 @@ fun DownloaderScreen(
 
             if (isSelectionMode) {
                 val visibleVideoIds = if (filterTab == 0) {
-                    activeVideoItems.map { it.id }.toSet()
+                    activeBrowserItems.map { it.id }.toSet()
                 } else {
-                    doneVideoFolders.flatMap { it.value }.map { it.id }.toSet()
+                    (doneVideoFolders.flatMap { it.value }.map { it.id } + doneOtherBrowserItems.map { it.id }).toSet()
                 }
                 val totalSelectedCount = selectedTaskIds.size + selectedVideoIds.size
                 Row(
@@ -754,9 +760,9 @@ fun DownloaderScreen(
             }
 
             val isCurrentTabEmpty = if (filterTab == 0) {
-                filteredTasks.isEmpty() && activeVideoItems.isEmpty()
+                filteredTasks.isEmpty() && activeBrowserItems.isEmpty()
             } else {
-                filteredTasks.isEmpty() && doneVideoFolders.isEmpty()
+                filteredTasks.isEmpty() && doneVideoFolders.isEmpty() && doneOtherBrowserItems.isEmpty()
             }
             if (isCurrentTabEmpty) {
                 Box(
@@ -782,8 +788,8 @@ fun DownloaderScreen(
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (filterTab == 0 && activeVideoItems.isNotEmpty()) {
-                        items(activeVideoItems, key = { "bv_${it.id}" }) { vItem ->
+                    if (filterTab == 0 && activeBrowserItems.isNotEmpty()) {
+                        items(activeBrowserItems, key = { "bv_${it.id}" }) { vItem ->
                             val pct = if (vItem.totalBytes > 0L) ((vItem.downloadedBytes * 100L) / vItem.totalBytes).toInt().coerceIn(0, 100) else 0
                             val statusText = when (vItem.status) {
                                 DownloadStatus.DOWNLOADING -> if (vItem.speedBytesPerSec > 0L) "${pct}% · ${android.text.format.Formatter.formatFileSize(context, vItem.speedBytesPerSec)}/s" else "下载中 ${pct}%"
@@ -1055,6 +1061,106 @@ fun DownloaderScreen(
                             }
                         }
                     }
+                    if (filterTab == 1 && doneOtherBrowserItems.isNotEmpty()) {
+                        items(doneOtherBrowserItems, key = { "bo_${it.id}" }) { bItem ->
+                            val sz = maxOf(bItem.totalBytes, bItem.downloadedBytes)
+                            val bExists = remember(bItem.id, bItem.savedUri, fileCheckTick, filterTab) {
+                                isLocalDownloadFileAvailable(context, bItem.savedUri)
+                            }
+                            val isBSelected = bItem.id in selectedVideoIds
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isBSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isSelectionMode) {
+                                                selectedVideoIds = if (isBSelected) selectedVideoIds - bItem.id else selectedVideoIds + bItem.id
+                                            }
+                                        },
+                                        onLongClick = {
+                                            isSelectionMode = true
+                                            selectedVideoIds = selectedVideoIds + bItem.id
+                                        }
+                                    )
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    if (isSelectionMode) {
+                                        Checkbox(
+                                            checked = isBSelected,
+                                            onCheckedChange = {
+                                                selectedVideoIds = if (isBSelected) selectedVideoIds - bItem.id else selectedVideoIds + bItem.id
+                                            }
+                                        )
+                                    }
+                                    FilePreviewThumbnail(
+                                        fileName = bItem.fileName,
+                                        localUri = bItem.savedUri,
+                                        size = 38.dp,
+                                        cornerRadius = 8.dp,
+                                        isDeleted = !bExists
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = bItem.fileName,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDecoration = if (bExists) TextDecoration.None else TextDecoration.LineThrough,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (bExists) "${bItem.subFolder} · ${android.text.format.Formatter.formatFileSize(context, sz)}"
+                                            else "${android.text.format.Formatter.formatFileSize(context, sz)} · 已删除",
+                                            fontSize = 11.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (bExists) {
+                                        TextButton(
+                                            onClick = {
+                                                val uriStr = bItem.savedUri
+                                                if (!uriStr.isNullOrBlank()) {
+                                                    runCatching {
+                                                        val uri = Uri.parse(uriStr)
+                                                        val openUri = if (uri.scheme == "file" || uriStr.startsWith("/")) {
+                                                            val f = java.io.File(uri.path ?: uriStr)
+                                                            androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                                                        } else uri
+                                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                            setDataAndType(openUri, bItem.mimeType.ifBlank { "*/*" })
+                                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                        }
+                                                        context.startActivity(Intent.createChooser(intent, "打开文件"))
+                                                    }.onFailure {
+                                                        Toast.makeText(context, "未找到可用应用打开该文件", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Text("打开", fontSize = 12.sp, maxLines = 1)
+                                        }
+                                    }
+                                    TextButton(onClick = {
+                                        pendingDeleteIds = emptySet()
+                                        pendingDeleteVideoIds = setOf(bItem.id)
+                                        deleteLocalFile = true
+                                    }) {
+                                        Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(filteredTasks, key = { it.id }) { task ->
                         val isP2pTask = task.linkType == "MAGNET" || task.linkType == "ED2K"
                         val isFileDeleted = remember(task.id, task.status, task.savedUri, fileCheckTick, filterTab) {
@@ -1204,6 +1310,8 @@ fun DownloaderScreen(
                                                 ) {
                                                     pDir.delete()
                                                 }
+                                            } else if (u.startsWith("content://")) {
+                                                runCatching { context.contentResolver.delete(Uri.parse(u), null, null) }
                                             }
                                         }
                                     }

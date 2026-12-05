@@ -155,7 +155,7 @@ fun QrToolScreen(
     )
     var fgIdx by rememberSaveable { mutableIntStateOf(0) }
     var bgIdx by rememberSaveable { mutableIntStateOf(0) }
-    var dotStyle by rememberSaveable { mutableStateOf(QrDotStyle.ROUNDED) }
+    var dotStyle by rememberSaveable { mutableStateOf(QrDotStyle.SQUARE) }
     var eccLevel by rememberSaveable { mutableStateOf(QrEccLevel.M) }
     var caption by rememberSaveable { mutableStateOf("") }
     var centerText by rememberSaveable { mutableStateOf("") }

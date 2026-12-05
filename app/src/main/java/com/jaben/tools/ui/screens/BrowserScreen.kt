@@ -385,11 +385,18 @@ fun BrowserScreen(
     var isRefreshingSubs by remember { mutableStateOf(false) }
     var blockedRecordsVersion by remember { mutableIntStateOf(0) }
     var undoBlockedBanner by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var downloadStartedBanner by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(undoBlockedBanner) {
         if (undoBlockedBanner != null) {
             kotlinx.coroutines.delay(4500L)
             undoBlockedBanner = null
+        }
+    }
+    LaunchedEffect(downloadStartedBanner) {
+        if (downloadStartedBanner != null) {
+            kotlinx.coroutines.delay(4500L)
+            downloadStartedBanner = null
         }
     }
     val coroutineScope = rememberCoroutineScope()
@@ -1884,6 +1891,62 @@ fun BrowserScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 )
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = downloadStartedBanner != null,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(160)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .zIndex(6f)
+            ) {
+                if (downloadStartedBanner != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.inverseSurface,
+                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                        tonalElevation = 6.dp,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "已开始下载",
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                            TextButton(
+                                onClick = {
+                                    downloadStartedBanner = null
+                                    onOpenDownloader()
+                                }
+                            ) {
+                                Text(
+                                    text = "点击查看",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.inversePrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             androidx.compose.animation.AnimatedVisibility(
@@ -3879,7 +3942,7 @@ fun BrowserScreen(
                             treeUri,
                             req.refererUrl
                         )
-                        Toast.makeText(context, "开始下载", Toast.LENGTH_SHORT).show()
+                        downloadStartedBanner = finalName
                     }
                 ) {
                     Text("开始下载", maxLines = 1)

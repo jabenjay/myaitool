@@ -669,6 +669,8 @@ struct BrowserView: View {
     @State private var webViewFrame: CGRect = .zero
     @State private var longPressTarget: BrowserLongPressTarget? = nil
     @State private var toastMsg: String?
+    @State private var downloadStartedBanner: String?
+    @State private var downloadBannerTask: DispatchWorkItem?
 
     private let lastUrlKey = "last_visited_url"
     private let historyKey = "browser_history_json"
@@ -706,6 +708,10 @@ struct BrowserView: View {
                     // 地址输入实时联想浮层
                     if isEditingAddress && hasTypedInAddress && !urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         suggestionsOverlay
+                    }
+
+                    if let _ = downloadStartedBanner {
+                        downloadStartedBannerView()
                     }
 
                     if let banner = undoBlockedBanner {
@@ -838,8 +844,11 @@ struct BrowserView: View {
                         refererUrl: prompt.refererUrl
                     )
                     pendingDownloadPrompt = nil
-                    showDownloadsSheet = true
-                    toastMsg = "已开始下载"
+                    downloadBannerTask?.cancel()
+                    downloadStartedBanner = finalName
+                    let task = DispatchWorkItem { downloadStartedBanner = nil }
+                    downloadBannerTask = task
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: task)
                 },
                 onCancel: {
                     pendingDownloadPrompt = nil
@@ -869,6 +878,41 @@ struct BrowserView: View {
         .alert(toastMsg ?? "", isPresented: Binding(get: { toastMsg != nil }, set: { if !$0 { toastMsg = nil } })) {
             Button("确定", role: .cancel) {}
         }
+    }
+
+    @ViewBuilder
+    private func downloadStartedBannerView() -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+            Text("已开始下载")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button("点击查看") {
+                downloadBannerTask?.cancel()
+                downloadStartedBanner = nil
+                if let onOpenDownloader {
+                    onOpenDownloader()
+                } else {
+                    showDownloadsSheet = true
+                }
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundColor(.accentColor)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.black.opacity(0.84))
+        .cornerRadius(14)
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .zIndex(45)
     }
 
     @ViewBuilder
