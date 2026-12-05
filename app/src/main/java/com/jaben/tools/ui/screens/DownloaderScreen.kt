@@ -116,6 +116,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jaben.tools.data.BrowserDownloadManager
 import com.jaben.tools.ui.components.BuiltInVideoPlayerOverlay
+import com.jaben.tools.ui.components.FilePreviewThumbnail
 import com.jaben.tools.data.DownloadStatus
 import com.jaben.tools.data.DownloadTaskItem
 import com.jaben.tools.data.OutputStorageHelper
@@ -812,7 +813,7 @@ fun DownloaderScreen(
                                     )
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (isSelectionMode) {
                                             Checkbox(
                                                 checked = isVSelected,
@@ -821,6 +822,12 @@ fun DownloaderScreen(
                                                 }
                                             )
                                         }
+                                        FilePreviewThumbnail(
+                                            fileName = vItem.fileName,
+                                            localUri = vItem.savedUri,
+                                            size = 38.dp,
+                                            isFailed = vItem.status == DownloadStatus.FAILED
+                                        )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = if (vItem.vodTitle.isNotBlank() && vItem.episodeTitle.isNotBlank()) "${vItem.vodTitle} · ${vItem.episodeTitle}" else vItem.fileName,
@@ -971,6 +978,14 @@ fun DownloaderScreen(
                                                         }
                                                     )
                                                 }
+                                                FilePreviewThumbnail(
+                                                    fileName = epItem.fileName,
+                                                    localUri = epItem.savedUri,
+                                                    size = 38.dp,
+                                                    cornerRadius = 8.dp,
+                                                    isDeleted = !epExists
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
                                                         epItem.episodeTitle.ifBlank { epItem.fileName },
@@ -1416,32 +1431,14 @@ private fun DownloaderTaskCard(
                         onCheckedChange = { onToggleSelect() }
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = when (task.status) {
-                        MultiDownloadStatus.COMPLETED -> Color(0xFF1B8E3E).copy(alpha = 0.16f)
-                        MultiDownloadStatus.FAILED -> MaterialTheme.colorScheme.errorContainer
-                        else -> MaterialTheme.colorScheme.primaryContainer
-                    },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = when (task.status) {
-                                MultiDownloadStatus.COMPLETED -> Icons.Rounded.CheckCircle
-                                MultiDownloadStatus.FAILED -> Icons.Rounded.ErrorOutline
-                                else -> if (isP2p) Icons.Rounded.Link else Icons.Rounded.Download
-                            },
-                            contentDescription = null,
-                            tint = when (task.status) {
-                                MultiDownloadStatus.COMPLETED -> Color(0xFF1B8E3E)
-                                MultiDownloadStatus.FAILED -> MaterialTheme.colorScheme.error
-                                else -> MaterialTheme.colorScheme.primary
-                            },
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
+                FilePreviewThumbnail(
+                    fileName = task.fileName,
+                    localUri = task.savedUri,
+                    size = 40.dp,
+                    cornerRadius = 10.dp,
+                    isFailed = task.status == MultiDownloadStatus.FAILED,
+                    isDeleted = isFileDeleted
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = task.fileName,

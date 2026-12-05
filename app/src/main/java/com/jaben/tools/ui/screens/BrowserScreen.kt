@@ -63,6 +63,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import com.jaben.tools.data.AdBlockSubscription
 import com.jaben.tools.data.CompiledAdBlockRules
 import com.jaben.tools.ui.components.BuiltInVideoPlayerOverlay
+import com.jaben.tools.ui.components.FilePreviewThumbnail
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -2129,16 +2130,12 @@ fun BrowserScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = when (item.subFolder) {
-                                                OutputStorageHelper.SUB_PICTURES -> Icons.Rounded.Image
-                                                OutputStorageHelper.SUB_VIDEOS -> Icons.Rounded.VideoFile
-                                                OutputStorageHelper.SUB_SOUNDS -> Icons.Rounded.AudioFile
-                                                else -> Icons.Rounded.InsertDriveFile
-                                            },
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
+                                        FilePreviewThumbnail(
+                                            fileName = item.fileName,
+                                            localUri = item.savedUri,
+                                            size = 36.dp,
+                                            cornerRadius = 8.dp,
+                                            isFailed = item.status == DownloadStatus.FAILED
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(

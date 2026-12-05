@@ -2751,9 +2751,13 @@ struct BrowserView: View {
                     ForEach(downloadManager.items) { item in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 10) {
-                                Image(systemName: item.fileName.lowercased().hasSuffix(".ipa") ? "shippingbox.fill" : "doc.fill")
-                                    .font(.system(size: 20))
-                                    .foregroundColor(item.fileName.lowercased().hasSuffix(".ipa") ? .accentColor : .secondary)
+                                FilePreviewThumbnail(
+                                    fileName: item.fileName,
+                                    localURL: downloadManager.localFileURL(for: item),
+                                    size: 36,
+                                    cornerRadius: 8,
+                                    isFailed: item.status == .failed
+                                )
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.fileName)
                                         .font(.system(size: 14.5, weight: .semibold))

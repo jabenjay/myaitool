@@ -7278,11 +7278,12 @@ private fun TvBoxDownloadedTab(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = null,
-                                    tint = if (item.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
+                                FilePreviewThumbnail(
+                                    fileName = item.fileName,
+                                    localUri = item.savedUri,
+                                    size = 38.dp,
+                                    cornerRadius = 8.dp,
+                                    isFailed = item.status == DownloadStatus.FAILED
                                 )
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
@@ -7506,11 +7507,11 @@ private fun TvBoxDownloadedTab(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.PlayArrow,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(20.dp)
+                                                    FilePreviewThumbnail(
+                                                        fileName = epItem.fileName,
+                                                        localUri = epItem.savedUri,
+                                                        size = 38.dp,
+                                                        cornerRadius = 8.dp
                                                     )
                                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                         Text(

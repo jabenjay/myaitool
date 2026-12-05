@@ -1,4 +1,6 @@
 import SwiftUI
+import AVFoundation
+import ImageIO
 
 enum AppUIStyle: String, CaseIterable, Identifiable {
     case standard = "STANDARD"
@@ -188,5 +190,156 @@ struct JoolsPageBackgroundModifier: ViewModifier {
 extension View {
     func joolsPageBackground(_ prefs: AppPreferences) -> some View {
         modifier(JoolsPageBackgroundModifier(prefs: prefs))
+    }
+}
+
+
+private final class FilePreviewImageCache {
+    static let shared: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 128
+        return c
+    }()
+}
+
+struct FilePreviewThumbnail: View {
+    let fileName: String
+    var localURL: URL? = nil
+    var size: CGFloat = 38
+    var cornerRadius: CGFloat = 9
+    var showPlayBadge: Bool = true
+    var isFailed: Bool = false
+    var isDeleted: Bool = false
+
+    @State private var thumbImage: UIImage? = nil
+
+    private static let videoExts: Set<String> = ["mp4", "mkv", "mov", "avi", "ts", "webm", "m4v", "flv", "3gp", "m3u8"]
+    private static let imageExts: Set<String> = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif"]
+    private static let audioExts: Set<String> = ["mp3", "aac", "flac", "wav", "m4a", "ogg", "opus", "wma"]
+    private static let textExts: Set<String> = ["txt", "md", "log", "json", "xml", "csv", "ini", "yaml", "yml", "conf", "sh", "py", "kt", "swift", "js", "html", "css"]
+    private static let archiveExts: Set<String> = ["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz"]
+    private static let bookExts: Set<String> = ["epub", "mobi", "azw3"]
+
+    private var ext: String {
+        (fileName as NSString).pathExtension.lowercased()
+    }
+
+    private var isVideo: Bool { Self.videoExts.contains(ext) }
+    private var isImage: Bool { Self.imageExts.contains(ext) }
+
+    private var iconStyle: (name: String, tint: Color, bg: Color) {
+        if isFailed {
+            return ("exclamationmark.triangle.fill", .red, Color.red.opacity(0.14))
+        }
+        if isDeleted {
+            return ("doc.fill", .secondary.opacity(0.6), Color.secondary.opacity(0.12))
+        }
+        if Self.videoExts.contains(ext) {
+            return ("film", .blue, Color.blue.opacity(0.14))
+        }
+        if Self.audioExts.contains(ext) {
+            return ("music.note", .purple, Color.purple.opacity(0.14))
+        }
+        if Self.imageExts.contains(ext) {
+            return ("photo.fill", .teal, Color.teal.opacity(0.14))
+        }
+        if ext == "apk" {
+            return ("app.badge.fill", .green, Color.green.opacity(0.14))
+        }
+        if ext == "ipa" {
+            return ("shippingbox.fill", .accentColor, Color.accentColor.opacity(0.14))
+        }
+        if ext == "pdf" {
+            return ("doc.richtext.fill", .red, Color.red.opacity(0.14))
+        }
+        if Self.textExts.contains(ext) {
+            return ("doc.text.fill", .indigo, Color.indigo.opacity(0.14))
+        }
+        if Self.archiveExts.contains(ext) {
+            return ("doc.zipper", .orange, Color.orange.opacity(0.15))
+        }
+        if Self.bookExts.contains(ext) {
+            return ("book.fill", .purple, Color.purple.opacity(0.14))
+        }
+        return ("doc.fill", .accentColor, Color.accentColor.opacity(0.12))
+    }
+
+    var body: some View {
+        let style = iconStyle
+        let taskKey = "\(ext)|\(localURL?.path ?? "")|\(isDeleted)|\(isFailed)"
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(style.bg)
+            if let img = thumbImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipped()
+                if isVideo && showPlayBadge {
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.5))
+                            .frame(width: 18, height: 18)
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .offset(x: 0.5)
+                    }
+                }
+            } else {
+                Image(systemName: style.name)
+                    .font(.system(size: size * 0.45, weight: .medium))
+                    .foregroundColor(style.tint)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .task(id: taskKey) {
+            guard !isDeleted, !isFailed, let url = localURL, (isVideo || isImage) else {
+                thumbImage = nil
+                return
+            }
+            let cacheKey = "\(ext)|\(url.path)" as NSString
+            if let cached = FilePreviewImageCache.shared.object(forKey: cacheKey) {
+                thumbImage = cached
+                return
+            }
+            let extracted: UIImage? = await Task.detached(priority: .utility) {
+                if Self.imageExts.contains(ext) {
+                    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+                    let opts: [CFString: Any] = [
+                        kCGImageSourceThumbnailMaxPixelSize: 144,
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true
+                    ]
+                    if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                        return UIImage(cgImage: cg)
+                    }
+                    return nil
+                }
+                if Self.videoExts.contains(ext) {
+                    let asset = AVURLAsset(url: url)
+                    let gen = AVAssetImageGenerator(asset: asset)
+                    gen.appliesPreferredTrackTransform = true
+                    gen.maximumSize = CGSize(width: 144, height: 144)
+                    gen.requestedTimeToleranceBefore = .zero
+                    gen.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+                    let t1 = CMTime(seconds: 1, preferredTimescale: 600)
+                    if let cg = try? gen.copyCGImage(at: t1, actualTime: nil) {
+                        return UIImage(cgImage: cg)
+                    }
+                    if let cg0 = try? gen.copyCGImage(at: .zero, actualTime: nil) {
+                        return UIImage(cgImage: cg0)
+                    }
+                    return nil
+                }
+                return nil
+            }.value
+            if let extracted {
+                FilePreviewImageCache.shared.setObject(extracted, forKey: cacheKey)
+                thumbImage = extracted
+            }
+        }
     }
 }

@@ -531,9 +531,13 @@ struct DownloaderView: View {
                         .font(.system(size: 18))
                         .foregroundColor(isVSelected ? .accentColor : .secondary)
                 }
-                Image(systemName: vItem.status == .failed ? "exclamationmark.circle.fill" : "film")
-                    .font(.system(size: 20))
-                    .foregroundColor(vItem.status == .failed ? .red : .accentColor)
+                FilePreviewThumbnail(
+                    fileName: vItem.fileName,
+                    localURL: browserDm.localFileURL(for: vItem),
+                    size: 38,
+                    cornerRadius: 8,
+                    isFailed: vItem.status == .failed
+                )
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.system(size: 13.5, weight: .semibold))
@@ -663,6 +667,13 @@ struct DownloaderView: View {
                     .font(.system(size: 17))
                     .foregroundColor(isEpSelected ? .accentColor : .secondary)
             }
+            FilePreviewThumbnail(
+                fileName: epItem.fileName,
+                localURL: epLocalURL,
+                size: 38,
+                cornerRadius: 8,
+                isDeleted: isEpDeleted
+            )
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(epItem.episodeTitle.isEmpty ? epItem.fileName : epItem.episodeTitle)
@@ -739,9 +750,14 @@ struct DownloaderView: View {
                         .font(.system(size: 20))
                         .foregroundColor(isSelected ? .accentColor : .secondary)
                 }
-                Image(systemName: task.status == .completed ? "checkmark.circle.fill" : (task.status == .failed ? "exclamationmark.circle.fill" : (isP2p ? "link.circle.fill" : "arrow.down.circle.fill")))
-                    .font(.system(size: 24))
-                    .foregroundColor(isFileDeleted ? .secondary.opacity(0.5) : (task.status == .completed ? .green : (task.status == .failed ? .red : .accentColor)))
+                FilePreviewThumbnail(
+                    fileName: task.fileName,
+                    localURL: localFileURL,
+                    size: 38,
+                    cornerRadius: 9,
+                    isFailed: task.status == .failed,
+                    isDeleted: isFileDeleted
+                )
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(task.fileName)

@@ -5017,9 +5017,13 @@ private struct TvBoxDownloadedTabView: View {
                         Section("进行中 / 未完成 (\(pendingItems.count))") {
                             ForEach(pendingItems) { item in
                                 HStack(spacing: 6) {
-                                    Image(systemName: item.status == .failed ? "exclamationmark.triangle.fill" : "arrow.down.circle")
-                                        .font(.system(size: 19))
-                                        .foregroundColor(item.status == .failed ? .red : .accentColor)
+                                    FilePreviewThumbnail(
+                                        fileName: item.fileName,
+                                        localURL: downloadMgr.localFileURL(for: item),
+                                        size: 36,
+                                        cornerRadius: 8,
+                                        isFailed: item.status == .failed
+                                    )
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(item.fileName)
                                             .font(.system(size: 13.5, weight: .medium))
@@ -5162,9 +5166,12 @@ private struct TvBoxDownloadedTabView: View {
                                                     onPlayDownloaded(folder.name, folder.list, idx)
                                                 } label: {
                                                     HStack(spacing: 8) {
-                                                        Image(systemName: "play.circle.fill")
-                                                            .font(.system(size: 19))
-                                                            .foregroundColor(.accentColor)
+                                                        FilePreviewThumbnail(
+                                                            fileName: epItem.fileName,
+                                                            localURL: downloadMgr.localFileURL(for: epItem),
+                                                            size: 38,
+                                                            cornerRadius: 8
+                                                        )
                                                         VStack(alignment: .leading, spacing: 2) {
                                                             Text(epTitle)
                                                                 .font(.system(size: 13.5, weight: .medium))
