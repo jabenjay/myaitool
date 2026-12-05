@@ -70,7 +70,8 @@ object QrCodeHelper {
             val cellSize = drawArea / mw.toFloat()
 
             val cleanCenterText = centerText.trim().replace("\n", "").take(9)
-            val hasCenterBadge = centerLogo != null || cleanCenterText.isNotEmpty()
+            val validCenterLogo = centerLogo?.takeIf { it.width > 0 && it.height > 0 }
+            val hasCenterBadge = validCenterLogo != null || cleanCenterText.isNotEmpty()
             var clearStart = -1
             var clearEnd = -1
             if (hasCenterBadge) {
@@ -143,7 +144,7 @@ object QrCodeHelper {
                 canvas.drawRoundRect(badgeRect, badgeRadius, badgeRadius, bgPaint)
                 canvas.drawRoundRect(badgeRect, badgeRadius, badgeRadius, borderPaint)
 
-                if (centerLogo != null) {
+                if (validCenterLogo != null) {
                     val pad = badgeSize * 0.06f
                     val imgRect = RectF(badgeLeft + pad, badgeTop + pad, badgeLeft + badgeSize - pad, badgeTop + badgeSize - pad)
                     val clipPath = android.graphics.Path().apply {
@@ -151,11 +152,11 @@ object QrCodeHelper {
                     }
                     canvas.save()
                     canvas.clipPath(clipPath)
-                    val srcSize = minOf(centerLogo.width, centerLogo.height)
-                    val sx = (centerLogo.width - srcSize) / 2
-                    val sy = (centerLogo.height - srcSize) / 2
+                    val srcSize = minOf(validCenterLogo.width, validCenterLogo.height)
+                    val sx = (validCenterLogo.width - srcSize) / 2
+                    val sy = (validCenterLogo.height - srcSize) / 2
                     val srcRect = android.graphics.Rect(sx, sy, sx + srcSize, sy + srcSize)
-                    canvas.drawBitmap(centerLogo, srcRect, imgRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    canvas.drawBitmap(validCenterLogo, srcRect, imgRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                     canvas.restore()
                 } else if (cleanCenterText.isNotEmpty()) {
                     val lines = cleanCenterText.chunked(3)

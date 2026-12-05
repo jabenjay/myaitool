@@ -18,7 +18,8 @@ enum JoolsQRGenerator {
                 .replacingOccurrences(of: "\n", with: "")
                 .prefix(9)
         )
-        let hasBadge = centerLogo != nil || !cleanCenterText.isEmpty
+        let validLogo: UIImage? = (centerLogo != nil && centerLogo!.size.width > 0 && centerLogo!.size.height > 0) ? centerLogo : nil
+        let hasBadge = validLogo != nil || !cleanCenterText.isEmpty
         filter.correctionLevel = hasBadge ? "H" : "M"
         guard let outputImage = filter.outputImage else { return nil }
         let mw = max(1, Int(outputImage.extent.size.width.rounded()))
@@ -61,7 +62,7 @@ enum JoolsQRGenerator {
             bgPath.lineWidth = max(1, size * 0.004)
             bgPath.stroke()
 
-            if let logo = centerLogo {
+            if let logo = validLogo {
                 let pad = badgeSize * 0.06
                 let imgRect = badgeRect.insetBy(dx: pad, dy: pad)
                 let imgPath = UIBezierPath(roundedRect: imgRect, cornerRadius: badgeRadius * 0.8)

@@ -1,2 +1,2 @@
-- 修复 `QrToolScreen.kt` 缺失 `OutlinedButton` 导入导致的编译失败问题
-- 修复 `TvBoxScreen.kt` 引用不存在的 `DownloadStatus.PREPARING` / `PENDING` 枚举值导致的编译失败问题
+- 二维码「保存」「复制」右侧新增「分享」按钮，支持将生成的二维码图片通过系统分享面板发送给其他应用
+- 强化中央 1:1 框显示条件：仅在添加有效中央图片或非空中央文字时显示，默认不显示

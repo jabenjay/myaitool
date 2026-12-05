@@ -1,6 +1,7 @@
 package com.jaben.tools.ui.screens
 
 import com.jaben.tools.ui.components.isolatedVerticalBounce
+import android.content.Intent
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -363,7 +365,7 @@ fun QrToolScreen(
                                     .offset(x = btnX, y = btnY)
                                     .width(btnWidth)
                                     .height(40.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Button(
@@ -376,16 +378,16 @@ fun QrToolScreen(
                                             )
                                         }
                                     },
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(40.dp)
                                         .liquidPress()
                                 ) {
-                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("保存", fontSize = 13.sp, maxLines = 1, softWrap = false)
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("保存", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                                 }
 
                                 FilledTonalButton(
@@ -394,15 +396,51 @@ fun QrToolScreen(
                                         clipboard.setText(AnnotatedString(qrPayload))
                                         scope.launch { snackbarHostState.showSnackbar("已复制码内容") }
                                     },
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier
                                         .height(40.dp)
                                         .liquidPress()
                                 ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("复制", fontSize = 13.sp, maxLines = 1, softWrap = false)
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("复制", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                                }
+
+                                FilledTonalButton(
+                                    enabled = qrBitmap != null,
+                                    onClick = {
+                                        val bmp = qrBitmap ?: return@FilledTonalButton
+                                        runCatching {
+                                            val shareDir = java.io.File(context.cacheDir, "qr_share").apply { mkdirs() }
+                                            val shareFile = java.io.File(shareDir, "qrcode_${System.currentTimeMillis()}.png")
+                                            shareFile.outputStream().use { out ->
+                                                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                                            }
+                                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                shareFile
+                                            )
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "image/png"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, "分享二维码"))
+                                        }.onFailure {
+                                            scope.launch { snackbarHostState.showSnackbar("分享失败，请重试") }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .liquidPress()
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("分享", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                                 }
                             }
                         }

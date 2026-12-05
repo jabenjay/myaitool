@@ -23,6 +23,8 @@ struct QrToolView: View {
     @State private var showBatchScanner = false
     @State private var batchResultText = ""
     @State private var exportedShareURL: URL?
+    @State private var shareQRImage: UIImage?
+    @State private var showQRShareSheet = false
 
     private func regenerateQR() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -70,6 +72,11 @@ struct QrToolView: View {
                         showCropSheet = true
                     }
                 }
+            }
+        }
+        .sheet(isPresented: $showQRShareSheet) {
+            if let shareImg = shareQRImage {
+                QrImageShareSheet(items: [shareImg])
             }
         }
         .sheet(isPresented: $showCropSheet) {
@@ -227,15 +234,43 @@ struct QrToolView: View {
                             .background(Color.white)
                             .cornerRadius(18)
 
-                        Button {
-                            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
-                            toastMsg = "已保存到相册"
-                        } label: {
-                            Label("保存二维码图片", systemImage: "square.and.arrow.down")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                        HStack(spacing: 8) {
+                            Button {
+                                UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+                                toastMsg = "已保存到相册"
+                            } label: {
+                                Label("保存", systemImage: "square.and.arrow.down")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button {
+                                UIPasteboard.general.string = inputText
+                                toastMsg = "已复制码内容"
+                            } label: {
+                                Label("复制", systemImage: "doc.on.doc")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                shareQRImage = img
+                                showQRShareSheet = true
+                            } label: {
+                                Label("分享", systemImage: "square.and.arrow.up")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.bordered)
                     }
                     .padding(16)
                     .joolsCard(uiStyle: prefs.uiStyle, cornerRadius: 20)
@@ -547,4 +582,13 @@ private struct QrSquareCropSheet: View {
             }
         }
     }
+}
+
+
+private struct QrImageShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
