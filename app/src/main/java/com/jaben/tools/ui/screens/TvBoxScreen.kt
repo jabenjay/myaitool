@@ -1738,6 +1738,111 @@ fun TvBoxScreen(
         )
     }
 
+    suspend fun probeDownloadableMediaUrl(url: String): Boolean = withContext(Dispatchers.IO) {
+        if (url.isBlank()) return@withContext false
+        runCatching {
+            val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
+                setRequestProperty("Range", "bytes=0-1023")
+            }
+            val code = conn.responseCode
+            val ctype = (conn.contentType ?: "").lowercase()
+            if (code !in 200..299 && code != 206) {
+                conn.disconnect()
+                return@withContext false
+            }
+            if (ctype.contains("text/html")) {
+                conn.disconnect()
+                return@withContext false
+            }
+            val headBytes = ByteArray(1024)
+            val n = conn.inputStream.use { it.read(headBytes) }
+            conn.disconnect()
+            if (n <= 0) return@withContext false
+            val headText = String(headBytes, 0, n, Charsets.UTF_8).trim()
+            if (headText.startsWith("<html", ignoreCase = true) || headText.startsWith("<!doctype", ignoreCase = true)) {
+                return@withContext false
+            }
+            if (url.contains(".m3u8", ignoreCase = true) || headText.startsWith("#EXTM3U")) {
+                return@withContext headText.contains("#EXTINF") || headText.contains("#EXT-X-STREAM-INF")
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun autoSwitchDownloadSource(item: DownloadTaskItem) {
+        val vodTitle = item.vodTitle.ifBlank {
+            val base = item.fileName.substringBeforeLast('.')
+            if (base.contains('_')) base.substringBeforeLast('_') else base
+        }.trim()
+        val epTarget = item.episodeTitle.ifBlank {
+            val base = item.fileName.substringBeforeLast('.')
+            base.substringAfter('_', base)
+        }.trim()
+        val targetKey = normalizeEpKey(epTarget)
+        val targetNum = Regex("\\d+").find(epTarget)?.value?.toIntOrNull()
+
+        dm.setTaskStatusMessage(item.id, DownloadStatus.DOWNLOADING, "正在测速匹配可用下载源...")
+        val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+        httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
+        if (httpSites.isEmpty()) {
+            dm.setTaskStatusMessage(item.id, DownloadStatus.FAILED, "暂无有效下载源，请换个时间再试")
+            return
+        }
+        val searched = repo.searchSitesConcurrently(sites = httpSites, keyword = vodTitle, threads = tvSearchThreads)
+        val exact = searched.filter { it.vodName.trim().equals(vodTitle, ignoreCase = true) }
+        val pool = exact.ifEmpty { searched.filter { it.vodName.contains(vodTitle, ignoreCase = true) } }
+        if (pool.isEmpty()) {
+            dm.setTaskStatusMessage(item.id, DownloadStatus.FAILED, "暂无有效下载源，请换个时间再试")
+            return
+        }
+        val probed = repo.probeSearchResultsMetrics(items = pool, sites = httpSites, keyword = vodTitle)
+        val ranked = sortSourceCandidatesBySpeed(probed).let { list ->
+            val others = list.filter { !(it.siteKey == item.siteKey && it.vodId == item.vodId) }
+            val same = list.filter { it.siteKey == item.siteKey && it.vodId == item.vodId }
+            others + same
+        }.filter { it.speedKbps > 0.0 || it.latencyMs > 0 }
+            .ifEmpty { sortSourceCandidatesBySpeed(probed) }
+
+        for ((idx, cand) in ranked.withIndex()) {
+            dm.setTaskStatusMessage(
+                item.id,
+                DownloadStatus.DOWNLOADING,
+                "尝试换源 ${idx + 1}/${ranked.size}: ${cand.siteName.ifBlank { cand.siteKey }}"
+            )
+            val candSite = httpSites.firstOrNull { it.key == cand.siteKey }
+                ?: knownSitesByKey[cand.siteKey]
+                ?: continue
+            val detail = runCatching { repo.fetchVodDetail(candSite, cand.vodId) }.getOrNull() ?: continue
+            for (line in detail.playLines) {
+                val matchedEp = line.episodes.firstOrNull { normalizeEpKey(it.name) == targetKey }
+                    ?: if (targetNum != null) {
+                        line.episodes.firstOrNull { Regex("\\d+").find(it.name)?.value?.toIntOrNull() == targetNum }
+                            ?: line.episodes.getOrNull((targetNum - 1).coerceAtLeast(0))
+                    } else null
+                if (matchedEp == null || matchedEp.url.isBlank() || matchedEp.url == item.url) continue
+                val resolved = runCatching {
+                    repo.resolvePlayUrl(candSite, line.flag, matchedEp.url)
+                }.getOrNull() ?: matchedEp.url
+                if (resolved.isBlank() || resolved == item.url) continue
+                if (probeDownloadableMediaUrl(resolved)) {
+                    dm.replaceSourceAndRestart(
+                        id = item.id,
+                        newUrl = resolved,
+                        siteKey = cand.siteKey,
+                        siteApi = cand.siteApi,
+                        vodId = cand.vodId
+                    )
+                    return
+                }
+            }
+        }
+        dm.setTaskStatusMessage(item.id, DownloadStatus.FAILED, "暂无有效下载源，请换个时间再试")
+    }
+
     fun refreshFullscreenSourcePicker(detail: VodDetail) {
         if (isLoadingFullscreenSources) return
         val title = detail.item.vodName
@@ -2426,6 +2531,8 @@ fun TvBoxScreen(
                                         openDownloadedFolder(folderTitle, folderItems, clickedIdx)
                                     },
                                     onPauseDownload = { dlItem -> dm.pauseDownload(dlItem.id) },
+                                onSwitchDownloadSource = { dlItem -> scope.launch { autoSwitchDownloadSource(dlItem) } },
+                                    onSwitchDownloadSource = { dlItem -> scope.launch { autoSwitchDownloadSource(dlItem) } },
                                     onResumeDownload = { dlItem -> dm.resumeDownload(dlItem.id) },
                                     onDeleteDownloaded = { dlItem, deleteLocalFile ->
                                         if (deleteLocalFile && !dlItem.savedUri.isNullOrBlank()) {
@@ -6858,6 +6965,7 @@ private fun TvBoxDownloadedTab(
     onDanmakuSaved: () -> Unit = {},
     onPlayDownloaded: (String, List<DownloadTaskItem>, Int) -> Unit,
     onPauseDownload: (DownloadTaskItem) -> Unit,
+    onSwitchDownloadSource: (DownloadTaskItem) -> Unit = {},
     onResumeDownload: (DownloadTaskItem) -> Unit,
     onDeleteDownloaded: (DownloadTaskItem, Boolean) -> Unit,
     onOpenDownloader: () -> Unit,
@@ -6968,15 +7076,15 @@ private fun TvBoxDownloadedTab(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(12.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Download,
                                     contentDescription = null,
                                     tint = if (item.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
@@ -7000,12 +7108,14 @@ private fun TvBoxDownloadedTab(
                                         }
                                     }
                                     val statusText = when (item.status) {
-                                        DownloadStatus.DOWNLOADING -> if (item.totalBytes > 0L) {
+                                        DownloadStatus.DOWNLOADING -> if (!item.errorMessage.isNullOrBlank()) {
+                                            item.errorMessage!!
+                                        } else if (item.totalBytes > 0L) {
                                             val pct = ((item.downloadedBytes * 100L) / item.totalBytes).coerceIn(0L, 100L)
                                             "下载中 $pct%"
                                         } else "下载中"
                                         DownloadStatus.PAUSED -> "已暂停"
-                                        DownloadStatus.FAILED -> "下载失败${if (!item.errorMessage.isNullOrBlank()) ": ${item.errorMessage}" else ""}"
+                                        DownloadStatus.FAILED -> if (item.errorMessage == "暂无有效下载源，请换个时间再试") item.errorMessage!! else "下载失败${if (!item.errorMessage.isNullOrBlank()) ": ${item.errorMessage}" else ""}"
                                         DownloadStatus.CANCELLED -> "未完成"
                                         DownloadStatus.COMPLETED -> "已完成"
                                     }
@@ -7036,37 +7146,53 @@ private fun TvBoxDownloadedTab(
                                         }
                                     }
                                 }
-                                if (item.status == DownloadStatus.DOWNLOADING) {
-                                    IconButton(
-                                        onClick = { onPauseDownload(item) },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Pause,
-                                            contentDescription = "暂停",
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                } else {
-                                    IconButton(
-                                        onClick = { onResumeDownload(item) },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (item.status == DownloadStatus.FAILED) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
-                                            contentDescription = if (item.status == DownloadStatus.FAILED) "重试" else "继续",
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        deleteLocalFile = true
-                                        pendingDeleteItem = item
-                                    },
-                                    modifier = Modifier.size(30.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(18.dp))
+                                    IconButton(
+                                        onClick = { onSwitchDownloadSource(item) },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SwapHoriz,
+                                            contentDescription = "换源下载",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    if (item.status == DownloadStatus.DOWNLOADING) {
+                                        IconButton(
+                                            onClick = { onPauseDownload(item) },
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Pause,
+                                                contentDescription = "暂停",
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    } else {
+                                        IconButton(
+                                            onClick = { onResumeDownload(item) },
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (item.status == DownloadStatus.FAILED) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
+                                                contentDescription = if (item.status == DownloadStatus.FAILED) "重试" else "继续",
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            deleteLocalFile = true
+                                            pendingDeleteItem = item
+                                        },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(17.dp))
+                                    }
                                 }
                             }
                         }

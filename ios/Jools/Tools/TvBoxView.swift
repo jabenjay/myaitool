@@ -187,6 +187,8 @@ struct TvBoxView: View {
             onDanmakuSaved: { danmakuCacheVersion += 1 },
             onPlayDownloaded: playDownloadedFolder,
             onPauseDownload: { item in downloadMgr.pauseDownload(item) },
+                        onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item) } },
+            onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item) } },
             onResumeDownload: { item in downloadMgr.resumeDownload(item) },
             onDeleteDownloaded: deleteDownloadedItem,
             onOpenDownloader: { onOpenDownloader?() }
@@ -249,6 +251,104 @@ struct TvBoxView: View {
                 danmakuLabel = "本地弹幕 (\(localDm.count)条)"
             }
         }
+    }
+
+    private func probeDownloadableMediaUrl(_ urlStr: String) async -> Bool {
+        guard let url = URL(string: urlStr) else { return false }
+        var req = URLRequest(url: url, timeoutInterval: 5)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        do {
+            let (data, resp) = try await ProxyManager.sharedURLSession(timeoutSec: 6).data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) || http.statusCode == 206 else {
+                return false
+            }
+            let ctype = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            if ctype.contains("text/html") || data.isEmpty { return false }
+            let head = String(data: data.prefix(1024), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if head.lowercased().hasPrefix("<html") || head.lowercased().hasPrefix("<!doctype") {
+                return false
+            }
+            if urlStr.lowercased().contains(".m3u8") || head.hasPrefix("#EXTM3U") {
+                return head.contains("#EXTINF") || head.contains("#EXT-X-STREAM-INF")
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func autoSwitchDownloadSource(_ item: BrowserDownloadItem) async {
+        let baseName = (item.fileName as NSString).deletingPathExtension
+        let vodTitle = item.vodTitle.isEmpty
+            ? (baseName.contains("_") ? String(baseName.split(separator: "_", maxSplits: 1).first ?? Substring(baseName)) : baseName)
+            : item.vodTitle
+        let epTarget = item.episodeTitle.isEmpty
+            ? (baseName.contains("_") ? String(baseName.split(separator: "_", maxSplits: 1).last ?? Substring(baseName)) : baseName)
+            : item.episodeTitle
+        let targetKey = normalizeEpKey(epTarget)
+        let digits = epTarget.filter { $0.isNumber }
+        let targetNum = Int(digits)
+
+        downloadMgr.setTaskStatusMessage(id: item.id, status: .downloading, errorMessage: "正在测速匹配可用下载源...")
+        let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
+        for s in httpSites { knownSitesByKey[s.key] = s }
+        if httpSites.isEmpty {
+            downloadMgr.setTaskStatusMessage(id: item.id, status: .failed, errorMessage: "暂无有效下载源，请换个时间再试")
+            return
+        }
+        let searched = await repo.searchSitesConcurrently(sites: httpSites, keyword: vodTitle, threads: 32)
+        let exact = searched.filter { $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(vodTitle) == .orderedSame }
+        let pool = exact.isEmpty ? searched.filter { $0.vodName.localizedCaseInsensitiveContains(vodTitle) } : exact
+        if pool.isEmpty {
+            downloadMgr.setTaskStatusMessage(id: item.id, status: .failed, errorMessage: "暂无有效下载源，请换个时间再试")
+            return
+        }
+        let probed = await repo.probeSearchResultsMetrics(items: pool, sites: httpSites, keyword: vodTitle)
+        let sorted = probed.sorted { a, b in
+            if a.speedKbps != b.speedKbps { return a.speedKbps > b.speedKbps }
+            let la = a.latencyMs > 0 ? a.latencyMs : Int.max
+            let lb = b.latencyMs > 0 ? b.latencyMs : Int.max
+            return la < lb
+        }
+        let others = sorted.filter { !($0.siteKey == item.siteKey && $0.vodId == item.vodId) }
+        let same = sorted.filter { $0.siteKey == item.siteKey && $0.vodId == item.vodId }
+        let ordered = others + same
+        let withSpeed = ordered.filter { $0.speedKbps > 0 || $0.latencyMs > 0 }
+        let ranked = withSpeed.isEmpty ? ordered : withSpeed
+
+        for (idx, cand) in ranked.enumerated() {
+            let label = cand.siteName.isEmpty ? cand.siteKey : cand.siteName
+            downloadMgr.setTaskStatusMessage(id: item.id, status: .downloading, errorMessage: "尝试换源 \(idx + 1)/\(ranked.count): \(label)")
+            guard let candSite = httpSites.first(where: { $0.key == cand.siteKey }) ?? knownSitesByKey[cand.siteKey],
+                  let detail = try? await repo.fetchVodDetail(site: candSite, vodId: cand.vodId) else {
+                continue
+            }
+            for line in detail.playLines {
+                let matchedEp: VodEpisode? = line.episodes.first(where: { normalizeEpKey($0.name) == targetKey }) ?? {
+                    guard let n = targetNum else { return nil }
+                    if let byNum = line.episodes.first(where: { Int($0.name.filter { $0.isNumber }) == n }) {
+                        return byNum
+                    }
+                    let idxFallback = max(0, n - 1)
+                    return idxFallback < line.episodes.count ? line.episodes[idxFallback] : nil
+                }()
+                guard let ep = matchedEp, !ep.url.isEmpty, ep.url != item.sourceUrl else { continue }
+                let resolved = (try? await repo.resolvePlayUrl(site: candSite, flag: line.flag, rawUrl: ep.url)) ?? ep.url
+                guard !resolved.isEmpty, resolved != item.sourceUrl else { continue }
+                if await probeDownloadableMediaUrl(resolved) {
+                    downloadMgr.replaceSourceAndRestart(
+                        id: item.id,
+                        newUrl: resolved,
+                        siteKey: cand.siteKey,
+                        siteApi: cand.siteApi,
+                        vodId: cand.vodId
+                    )
+                    return
+                }
+            }
+        }
+        downloadMgr.setTaskStatusMessage(id: item.id, status: .failed, errorMessage: "暂无有效下载源，请换个时间再试")
     }
 
     private func deleteDownloadedItem(_ dlItem: BrowserDownloadItem, deleteLocal: Bool) {
@@ -4641,6 +4741,7 @@ private struct TvBoxDownloadedTabView: View {
     var onDanmakuSaved: () -> Void = {}
     let onPlayDownloaded: (String, [BrowserDownloadItem], Int) -> Void
     let onPauseDownload: (BrowserDownloadItem) -> Void
+    var onSwitchDownloadSource: (BrowserDownloadItem) -> Void = { _ in }
     let onResumeDownload: (BrowserDownloadItem) -> Void
     let onDeleteDownloaded: (BrowserDownloadItem, Bool) -> Void
     let onOpenDownloader: () -> Void
@@ -4698,9 +4799,9 @@ private struct TvBoxDownloadedTabView: View {
                     if !pendingItems.isEmpty {
                         Section("进行中 / 未完成 (\(pendingItems.count))") {
                             ForEach(pendingItems) { item in
-                                HStack(spacing: 10) {
+                                HStack(spacing: 6) {
                                     Image(systemName: item.status == .failed ? "exclamationmark.triangle.fill" : "arrow.down.circle")
-                                        .font(.system(size: 20))
+                                        .font(.system(size: 19))
                                         .foregroundColor(item.status == .failed ? .red : .accentColor)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(item.fileName)
@@ -4712,15 +4813,25 @@ private struct TvBoxDownloadedTabView: View {
                                                 : ""
                                             let statusStr: String = {
                                                 switch item.status {
-                                                case .downloading: return "下载中\(pctText)"
+                                                case .downloading:
+                                                    if let msg = item.errorMessage, !msg.isEmpty { return msg }
+                                                    return "下载中\(pctText)"
                                                 case .paused: return "已暂停"
-                                                case .failed: return "下载失败"
+                                                case .failed:
+                                                    if item.errorMessage == "暂无有效下载源，请换个时间再试" {
+                                                        return "暂无有效下载源，请换个时间再试"
+                                                    }
+                                                    if let msg = item.errorMessage, !msg.isEmpty {
+                                                        return "下载失败: \(msg)"
+                                                    }
+                                                    return "下载失败"
                                                 case .completed: return "已完成"
                                                 }
                                             }()
                                             Text(statusStr)
                                                 .font(.system(size: 11.5))
                                                 .foregroundColor(item.status == .failed ? .red : .secondary)
+                                                .lineLimit(1)
                                             let sizeLabel = Self.formatBytesMeta(item)
                                             if !sizeLabel.isEmpty {
                                                 Text(sizeLabel)
@@ -4739,30 +4850,41 @@ private struct TvBoxDownloadedTabView: View {
                                             }
                                         }
                                     }
-                                    Spacer(minLength: 4)
-                                    if item.status == .downloading {
-                                        Button { onPauseDownload(item) } label: {
-                                            Image(systemName: "pause.fill")
-                                                .font(.system(size: 14, weight: .semibold))
-                                                .frame(width: 28, height: 28)
+                                    Spacer(minLength: 2)
+                                    HStack(spacing: 2) {
+                                        Button { onSwitchDownloadSource(item) } label: {
+                                            Image(systemName: "arrow.triangle.2.circlepath")
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                                .foregroundColor(.accentColor)
+                                                .frame(width: 24, height: 24)
                                         }
                                         .buttonStyle(.borderless)
-                                    } else {
-                                        Button { onResumeDownload(item) } label: {
-                                            Image(systemName: item.status == .failed ? "arrow.clockwise" : "play.fill")
-                                                .font(.system(size: 14, weight: .semibold))
-                                                .frame(width: 28, height: 28)
+                                        if item.status == .downloading {
+                                            Button { onPauseDownload(item) } label: {
+                                                Image(systemName: "pause.fill")
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                    .frame(width: 24, height: 24)
+                                            }
+                                            .buttonStyle(.borderless)
+                                        } else {
+                                            Button { onResumeDownload(item) } label: {
+                                                Image(systemName: item.status == .failed ? "arrow.clockwise" : "play.fill")
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                    .frame(width: 24, height: 24)
+                                            }
+                                            .buttonStyle(.borderless)
+                                        }
+                                        Button(role: .destructive) {
+                                            deleteLocalFile = true
+                                            pendingDelete = item
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.system(size: 13.5))
+                                                .foregroundColor(.red)
+                                                .frame(width: 24, height: 24)
                                         }
                                         .buttonStyle(.borderless)
                                     }
-                                    Button(role: .destructive) {
-                                        deleteLocalFile = true
-                                        pendingDelete = item
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .foregroundColor(.red)
-                                    }
-                                    .buttonStyle(.borderless)
                                 }
                             }
                         }

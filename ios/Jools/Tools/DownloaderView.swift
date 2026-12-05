@@ -36,7 +36,9 @@ struct DownloaderView: View {
     @State private var isSelectionMode = false
     @State private var isInputCardCollapsed = false
     @State private var selectedTaskIds: Set<String> = []
+    @State private var selectedVideoIds: Set<String> = []
     @State private var pendingDeleteIds: Set<String> = []
+    @State private var pendingDeleteVideoIds: Set<String> = []
     @State private var showDeleteConfirm = false
     @State private var deleteLocalFile = false
     @State private var fileCheckTick: Int = 0
@@ -163,9 +165,10 @@ struct DownloaderView: View {
             Button("确定", role: .cancel) {}
         }
         .sheet(isPresented: $showDeleteConfirm) {
+            let totalPendingCount = pendingDeleteIds.count + pendingDeleteVideoIds.count
             NavigationStack {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(pendingDeleteIds.count > 1 ? "确定要删除选中的 \(pendingDeleteIds.count) 条下载记录吗？" : "确定要删除这条下载记录吗？")
+                    Text(totalPendingCount > 1 ? "确定要删除选中的 \(totalPendingCount) 条下载记录吗？" : "确定要删除这条下载记录吗？")
                         .font(.system(size: 15))
                     Toggle("同时删除本地文件", isOn: $deleteLocalFile)
                         .font(.system(size: 14))
@@ -179,17 +182,28 @@ struct DownloaderView: View {
                         Button("取消") {
                             showDeleteConfirm = false
                             pendingDeleteIds = []
+                            pendingDeleteVideoIds = []
                         }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("删除", role: .destructive) {
-                            engine.removeTasks(ids: pendingDeleteIds, deleteLocalFile: deleteLocalFile)
-                            selectedTaskIds.subtract(pendingDeleteIds)
-                            if selectedTaskIds.isEmpty && isSelectionMode && filteredTasks.isEmpty {
+                            if !pendingDeleteIds.isEmpty {
+                                engine.removeTasks(ids: pendingDeleteIds, deleteLocalFile: deleteLocalFile)
+                                selectedTaskIds.subtract(pendingDeleteIds)
+                            }
+                            if !pendingDeleteVideoIds.isEmpty {
+                                let toDel = browserDm.items.filter { pendingDeleteVideoIds.contains($0.id) }
+                                for vItem in toDel {
+                                    browserDm.deleteItem(vItem, deleteLocalFile: deleteLocalFile)
+                                }
+                                selectedVideoIds.subtract(pendingDeleteVideoIds)
+                            }
+                            if selectedTaskIds.isEmpty && selectedVideoIds.isEmpty && isSelectionMode && filteredTasks.isEmpty && activeVideoItems.isEmpty && doneVideoFolders.isEmpty {
                                 isSelectionMode = false
                             }
                             showDeleteConfirm = false
                             pendingDeleteIds = []
+                            pendingDeleteVideoIds = []
                         }
                     }
                 }
@@ -400,9 +414,14 @@ struct DownloaderView: View {
             .padding(.horizontal, 14)
 
             if isSelectionMode {
+                let visibleVideoIds: Set<String> = filterTab == 0
+                    ? Set(activeVideoItems.map { $0.id })
+                    : Set(doneVideoFolders.flatMap { $0.items }.map { $0.id })
+                let totalSelectedCount = selectedTaskIds.count + selectedVideoIds.count
                 HStack(spacing: 8) {
                     Button("全选") {
                         selectedTaskIds = Set(filteredTasks.map { $0.id })
+                        selectedVideoIds = visibleVideoIds
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -411,6 +430,7 @@ struct DownloaderView: View {
                     Button("反选") {
                         let visibleIds = Set(filteredTasks.map { $0.id })
                         selectedTaskIds = visibleIds.subtracting(selectedTaskIds)
+                        selectedVideoIds = visibleVideoIds.subtracting(selectedVideoIds)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -421,6 +441,7 @@ struct DownloaderView: View {
                     Button("完成") {
                         isSelectionMode = false
                         selectedTaskIds.removeAll()
+                        selectedVideoIds.removeAll()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -428,16 +449,17 @@ struct DownloaderView: View {
 
                     Button(role: .destructive) {
                         pendingDeleteIds = selectedTaskIds
-                        deleteLocalFile = false
+                        pendingDeleteVideoIds = selectedVideoIds
+                        deleteLocalFile = !selectedVideoIds.isEmpty && selectedTaskIds.isEmpty
                         showDeleteConfirm = true
                     } label: {
-                        Text("删除(\(selectedTaskIds.count))")
+                        Text("删除(\(totalSelectedCount))")
                             .lineLimit(1)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                     .controlSize(.small)
-                    .disabled(selectedTaskIds.isEmpty)
+                    .disabled(totalSelectedCount == 0)
                 }
                 .padding(.horizontal, 14)
             }
@@ -501,8 +523,14 @@ struct DownloaderView: View {
             case .completed: return "已完成"
             }
         }()
+        let isVSelected = selectedVideoIds.contains(vItem.id)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
+                if isSelectionMode {
+                    Image(systemName: isVSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 18))
+                        .foregroundColor(isVSelected ? .accentColor : .secondary)
+                }
                 Image(systemName: vItem.status == .failed ? "exclamationmark.circle.fill" : "film")
                     .font(.system(size: 20))
                     .foregroundColor(vItem.status == .failed ? .red : .accentColor)
@@ -527,7 +555,12 @@ struct DownloaderView: View {
                         .controlSize(.mini)
                         .lineLimit(1)
                 }
-                Button("删除", role: .destructive) { browserDm.deleteItem(vItem, deleteLocalFile: true) }
+                Button("删除", role: .destructive) {
+                    pendingDeleteIds = []
+                    pendingDeleteVideoIds = [vItem.id]
+                    deleteLocalFile = true
+                    showDeleteConfirm = true
+                }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .lineLimit(1)
@@ -537,6 +570,16 @@ struct DownloaderView: View {
             }
         }
         .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isSelectionMode {
+                if isVSelected { selectedVideoIds.remove(vItem.id) } else { selectedVideoIds.insert(vItem.id) }
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.4) {
+            isSelectionMode = true
+            selectedVideoIds.insert(vItem.id)
+        }
     }
 
     private func browserVideoFolderRow(title: String, items: [BrowserDownloadItem]) -> some View {
@@ -547,34 +590,51 @@ struct DownloaderView: View {
             ($0.episodeTitle.isEmpty ? $0.fileName : $0.episodeTitle)
                 .localizedStandardCompare($1.episodeTitle.isEmpty ? $1.fileName : $1.episodeTitle) == .orderedAscending
         }
+        let epIds = Set(items.map { $0.id })
+        let isFolderSelected = !epIds.isEmpty && epIds.isSubset(of: selectedVideoIds)
         return VStack(alignment: .leading, spacing: 6) {
-            Button {
-                if isExp { expandedVideoFolders.remove(title) } else { expandedVideoFolders.insert(title) }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 20))
-                        .foregroundColor(.accentColor)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-                        Text("共 \(items.count) 集 · \(szStr)")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Image(systemName: isExp ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.secondary)
+            HStack(spacing: 10) {
+                if isSelectionMode {
+                    Image(systemName: isFolderSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 18))
+                        .foregroundColor(isFolderSelected ? .accentColor : .secondary)
                 }
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 20))
+                    .foregroundColor(.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text("共 \(items.count) 集 · \(szStr)")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: isExp ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.secondary)
             }
-            .buttonStyle(.plain)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isSelectionMode {
+                    if isFolderSelected {
+                        selectedVideoIds.subtract(epIds)
+                    } else {
+                        selectedVideoIds.formUnion(epIds)
+                    }
+                } else {
+                    if isExp { expandedVideoFolders.remove(title) } else { expandedVideoFolders.insert(title) }
+                }
+            }
+            .onLongPressGesture(minimumDuration: 0.4) {
+                isSelectionMode = true
+                selectedVideoIds.formUnion(epIds)
+            }
 
             if isExp {
                 ForEach(sorted.indices, id: \.self) { epIdx in
@@ -596,31 +656,41 @@ struct DownloaderView: View {
         let epLocalURL = browserDm.localFileURL(for: epItem)
         let isEpDeleted = epLocalURL == nil
         let epSz = ByteCountFormatter.string(fromByteCount: max(epItem.totalBytes, epItem.downloadedBytes), countStyle: .file)
+        let isEpSelected = selectedVideoIds.contains(epItem.id)
         HStack(spacing: 12) {
-            Button {
-                if epLocalURL != nil {
+            if isSelectionMode {
+                Image(systemName: isEpSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 17))
+                    .foregroundColor(isEpSelected ? .accentColor : .secondary)
+            }
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(epItem.episodeTitle.isEmpty ? epItem.fileName : epItem.episodeTitle)
+                        .font(.system(size: 13))
+                        .strikethrough(isEpDeleted, color: .secondary)
+                        .foregroundColor(isEpDeleted ? .secondary : .primary)
+                        .lineLimit(1)
+                    Text(isEpDeleted ? "\(epSz) · 已删除" : epSz)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isSelectionMode {
+                    if isEpSelected { selectedVideoIds.remove(epItem.id) } else { selectedVideoIds.insert(epItem.id) }
+                } else if epLocalURL != nil {
                     browserDm.pendingTvBoxPlayRequest = (folderTitle, sorted, epIdx)
                     NotificationCenter.default.post(name: .joolsOpenTool, object: JoolsToolId.tvbox)
                 } else {
                     toastMsg = "本地文件已删除"
                 }
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(epItem.episodeTitle.isEmpty ? epItem.fileName : epItem.episodeTitle)
-                            .font(.system(size: 13))
-                            .strikethrough(isEpDeleted, color: .secondary)
-                            .foregroundColor(isEpDeleted ? .secondary : .primary)
-                            .lineLimit(1)
-                        Text(isEpDeleted ? "\(epSz) · 已删除" : epSz)
-                            .font(.system(size: 11))
-                            .foregroundColor(.secondary)
-                    }
-                    Spacer()
-                }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .onLongPressGesture(minimumDuration: 0.4) {
+                isSelectionMode = true
+                selectedVideoIds.insert(epItem.id)
+            }
             if let u = epLocalURL {
                 Button {
                     shareFileURL = u
@@ -631,7 +701,10 @@ struct DownloaderView: View {
                 .buttonStyle(.borderless)
             }
             Button(role: .destructive) {
-                browserDm.deleteItem(epItem, deleteLocalFile: true)
+                pendingDeleteIds = []
+                pendingDeleteVideoIds = [epItem.id]
+                deleteLocalFile = true
+                showDeleteConfirm = true
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 15))

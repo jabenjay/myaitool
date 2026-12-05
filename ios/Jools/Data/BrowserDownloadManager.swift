@@ -329,6 +329,42 @@ final class BrowserDownloadManager: ObservableObject {
         resumeDownload(item)
     }
 
+    func setTaskStatusMessage(id: String, status: BrowserDownloadStatus, errorMessage: String?) {
+        guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        items[idx].status = status
+        items[idx].errorMessage = errorMessage
+        items[idx].speedBytesPerSec = 0
+        saveMeta()
+    }
+
+    func replaceSourceAndRestart(
+        id: String,
+        newUrl: String,
+        siteKey: String,
+        siteApi: String,
+        vodId: String
+    ) {
+        guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        pausedIds.remove(id)
+        pendingQueue.removeAll { $0.0 == id }
+        activeTasks[id]?.cancel()
+        activeTasks.removeValue(forKey: id)
+        try? fm.removeItem(at: partFileURL(for: id))
+        try? fm.removeItem(at: hlsSegDirURL(for: id))
+        items[idx].sourceUrl = newUrl
+        items[idx].siteKey = siteKey
+        items[idx].siteApi = siteApi
+        items[idx].vodId = vodId
+        items[idx].status = .downloading
+        items[idx].downloadedBytes = 0
+        items[idx].totalBytes = 0
+        items[idx].speedBytesPerSec = 0
+        items[idx].errorMessage = nil
+        items[idx].localRelativePath = nil
+        saveMeta()
+        enqueueOrLaunch(item: items[idx], customSaveDir: nil)
+    }
+
     private func partFileURL(for id: String) -> URL {
         let cache = fm.temporaryDirectory.appendingPathComponent("jools_dl_parts", isDirectory: true)
         try? fm.createDirectory(at: cache, withIntermediateDirectories: true)

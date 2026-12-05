@@ -335,6 +335,46 @@ class BrowserDownloadManager(
 
     fun retryDownload(id: String) = resumeDownload(id)
 
+    fun setTaskStatusMessage(id: String, status: DownloadStatus, errorMessage: String?) {
+        updateItem(id) {
+            it.copy(status = status, errorMessage = errorMessage, speedBytesPerSec = 0L)
+        }
+    }
+
+    fun replaceSourceAndRestart(
+        id: String,
+        newUrl: String,
+        siteKey: String,
+        siteApi: String,
+        vodId: String
+    ) {
+        val existing = _items.value.firstOrNull { it.id == id } ?: return
+        pausedIds.remove(id)
+        synchronized(queueLock) { pendingQueue.removeAll { it.first == id } }
+        activeJobs[id]?.cancel()
+        activeJobs.remove(id)
+        runCatching {
+            val cacheDir = File(context.cacheDir, "browser_dl")
+            File(cacheDir, "${id}.part").delete()
+            File(cacheDir, "${id}.tmp").delete()
+            File(cacheDir, "hls_${id}").deleteRecursively()
+        }
+        val updated = existing.copy(
+            url = newUrl,
+            siteKey = siteKey,
+            siteApi = siteApi,
+            vodId = vodId,
+            status = DownloadStatus.DOWNLOADING,
+            downloadedBytes = 0L,
+            totalBytes = 0L,
+            speedBytesPerSec = 0L,
+            errorMessage = null,
+            savedUri = null
+        )
+        updateItem(id) { updated }
+        enqueueOrLaunch(updated, null)
+    }
+
     private fun launchDownloadJob(item: DownloadTaskItem, customTreeUri: android.net.Uri?) {
         activeJobs[item.id]?.cancel()
         pausedIds.remove(item.id)

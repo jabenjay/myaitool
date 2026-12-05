@@ -238,7 +238,9 @@ fun DownloaderScreen(
         }
     }
     var selectedTaskIds by remember { mutableStateOf(setOf<String>()) }
+    var selectedVideoIds by remember { mutableStateOf(setOf<String>()) }
     var pendingDeleteIds by remember { mutableStateOf(setOf<String>()) }
+    var pendingDeleteVideoIds by remember { mutableStateOf(setOf<String>()) }
     var deleteLocalFile by remember { mutableStateOf(false) }
 
     var showAria2Dialog by remember { mutableStateOf(false) }
@@ -691,6 +693,12 @@ fun DownloaderScreen(
             }
 
             if (isSelectionMode) {
+                val visibleVideoIds = if (filterTab == 0) {
+                    activeVideoItems.map { it.id }.toSet()
+                } else {
+                    doneVideoFolders.flatMap { it.value }.map { it.id }.toSet()
+                }
+                val totalSelectedCount = selectedTaskIds.size + selectedVideoIds.size
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -699,7 +707,10 @@ fun DownloaderScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { selectedTaskIds = filteredTasks.map { it.id }.toSet() },
+                        onClick = {
+                            selectedTaskIds = filteredTasks.map { it.id }.toSet()
+                            selectedVideoIds = visibleVideoIds
+                        },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text("全选", fontSize = 12.sp, maxLines = 1)
@@ -708,6 +719,7 @@ fun DownloaderScreen(
                         onClick = {
                             val visibleIds = filteredTasks.map { it.id }.toSet()
                             selectedTaskIds = visibleIds - selectedTaskIds
+                            selectedVideoIds = visibleVideoIds - selectedVideoIds
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
@@ -718,6 +730,7 @@ fun DownloaderScreen(
                         onClick = {
                             isSelectionMode = false
                             selectedTaskIds = emptySet()
+                            selectedVideoIds = emptySet()
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
@@ -726,13 +739,14 @@ fun DownloaderScreen(
                     Button(
                         onClick = {
                             pendingDeleteIds = selectedTaskIds
-                            deleteLocalFile = false
+                            pendingDeleteVideoIds = selectedVideoIds
+                            deleteLocalFile = selectedVideoIds.isNotEmpty() && selectedTaskIds.isEmpty()
                         },
-                        enabled = selectedTaskIds.isNotEmpty(),
+                        enabled = totalSelectedCount > 0,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
-                        Text("删除(${selectedTaskIds.count()})", fontSize = 12.sp, maxLines = 1)
+                        Text("删除($totalSelectedCount)", fontSize = 12.sp, maxLines = 1)
                     }
                 }
             }
@@ -776,13 +790,36 @@ fun DownloaderScreen(
                                 DownloadStatus.COMPLETED -> "已完成"
                                 else -> "已取消"
                             }
+                            val isVSelected = vItem.id in selectedVideoIds
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.fillMaxWidth()
+                                color = if (isVSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isSelectionMode) {
+                                                selectedVideoIds = if (isVSelected) selectedVideoIds - vItem.id else selectedVideoIds + vItem.id
+                                            }
+                                        },
+                                        onLongClick = {
+                                            isSelectionMode = true
+                                            selectedVideoIds = selectedVideoIds + vItem.id
+                                        }
+                                    )
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (isSelectionMode) {
+                                            Checkbox(
+                                                checked = isVSelected,
+                                                onCheckedChange = {
+                                                    selectedVideoIds = if (isVSelected) selectedVideoIds - vItem.id else selectedVideoIds + vItem.id
+                                                }
+                                            )
+                                        }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = if (vItem.vodTitle.isNotBlank() && vItem.episodeTitle.isNotBlank()) "${vItem.vodTitle} · ${vItem.episodeTitle}" else vItem.fileName,
@@ -804,7 +841,11 @@ fun DownloaderScreen(
                                         } else {
                                             TextButton(onClick = { browserDm.resumeDownload(vItem.id) }) { Text("继续", fontSize = 12.sp, maxLines = 1) }
                                         }
-                                        TextButton(onClick = { browserDm.removeRecord(vItem.id) }) {
+                                        TextButton(onClick = {
+                                            pendingDeleteIds = emptySet()
+                                            pendingDeleteVideoIds = setOf(vItem.id)
+                                            deleteLocalFile = true
+                                        }) {
                                             Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error, maxLines = 1)
                                         }
                                     }
@@ -822,11 +863,14 @@ fun DownloaderScreen(
                         items(doneVideoFolders, key = { "bf_${it.key}" }) { entry ->
                             val folderTitle = entry.key
                             val eps = entry.value
+                            val epIds = eps.map { it.id }.toSet()
+                            val isFolderSelected = epIds.isNotEmpty() && epIds.all { it in selectedVideoIds }
                             val isExp = folderTitle in expandedVideoFolders
                             val totalSz = eps.sumOf { maxOf(it.totalBytes, it.downloadedBytes) }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                color = if (isFolderSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -834,10 +878,29 @@ fun DownloaderScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable {
-                                                expandedVideoFolders = if (isExp) expandedVideoFolders - folderTitle else expandedVideoFolders + folderTitle
-                                            }
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .combinedClickable(
+                                                onClick = {
+                                                    if (isSelectionMode) {
+                                                        selectedVideoIds = if (isFolderSelected) selectedVideoIds - epIds else selectedVideoIds + epIds
+                                                    } else {
+                                                        expandedVideoFolders = if (isExp) expandedVideoFolders - folderTitle else expandedVideoFolders + folderTitle
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    isSelectionMode = true
+                                                    selectedVideoIds = selectedVideoIds + epIds
+                                                }
+                                            )
                                     ) {
+                                        if (isSelectionMode) {
+                                            Checkbox(
+                                                checked = isFolderSelected,
+                                                onCheckedChange = {
+                                                    selectedVideoIds = if (isFolderSelected) selectedVideoIds - epIds else selectedVideoIds + epIds
+                                                }
+                                            )
+                                        }
                                         Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
@@ -861,28 +924,51 @@ fun DownloaderScreen(
                                             val epExists = remember(epItem.id, epItem.savedUri, fileCheckTick, filterTab) {
                                                 isLocalDownloadFileAvailable(context, epItem.savedUri)
                                             }
+                                            val isEpSelected = epItem.id in selectedVideoIds
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .clickable {
-                                                        val uriStr = epItem.savedUri
-                                                        if (!epExists || uriStr.isNullOrBlank()) {
-                                                            Toast.makeText(context, "本地文件已删除", Toast.LENGTH_SHORT).show()
-                                                        } else {
-                                                            val playUri = if (uriStr.startsWith("/")) Uri.fromFile(java.io.File(uriStr)).toString() else uriStr
-                                                            val epTitle = if (epItem.vodTitle.isNotBlank() && epItem.episodeTitle.isNotBlank()) {
-                                                                "${epItem.vodTitle} · ${epItem.episodeTitle}"
+                                                    .background(
+                                                        if (isEpSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                                                        else Color.Transparent
+                                                    )
+                                                    .combinedClickable(
+                                                        onClick = {
+                                                            if (isSelectionMode) {
+                                                                selectedVideoIds = if (isEpSelected) selectedVideoIds - epItem.id else selectedVideoIds + epItem.id
                                                             } else {
-                                                                epItem.episodeTitle.ifBlank { epItem.fileName }
+                                                                val uriStr = epItem.savedUri
+                                                                if (!epExists || uriStr.isNullOrBlank()) {
+                                                                    Toast.makeText(context, "本地文件已删除", Toast.LENGTH_SHORT).show()
+                                                                } else {
+                                                                    val playUri = if (uriStr.startsWith("/")) Uri.fromFile(java.io.File(uriStr)).toString() else uriStr
+                                                                    val epTitle = if (epItem.vodTitle.isNotBlank() && epItem.episodeTitle.isNotBlank()) {
+                                                                        "${epItem.vodTitle} · ${epItem.episodeTitle}"
+                                                                    } else {
+                                                                        epItem.episodeTitle.ifBlank { epItem.fileName }
+                                                                    }
+                                                                    playingLocalVideo = playUri to epTitle
+                                                                }
                                                             }
-                                                            playingLocalVideo = playUri to epTitle
+                                                        },
+                                                        onLongClick = {
+                                                            isSelectionMode = true
+                                                            selectedVideoIds = selectedVideoIds + epItem.id
                                                         }
-                                                    }
+                                                    )
                                                     .padding(start = 8.dp, top = 4.dp, bottom = 4.dp)
                                                     .alpha(if (epExists) 1f else 0.55f)
                                             ) {
+                                                if (isSelectionMode) {
+                                                    Checkbox(
+                                                        checked = isEpSelected,
+                                                        onCheckedChange = {
+                                                            selectedVideoIds = if (isEpSelected) selectedVideoIds - epItem.id else selectedVideoIds + epItem.id
+                                                        }
+                                                    )
+                                                }
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
                                                         epItem.episodeTitle.ifBlank { epItem.fileName },
@@ -931,22 +1017,9 @@ fun DownloaderScreen(
                                                     }
                                                     IconButton(
                                                         onClick = {
-                                                            runCatching {
-                                                                epItem.savedUri?.let { u ->
-                                                                    if (u.startsWith("file://") || u.startsWith("/")) {
-                                                                        val tf = java.io.File(Uri.parse(u).path ?: u)
-                                                                        val pDir = tf.parentFile
-                                                                        tf.delete()
-                                                                        if (pDir != null && pDir.isDirectory &&
-                                                                            (pDir.absolutePath.contains("/TvBoxVideos/") || pDir.absolutePath.contains("/Videos/")) &&
-                                                                            pDir.listFiles().isNullOrEmpty()
-                                                                        ) {
-                                                                            pDir.delete()
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                            browserDm.removeRecord(epItem.id)
+                                                            pendingDeleteIds = emptySet()
+                                                            pendingDeleteVideoIds = setOf(epItem.id)
+                                                            deleteLocalFile = true
                                                         },
                                                         modifier = Modifier.size(30.dp)
                                                     ) {
@@ -1062,14 +1135,18 @@ fun DownloaderScreen(
         )
     }
 
-    if (pendingDeleteIds.isNotEmpty()) {
+    if (pendingDeleteIds.isNotEmpty() || pendingDeleteVideoIds.isNotEmpty()) {
+        val totalPendingCount = pendingDeleteIds.size + pendingDeleteVideoIds.size
         AlertDialog(
-            onDismissRequest = { pendingDeleteIds = emptySet() },
+            onDismissRequest = {
+                pendingDeleteIds = emptySet()
+                pendingDeleteVideoIds = emptySet()
+            },
             title = { Text("确认删除", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (pendingDeleteIds.size > 1) "确定要删除选中的 ${pendingDeleteIds.size} 条下载记录吗？" else "确定要删除这条下载记录吗？",
+                        text = if (totalPendingCount > 1) "确定要删除选中的 $totalPendingCount 条下载记录吗？" else "确定要删除这条下载记录吗？",
                         fontSize = 14.sp
                     )
                     Row(
@@ -1089,9 +1166,36 @@ fun DownloaderScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        engine.removeTasks(pendingDeleteIds, deleteLocalFile)
-                        selectedTaskIds = selectedTaskIds - pendingDeleteIds
-                        pendingDeleteIds = emptySet()
+                        if (pendingDeleteIds.isNotEmpty()) {
+                            engine.removeTasks(pendingDeleteIds, deleteLocalFile)
+                            selectedTaskIds = selectedTaskIds - pendingDeleteIds
+                            pendingDeleteIds = emptySet()
+                        }
+                        if (pendingDeleteVideoIds.isNotEmpty()) {
+                            val toDeleteVideos = browserItems.filter { it.id in pendingDeleteVideoIds }
+                            toDeleteVideos.forEach { vItem ->
+                                if (deleteLocalFile) {
+                                    runCatching {
+                                        vItem.savedUri?.let { u ->
+                                            if (u.startsWith("file://") || u.startsWith("/")) {
+                                                val tf = java.io.File(Uri.parse(u).path ?: u)
+                                                val pDir = tf.parentFile
+                                                tf.delete()
+                                                if (pDir != null && pDir.isDirectory &&
+                                                    (pDir.absolutePath.contains("/TvBoxVideos/") || pDir.absolutePath.contains("/Videos/")) &&
+                                                    pDir.listFiles().isNullOrEmpty()
+                                                ) {
+                                                    pDir.delete()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                browserDm.removeRecord(vItem.id)
+                            }
+                            selectedVideoIds = selectedVideoIds - pendingDeleteVideoIds
+                            pendingDeleteVideoIds = emptySet()
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
@@ -1099,7 +1203,10 @@ fun DownloaderScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteIds = emptySet() }) {
+                TextButton(onClick = {
+                    pendingDeleteIds = emptySet()
+                    pendingDeleteVideoIds = emptySet()
+                }) {
                     Text("取消", maxLines = 1)
                 }
             }
