@@ -33,7 +33,9 @@ class VideoPlaybackService : MediaSessionService() {
                 .createDataSource()
         }
 
-        val player = ExoPlayer.Builder(this)
+        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+        val player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, dynamicHttpFactory)))
             .setAudioAttributes(
                 AudioAttributes.Builder()

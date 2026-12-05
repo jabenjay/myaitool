@@ -601,11 +601,31 @@ fun TvBoxScreen(
             .setUsage(androidx.media3.common.C.USAGE_MEDIA)
             .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
-        ExoPlayer.Builder(context)
+        val swFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                val all = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    mimeType,
+                    requiresSecureDecoder,
+                    requiresTunnelingDecoder
+                )
+                if (swFlag.get() && mimeType.startsWith("video/", ignoreCase = true)) {
+                    val sw = all.filter {
+                        val n = it.name.lowercase()
+                        it.softwareOnly || n.startsWith("c2.android.") || n.startsWith("omx.google.")
+                    }
+                    sw.ifEmpty { all }
+                } else {
+                    all
+                }
+            }
+        ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build()
             .apply {
+                tvBoxSoftwareDecoderFlags[this] = swFlag
                 setAudioAttributes(audioAttrs, true)
                 playWhenReady = true
                 setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -706,11 +726,31 @@ fun TvBoxScreen(
             .setUsage(androidx.media3.common.C.USAGE_MEDIA)
             .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
-        ExoPlayer.Builder(context)
+        val swFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                val all = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    mimeType,
+                    requiresSecureDecoder,
+                    requiresTunnelingDecoder
+                )
+                if (swFlag.get() && mimeType.startsWith("video/", ignoreCase = true)) {
+                    val sw = all.filter {
+                        val n = it.name.lowercase()
+                        it.softwareOnly || n.startsWith("c2.android.") || n.startsWith("omx.google.")
+                    }
+                    sw.ifEmpty { all }
+                } else {
+                    all
+                }
+            }
+        ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(localLoadControl)
             .build()
             .apply {
+                tvBoxSoftwareDecoderFlags[this] = swFlag
                 setAudioAttributes(audioAttrs, true)
                 playWhenReady = true
                 setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -4140,6 +4180,10 @@ fun TvBoxScreen(
 
 @kotlin.OptIn(UnstableApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
+private val tvBoxSoftwareDecoderFlags = java.util.Collections.synchronizedMap(
+    java.util.WeakHashMap<ExoPlayer, java.util.concurrent.atomic.AtomicBoolean>()
+)
+
 private fun TvBoxPlayerSection(
     exoPlayer: ExoPlayer,
     streamUrl: String,
@@ -4389,6 +4433,22 @@ private fun TvBoxPlayerSection(
                 isBuffering = playbackState == Player.STATE_BUFFERING && !exoPlayer.isPlaying
             }
             override fun onPlayerError(error: PlaybackException) {
+                val isDecoderFailure = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                    (error.message?.contains("Decoder failed", ignoreCase = true) == true) ||
+                    (error.cause?.message?.contains("Decoder failed", ignoreCase = true) == true)
+                val swFlag = tvBoxSoftwareDecoderFlags[exoPlayer]
+                if (isDecoderFailure && swFlag != null && swFlag.compareAndSet(false, true)) {
+                    playerError = null
+                    isBuffering = true
+                    val resumeMs = exoPlayer.currentPosition.coerceAtLeast(initialSeekMs)
+                    exoPlayer.stop()
+                    if (resumeMs > 0L) exoPlayer.seekTo(resumeMs)
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = !userPaused
+                    return
+                }
                 isBuffering = false
                 if (isLocalMedia && !useNativeMediaPlayer) {
                     playerError = null
@@ -4419,6 +4479,9 @@ private fun TvBoxPlayerSection(
     val lifecycleOwnerPlayer = LocalLifecycleOwner.current
     val latestOnUserPausedChange by rememberUpdatedState(onUserPausedChange)
 
+    LaunchedEffect(streamUrl) {
+        tvBoxSoftwareDecoderFlags[exoPlayer]?.set(false)
+    }
     var prevUserPausedProp by remember { mutableStateOf(userPaused) }
     LaunchedEffect(userPaused) {
         if (prevUserPausedProp != userPaused) {
