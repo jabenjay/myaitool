@@ -1,2 +1,2 @@
-- 优化二维码中央 1:1 文本框的视觉居中精度：结合字形真实包围盒（`getTextBounds`）与对称水平居中排版，确保 1 字、2 字、3 字及多行文字均严格居于 1:1 正方形框正中心且左右边距一致
-- 保持按二维码模块整数格完整擦除中心区域，无论方形或圆点样式均不会半截遮挡外围二维码颗粒
+- 修复 `QrToolScreen.kt` 缺失 `OutlinedButton` 导入导致的编译失败问题
+- 修复 `TvBoxScreen.kt` 引用不存在的 `DownloadStatus.PREPARING` / `PENDING` 枚举值导致的编译失败问题

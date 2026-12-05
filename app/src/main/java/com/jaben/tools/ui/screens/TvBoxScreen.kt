@@ -1879,10 +1879,7 @@ fun TvBoxScreen(
                 (dlItem.customDirPath?.contains("TvBoxVideos") == true) ||
                 (dlItem.customDirPath?.contains("/Videos/") == true)
             if (!isTvItem) continue
-            if (dlItem.status == DownloadStatus.PREPARING ||
-                dlItem.status == DownloadStatus.PENDING ||
-                dlItem.status == DownloadStatus.DOWNLOADING
-            ) {
+            if (dlItem.status == DownloadStatus.DOWNLOADING) {
                 sessionActiveDownloadIds.add(dlItem.id)
             } else if (
                 dlItem.status == DownloadStatus.FAILED &&
