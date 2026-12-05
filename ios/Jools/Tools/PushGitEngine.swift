@@ -146,6 +146,36 @@ final class PushGitEngine: ObservableObject {
         return arr.compactMap { $0["full_name"] as? String }
     }
 
+    func createRepo(
+        _ pat: String,
+        name: String,
+        description: String,
+        isPrivate: Bool,
+        autoInit: Bool = true
+    ) async throws -> (fullName: String, defaultBranch: String) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "请输入仓库名称"])
+        }
+        var payload: [String: Any] = [
+            "name": cleanName,
+            "private": isPrivate,
+            "auto_init": autoInit
+        ]
+        let cleanDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanDesc.isEmpty {
+            payload["description"] = cleanDesc
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await apiRequest(method: "POST", urlStr: "https://api.github.com/user/repos", pat: pat, body: body)
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let fullName = obj?["full_name"] as? String, !fullName.isEmpty else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "创建仓库失败：未返回仓库名称"])
+        }
+        let defaultBranch = ((obj?["default_branch"] as? String) ?? "").isEmpty ? "main" : (obj?["default_branch"] as? String ?? "main")
+        return (fullName, defaultBranch)
+    }
+
     func listBranches(_ pat: String, repo: String) async throws -> [String] {
         let data = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/branches?per_page=100", pat: pat, body: nil)
         let arr = (try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []

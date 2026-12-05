@@ -225,6 +225,33 @@ class PushGitEngine(private val context: Context) {
         }
     }
 
+    suspend fun createRepo(
+        pat: String,
+        name: String,
+        description: String,
+        isPrivate: Boolean,
+        autoInit: Boolean = true
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanName = name.trim()
+            require(cleanName.isNotEmpty()) { "请输入仓库名称" }
+            val body = JSONObject().apply {
+                put("name", cleanName)
+                if (description.trim().isNotEmpty()) {
+                    put("description", description.trim())
+                }
+                put("private", isPrivate)
+                put("auto_init", autoInit)
+            }
+            val resp = apiRequest("POST", "https://api.github.com/user/repos", pat, body.toString())
+            val obj = JSONObject(resp)
+            val fullName = obj.optString("full_name").trim()
+            require(fullName.isNotEmpty()) { "创建仓库失败：未返回仓库名称" }
+            val defaultBranch = obj.optString("default_branch").trim().ifBlank { "main" }
+            fullName to defaultBranch
+        }
+    }
+
     suspend fun listBranches(pat: String, ownerRepo: String): Result<List<String>> = withContext(Dispatchers.IO) {
         runCatching {
             val repo = parseOwnerRepo(ownerRepo)

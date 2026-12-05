@@ -317,6 +317,13 @@ struct PushGitView: View {
     @State private var targetRepo = ""
     @State private var repos: [String] = []
     @State private var showRepoEditor = false
+    @State private var showCreateRepoSheet = false
+    @State private var newRepoName = ""
+    @State private var newRepoDesc = ""
+    @State private var newRepoPrivate = false
+    @State private var newRepoAutoInit = true
+    @State private var isCreatingRepo = false
+    @State private var createRepoError: String? = nil
 
     @State private var branch = "main"
     @State private var branches: [String] = ["main"]
@@ -413,6 +420,80 @@ struct PushGitView: View {
         }
         .sheet(isPresented: $showTokenManager) { tokenManagerSheet }
         .sheet(isPresented: $showRunWorkflowSheet) { runWorkflowSheet }
+        .sheet(isPresented: $showCreateRepoSheet) {
+            NavigationStack {
+                Form {
+                    Section("仓库信息") {
+                        TextField("仓库名称（必填）", text: $newRepoName)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .onChange(of: newRepoName) { _ in createRepoError = nil }
+                        TextField("仓库介绍（可选）", text: $newRepoDesc, axis: .vertical)
+                            .lineLimit(1...3)
+                    }
+                    Section("选项") {
+                        Toggle("私有仓库（Private）", isOn: $newRepoPrivate)
+                        Toggle("初始化 README（创建 main 分支）", isOn: $newRepoAutoInit)
+                    }
+                    if let err = createRepoError {
+                        Section {
+                            Text(err)
+                                .foregroundColor(.red)
+                                .font(.system(size: 13))
+                        }
+                    }
+                }
+                .navigationTitle("新建 GitHub 仓库")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showCreateRepoSheet = false }
+                            .disabled(isCreatingRepo)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        if isCreatingRepo {
+                            ProgressView()
+                        } else {
+                            Button("创建") {
+                                isCreatingRepo = true
+                                createRepoError = nil
+                                Task {
+                                    do {
+                                        let created = try await engine.createRepo(
+                                            pat,
+                                            name: newRepoName,
+                                            description: newRepoDesc,
+                                            isPrivate: newRepoPrivate,
+                                            autoInit: newRepoAutoInit
+                                        )
+                                        await MainActor.run {
+                                            isCreatingRepo = false
+                                            showCreateRepoSheet = false
+                                            if !repos.contains(created.fullName) {
+                                                repos.insert(created.fullName, at: 0)
+                                            }
+                                            targetRepo = created.fullName
+                                            branch = created.defaultBranch
+                                            branches = [created.defaultBranch]
+                                            diffSummary = nil
+                                            engine.saveConfig(pat: pat, repo: created.fullName, branch: created.defaultBranch, message: commitMessage)
+                                            toastMsg = "已创建并切换至仓库 \(created.fullName)"
+                                        }
+                                    } catch {
+                                        await MainActor.run {
+                                            isCreatingRepo = false
+                                            createRepoError = error.localizedDescription
+                                        }
+                                    }
+                                }
+                            }
+                            .disabled(newRepoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .fontWeight(.semibold)
+                        }
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showRepoEditor) {
             RepoBrowserEditorSheet(engine: engine, pat: pat, repo: targetRepo, branch: branch)
         }
@@ -547,6 +628,17 @@ struct PushGitView: View {
                             Button("刷新仓库列表") {
                                 Task { await refreshMeta(token: pat) }
                             }
+                            Divider()
+                            Button {
+                                newRepoName = ""
+                                newRepoDesc = ""
+                                newRepoPrivate = false
+                                newRepoAutoInit = true
+                                createRepoError = nil
+                                showCreateRepoSheet = true
+                            } label: {
+                                Label("新建仓库", systemImage: "plus.circle")
+                            }
                         }
                     } else {
                         ForEach(repos, id: \.self) { r in
@@ -567,6 +659,16 @@ struct PushGitView: View {
                         Divider()
                         Button("刷新仓库列表") {
                             Task { await refreshMeta(token: pat) }
+                        }
+                        Button {
+                            newRepoName = ""
+                            newRepoDesc = ""
+                            newRepoPrivate = false
+                            newRepoAutoInit = true
+                            createRepoError = nil
+                            showCreateRepoSheet = true
+                        } label: {
+                            Label("新建仓库", systemImage: "plus.circle")
                         }
                     }
                 } label: {

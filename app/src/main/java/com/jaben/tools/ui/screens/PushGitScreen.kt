@@ -163,6 +163,13 @@ fun PushGitScreen(
     var accountMenuExpanded by remember { mutableStateOf(false) }
     var showTokenManagerDialog by remember { mutableStateOf(false) }
     var showRepoEditorDialog by remember { mutableStateOf(false) }
+    var showCreateRepoDialog by remember { mutableStateOf(false) }
+    var newRepoName by remember { mutableStateOf("") }
+    var newRepoDesc by remember { mutableStateOf("") }
+    var newRepoPrivate by remember { mutableStateOf(false) }
+    var newRepoAutoInit by remember { mutableStateOf(true) }
+    var isCreatingRepo by remember { mutableStateOf(false) }
+    var createRepoError by remember { mutableStateOf<String?>(null) }
     var newTokenInput by remember { mutableStateOf("") }
 
     var targetRepo by remember { mutableStateOf(engine.loadSavedRepo()) }
@@ -575,7 +582,7 @@ fun PushGitScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { if (repos.isNotEmpty()) repoMenuExpanded = true }
+                                    .clickable { if (pat.isNotBlank()) repoMenuExpanded = true }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
@@ -618,6 +625,37 @@ fun PushGitScreen(
                                         }
                                     )
                                 }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "新建仓库",
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        repoMenuExpanded = false
+                                        newRepoName = ""
+                                        newRepoDesc = ""
+                                        newRepoPrivate = false
+                                        newRepoAutoInit = true
+                                        createRepoError = null
+                                        showCreateRepoDialog = true
+                                    }
+                                )
                             }
                         }
 
@@ -1339,6 +1377,112 @@ fun PushGitScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showWorkflowPickerDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showCreateRepoDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isCreatingRepo) showCreateRepoDialog = false },
+            title = { Text("新建 GitHub 仓库") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newRepoName,
+                        onValueChange = {
+                            newRepoName = it
+                            createRepoError = null
+                        },
+                        label = { Text("仓库名称（必填）", maxLines = 1) },
+                        placeholder = { Text("例如：my-new-repo") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newRepoDesc,
+                        onValueChange = { newRepoDesc = it },
+                        label = { Text("仓库介绍（可选）", maxLines = 1) },
+                        placeholder = { Text("简要描述仓库用途") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("私有仓库（Private）", fontSize = 14.sp)
+                        Switch(
+                            checked = newRepoPrivate,
+                            onCheckedChange = { newRepoPrivate = it }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("初始化 README（创建 main 分支）", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = newRepoAutoInit,
+                            onCheckedChange = { newRepoAutoInit = it }
+                        )
+                    }
+                    createRepoError?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newRepoName.isNotBlank() && !isCreatingRepo,
+                    onClick = {
+                        isCreatingRepo = true
+                        createRepoError = null
+                        scope.launch {
+                            engine.createRepo(
+                                pat = pat,
+                                name = newRepoName,
+                                description = newRepoDesc,
+                                isPrivate = newRepoPrivate,
+                                autoInit = newRepoAutoInit
+                            ).onSuccess { (fullName, defaultBranch) ->
+                                isCreatingRepo = false
+                                showCreateRepoDialog = false
+                                if (fullName !in repos) {
+                                    repos = listOf(fullName) + repos
+                                }
+                                targetRepo = fullName
+                                branch = defaultBranch
+                                branches = listOf(defaultBranch)
+                                diffSummary = null
+                                engine.saveConfig(pat, fullName, defaultBranch, commitMessage)
+                                snackbarHostState.showSnackbar("已创建并切换至仓库 $fullName")
+                            }.onFailure { err ->
+                                isCreatingRepo = false
+                                createRepoError = err.message ?: "创建仓库失败"
+                            }
+                        }
+                    }
+                ) {
+                    if (isCreatingRepo) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Text("创建", maxLines = 1)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isCreatingRepo,
+                    onClick = { showCreateRepoDialog = false }
+                ) {
+                    Text("取消", maxLines = 1)
+                }
             }
         )
     }
