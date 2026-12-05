@@ -188,6 +188,10 @@ struct TvBoxView: View {
             onPlayDownloaded: playDownloadedFolder,
             onPauseDownload: { item in downloadMgr.pauseDownload(item) },
             onSwitchDownloadSource: { item in Task { await autoSwitchDownloadSource(item) } },
+                        onSearchCacheMore: { fName, fItems in await prepareCacheMoreData(folderName: fName, folderItems: fItems) },
+                        onStartCacheMoreDownload: { cData, eps, dlDm in await startCacheMoreDownload(data: cData, selectedEps: eps, downloadDanmaku: dlDm) },
+            onSearchCacheMore: { fName, fItems in await prepareCacheMoreData(folderName: fName, folderItems: fItems) },
+            onStartCacheMoreDownload: { cData, eps, dlDm in await startCacheMoreDownload(data: cData, selectedEps: eps, downloadDanmaku: dlDm) },
             onResumeDownload: { item in downloadMgr.resumeDownload(item) },
             onDeleteDownloaded: deleteDownloadedItem,
             onOpenDownloader: { onOpenDownloader?() }
@@ -348,6 +352,150 @@ struct TvBoxView: View {
             }
         }
         downloadMgr.setTaskStatusMessage(id: item.id, status: .failed, errorMessage: "暂无有效下载源，请换个时间再试")
+    }
+
+    private func prepareCacheMoreData(folderName: String, folderItems: [BrowserDownloadItem]) async -> TvBoxCacheMoreData? {
+        let cleanTitle = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return nil }
+        let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
+        for s in httpSites { knownSitesByKey[s.key] = s }
+        guard !httpSites.isEmpty else { return nil }
+        let searched = await repo.searchSitesConcurrently(sites: httpSites, keyword: cleanTitle, threads: 32)
+        let exact = searched.filter { $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanTitle) == .orderedSame }
+        let pool = exact.isEmpty ? searched.filter { $0.vodName.localizedCaseInsensitiveContains(cleanTitle) } : exact
+        guard !pool.isEmpty else { return nil }
+        let probed = await repo.probeSearchResultsMetrics(items: pool, sites: httpSites, keyword: cleanTitle)
+        let sorted = probed.sorted { a, b in
+            if a.speedKbps != b.speedKbps { return a.speedKbps > b.speedKbps }
+            let la = a.latencyMs > 0 ? a.latencyMs : Int.max
+            let lb = b.latencyMs > 0 ? b.latencyMs : Int.max
+            return la < lb
+        }
+        let withSpeed = sorted.filter { $0.speedKbps > 0 || $0.latencyMs > 0 }
+        let ranked = withSpeed.isEmpty ? sorted : withSpeed
+
+        var chosenDetail: VodDetail? = nil
+        var chosenEps: [VodEpisode] = []
+        for cand in ranked {
+            guard let candSite = httpSites.first(where: { $0.key == cand.siteKey }) ?? knownSitesByKey[cand.siteKey],
+                  let d = try? await repo.fetchVodDetail(site: candSite, vodId: cand.vodId) else { continue }
+            if let bestLine = d.playLines.max(by: { $0.episodes.count < $1.episodes.count }), !bestLine.episodes.isEmpty {
+                chosenDetail = d
+                chosenEps = bestLine.episodes
+                break
+            }
+        }
+        guard let finalDetail = chosenDetail else { return nil }
+        let cachedKeys = Set(folderItems.map { item in
+            let base = (item.fileName as NSString).deletingPathExtension
+            let epRaw = item.episodeTitle.isEmpty
+                ? (base.contains("_") ? String(base.split(separator: "_", maxSplits: 1).last ?? Substring(base)) : base)
+                : item.episodeTitle
+            return normalizeEpKey(epRaw)
+        })
+        return TvBoxCacheMoreData(
+            folderName: cleanTitle,
+            detail: finalDetail,
+            episodes: chosenEps,
+            rankedCandidates: ranked,
+            sites: httpSites,
+            cachedEpKeys: cachedKeys
+        )
+    }
+
+    private func startCacheMoreDownload(data: TvBoxCacheMoreData, selectedEps: [VodEpisode], downloadDanmaku: Bool) async -> Int {
+        let cleanVod = data.folderName.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        var detailCache: [String: VodDetail] = [:]
+        var enqueued = 0
+        var dmTasks: [(Int, String, String)] = []
+
+        for ep in selectedEps {
+            let epKey = normalizeEpKey(ep.name)
+            let epNum = Int(ep.name.filter { $0.isNumber })
+            var pickedUrl = ""
+            var pickedCand: VodItem? = nil
+
+            for cand in data.rankedCandidates {
+                guard let candSite = data.sites.first(where: { $0.key == cand.siteKey }) ?? knownSitesByKey[cand.siteKey] else { continue }
+                let cacheKey = "\(cand.siteKey)|\(cand.vodId)"
+                let d: VodDetail?
+                if let cached = detailCache[cacheKey] {
+                    d = cached
+                } else if let fetched = try? await repo.fetchVodDetail(site: candSite, vodId: cand.vodId) {
+                    detailCache[cacheKey] = fetched
+                    d = fetched
+                } else {
+                    d = nil
+                }
+                guard let detail = d else { continue }
+
+                for line in detail.playLines {
+                    let matched: VodEpisode? = line.episodes.first(where: { normalizeEpKey($0.name) == epKey }) ?? {
+                        guard let n = epNum else { return nil }
+                        if let byNum = line.episodes.first(where: { Int($0.name.filter { $0.isNumber }) == n }) { return byNum }
+                        let idx = max(0, n - 1)
+                        return idx < line.episodes.count ? line.episodes[idx] : nil
+                    }()
+                    let rawUrl = matched?.url.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    guard rawUrl.hasPrefix("http://") || rawUrl.hasPrefix("https://") else { continue }
+                    if await probeDownloadableMediaUrl(rawUrl) {
+                        pickedUrl = rawUrl
+                        pickedCand = cand
+                        break
+                    }
+                }
+                if !pickedUrl.isEmpty { break }
+            }
+
+            if pickedUrl.isEmpty {
+                let fallbackRaw = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                if fallbackRaw.hasPrefix("http://") || fallbackRaw.hasPrefix("https://") {
+                    pickedUrl = fallbackRaw
+                    pickedCand = data.rankedCandidates.first
+                }
+            }
+            guard !pickedUrl.isEmpty else { continue }
+
+            let cleanEp = ep.name.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+            let ext = pickedUrl.lowercased().contains(".mkv") ? "mkv" : "mp4"
+            let fileName = "\(cleanVod)_\(cleanEp).\(ext)"
+            downloadMgr.startDownload(
+                urlStr: pickedUrl,
+                suggestedName: fileName,
+                mimeType: "video/mp4",
+                customSubPath: "Downloads/Videos/\(cleanVod)",
+                threadCount: repo.downloadThreads,
+                vodTitle: cleanVod,
+                episodeTitle: cleanEp,
+                siteKey: pickedCand?.siteKey ?? "",
+                siteApi: pickedCand?.siteApi ?? "",
+                vodId: pickedCand?.vodId ?? ""
+            )
+            if downloadDanmaku {
+                dmTasks.append((enqueued, ep.name, fileName))
+            }
+            enqueued += 1
+        }
+
+        if !dmTasks.isEmpty {
+            Task.detached(priority: .utility) {
+                var savedAny = false
+                for (pos, (idx, epName, fileName)) in dmTasks.enumerated() {
+                    if pos > 0 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                    let (_, comments) = await danmakuMgr.autoFetchDanmaku(vodTitle: data.folderName, episodeName: epName, episodeIndex: idx)
+                    if !comments.isEmpty {
+                        await MainActor.run {
+                            danmakuMgr.saveLocalDanmaku(for: fileName, comments: comments)
+                        }
+                        savedAny = true
+                    }
+                }
+                if savedAny {
+                    await MainActor.run { danmakuCacheVersion += 1 }
+                }
+            }
+        }
+        return enqueued
     }
 
     private func deleteDownloadedItem(_ dlItem: BrowserDownloadItem, deleteLocal: Bool) {
@@ -4761,6 +4909,8 @@ private struct TvBoxDownloadedTabView: View {
     let onPlayDownloaded: (String, [BrowserDownloadItem], Int) -> Void
     let onPauseDownload: (BrowserDownloadItem) -> Void
     var onSwitchDownloadSource: (BrowserDownloadItem) -> Void = { _ in }
+    var onSearchCacheMore: ((String, [BrowserDownloadItem]) async -> TvBoxCacheMoreData?)? = nil
+    var onStartCacheMoreDownload: ((TvBoxCacheMoreData, [VodEpisode], Bool) async -> Int)? = nil
     let onResumeDownload: (BrowserDownloadItem) -> Void
     let onDeleteDownloaded: (BrowserDownloadItem, Bool) -> Void
     let onOpenDownloader: () -> Void
@@ -4772,6 +4922,9 @@ private struct TvBoxDownloadedTabView: View {
     @State private var deleteLocalFile: Bool = true
     @State private var expandedFolders: Set<String> = []
     @State private var pendingDeleteFolder: (name: String, items: [BrowserDownloadItem])? = nil
+    @State private var loadingCacheMoreFolder: String? = nil
+    @State private var cacheMoreData: TvBoxCacheMoreData? = nil
+    @State private var cacheMoreAlertMsg: String? = nil
 
     var body: some View {
         let pendingItems = items.filter { $0.status != .completed || downloadMgr.localFileURL(for: $0) == nil }
@@ -5051,6 +5204,44 @@ private struct TvBoxDownloadedTabView: View {
                                             .padding(.leading, 18)
                                             .padding(.vertical, 4)
                                         }
+                                        if let onSearchCacheMore {
+                                            let isSearchingThis = loadingCacheMoreFolder == folder.name
+                                            Button {
+                                                guard loadingCacheMoreFolder == nil else { return }
+                                                loadingCacheMoreFolder = folder.name
+                                                Task {
+                                                    let res = await onSearchCacheMore(folder.name, folder.list)
+                                                    await MainActor.run {
+                                                        loadingCacheMoreFolder = nil
+                                                        if let res {
+                                                            cacheMoreData = res
+                                                        } else {
+                                                            cacheMoreAlertMsg = "暂未搜到该剧集在线信息"
+                                                        }
+                                                    }
+                                                }
+                                            } label: {
+                                                HStack(spacing: 5) {
+                                                    if isSearchingThis {
+                                                        ProgressView()
+                                                            .scaleEffect(0.75)
+                                                    } else {
+                                                        Image(systemName: "arrow.down.circle")
+                                                            .font(.system(size: 13))
+                                                    }
+                                                    Text(isSearchingThis ? "正在搜索剧集..." : "缓存更多剧集")
+                                                        .font(.system(size: 12, weight: .medium))
+                                                        .lineLimit(1)
+                                                }
+                                                .foregroundColor(.accentColor)
+                                                .frame(maxWidth: .infinity)
+                                                .frame(height: 30)
+                                                .background(Color.accentColor.opacity(0.10))
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .padding(.top, 4)
+                                        }
                                     }
                                 }
                                 .padding(.vertical, 4)
@@ -5060,6 +5251,18 @@ private struct TvBoxDownloadedTabView: View {
                 }
                 .listStyle(.insetGrouped)
             }
+        }
+        .sheet(item: $cacheMoreData) { cData in
+            TvBoxCacheMoreSheet(
+                data: cData,
+                onConfirm: { selectedEps, dlDm in
+                    guard let onStartCacheMoreDownload else { return 0 }
+                    return await onStartCacheMoreDownload(cData, selectedEps, dlDm)
+                }
+            )
+        }
+        .alert(cacheMoreAlertMsg ?? "", isPresented: Binding(get: { cacheMoreAlertMsg != nil }, set: { if !$0 { cacheMoreAlertMsg = nil } })) {
+            Button("确定", role: .cancel) {}
         }
         .sheet(isPresented: Binding(get: { manualDanmakuTarget != nil }, set: { if !$0 { manualDanmakuTarget = nil } })) {
             TvBoxDanmakuSearchSheet(
@@ -5865,5 +6068,128 @@ private enum TvBoxDownloadNoticePrefs {
 
     static func dismissForever() {
         UserDefaults.standard.set(true, forKey: foreverKey)
+    }
+}
+
+
+private struct TvBoxCacheMoreData: Identifiable {
+    let id = UUID().uuidString
+    let folderName: String
+    let detail: VodDetail
+    let episodes: [VodEpisode]
+    let rankedCandidates: [VodItem]
+    let sites: [TvBoxSite]
+    let cachedEpKeys: Set<String>
+}
+
+private struct TvBoxCacheMoreSheet: View {
+    let data: TvBoxCacheMoreData
+    let onConfirm: ([VodEpisode], Bool) async -> Int
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedIndices: Set<Int> = []
+    @State private var downloadDanmaku: Bool = true
+    @State private var isSubmitting: Bool = false
+
+    private func epKey(_ name: String) -> String {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let range = clean.range(of: "\\d+", options: .regularExpression),
+           let num = Int(clean[range]) {
+            return "ep_\(num)"
+        }
+        return clean
+    }
+
+    var body: some View {
+        let uncachedIndices = data.episodes.indices.filter { !data.cachedEpKeys.contains(epKey(data.episodes[$0].name)) }
+        NavigationStack {
+            VStack(spacing: 10) {
+                let meta = [data.detail.item.vodYear, data.detail.item.vodArea, data.detail.item.vodRemarks]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                if !meta.isEmpty || !data.detail.item.vodContent.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if !meta.isEmpty {
+                            Text(meta)
+                                .font(.system(size: 12))
+                                .foregroundColor(.accentColor)
+                                .lineLimit(1)
+                        }
+                        if !data.detail.item.vodContent.isEmpty {
+                            Text(data.detail.item.vodContent)
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                }
+
+                Toggle("同时下载弹幕", isOn: $downloadDanmaku)
+                    .padding(.horizontal)
+                    .padding(.top, 2)
+
+                HStack {
+                    Text("已选 \(selectedIndices.count) / \(data.episodes.count) 集")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    let targetPool = uncachedIndices.isEmpty ? Array(data.episodes.indices) : uncachedIndices
+                    Button(selectedIndices.count >= targetPool.count ? "取消全选" : "全选未缓存") {
+                        if selectedIndices.count >= targetPool.count {
+                            selectedIndices.removeAll()
+                        } else {
+                            selectedIndices = Set(targetPool)
+                        }
+                    }
+                    .font(.system(size: 13))
+                }
+                .padding(.horizontal)
+
+                List(data.episodes.indices, id: \.self) { idx in
+                    let ep = data.episodes[idx]
+                    let isCached = data.cachedEpKeys.contains(epKey(ep.name))
+                    let checked = selectedIndices.contains(idx)
+                    Button {
+                        if checked { selectedIndices.remove(idx) } else { selectedIndices.insert(idx) }
+                    } label: {
+                        HStack {
+                            Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                .foregroundColor(checked ? .accentColor : .secondary)
+                            Text(ep.name)
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Spacer()
+                            if isCached {
+                                Text("已缓存")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.accentColor)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(data.folderName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") { dismiss() }.disabled(isSubmitting)
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(isSubmitting ? "测速选源中..." : "下载(\(selectedIndices.count))") {
+                        isSubmitting = true
+                        let epsToDl = selectedIndices.sorted().compactMap { data.episodes.indices.contains($0) ? data.episodes[$0] : nil }
+                        Task {
+                            _ = await onConfirm(epsToDl, downloadDanmaku)
+                            await MainActor.run {
+                                isSubmitting = false
+                                dismiss()
+                            }
+                        }
+                    }
+                    .disabled(selectedIndices.isEmpty || isSubmitting)
+                }
+            }
+        }
     }
 }

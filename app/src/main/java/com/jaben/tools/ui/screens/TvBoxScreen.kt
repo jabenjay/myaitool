@@ -1842,6 +1842,136 @@ fun TvBoxScreen(
         dm.setTaskStatusMessage(item.id, DownloadStatus.FAILED, "暂无有效下载源，请换个时间再试")
     }
 
+    suspend fun prepareCacheMoreData(folderName: String, folderItems: List<DownloadTaskItem>): TvBoxCacheMoreData? {
+        val cleanTitle = folderName.trim()
+        if (cleanTitle.isBlank()) return null
+        val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
+        httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
+        if (httpSites.isEmpty()) return null
+        val searched = repo.searchSitesConcurrently(sites = httpSites, keyword = cleanTitle, threads = tvSearchThreads)
+        val exact = searched.filter { it.vodName.trim().equals(cleanTitle, ignoreCase = true) }
+        val pool = exact.ifEmpty { searched.filter { it.vodName.contains(cleanTitle, ignoreCase = true) } }
+        if (pool.isEmpty()) return null
+        val probed = repo.probeSearchResultsMetrics(items = pool, sites = httpSites, keyword = cleanTitle, onUpdated = {})
+        val ranked = sortSourceCandidatesBySpeed(probed)
+            .filter { it.speedKbps > 0.0 || it.latencyMs > 0 }
+            .ifEmpty { sortSourceCandidatesBySpeed(probed) }
+
+        var chosenDetail: VodDetail? = null
+        var chosenEps: List<VodEpisode> = emptyList()
+        for (cand in ranked) {
+            val candSite = httpSites.firstOrNull { it.key == cand.siteKey } ?: knownSitesByKey[cand.siteKey] ?: continue
+            val d = runCatching { repo.fetchVodDetail(candSite, cand.vodId) }.getOrNull() ?: continue
+            val bestLine = d.playLines.maxByOrNull { it.episodes.size } ?: continue
+            if (bestLine.episodes.isNotEmpty()) {
+                chosenDetail = d
+                chosenEps = bestLine.episodes
+                break
+            }
+        }
+        val finalDetail = chosenDetail ?: return null
+        val cachedKeys = folderItems.map { it.episodeTitle.ifBlank { it.fileName.substringBeforeLast('.').substringAfter('_', it.fileName.substringBeforeLast('.')) } }
+            .map { normalizeEpKey(it) }
+            .toSet()
+        return TvBoxCacheMoreData(
+            folderName = cleanTitle,
+            detail = finalDetail,
+            episodes = chosenEps,
+            rankedCandidates = ranked,
+            sites = httpSites,
+            cachedEpKeys = cachedKeys
+        )
+    }
+
+    suspend fun startCacheMoreDownload(data: TvBoxCacheMoreData, selectedEps: List<VodEpisode>, downloadDanmaku: Boolean): Int {
+        val cleanVod = data.folderName.replace('/', '_').trim()
+        val detailCache = HashMap<String, VodDetail>()
+        var enqueued = 0
+        val dmTasks = mutableListOf<Triple<Int, String, String>>()
+
+        for (ep in selectedEps) {
+            val epKey = normalizeEpKey(ep.name)
+            val epNum = Regex("\\d+").find(ep.name)?.value?.toIntOrNull()
+            var pickedUrl = ""
+            var pickedCand: VodItem? = null
+
+            for (cand in data.rankedCandidates) {
+                val candSite = data.sites.firstOrNull { it.key == cand.siteKey } ?: knownSitesByKey[cand.siteKey] ?: continue
+                val cacheKey = "${cand.siteKey}|${cand.vodId}"
+                val d = detailCache[cacheKey] ?: runCatching { repo.fetchVodDetail(candSite, cand.vodId) }.getOrNull()?.also {
+                    detailCache[cacheKey] = it
+                } ?: continue
+
+                for (line in d.playLines) {
+                    val matched = line.episodes.firstOrNull { normalizeEpKey(it.name) == epKey }
+                        ?: if (epNum != null) {
+                            line.episodes.firstOrNull { Regex("\\d+").find(it.name)?.value?.toIntOrNull() == epNum }
+                                ?: line.episodes.getOrNull((epNum - 1).coerceAtLeast(0))
+                        } else null
+                    val rawUrl = matched?.url?.trim().orEmpty()
+                    if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) continue
+                    if (probeDownloadableMediaUrl(rawUrl)) {
+                        pickedUrl = rawUrl
+                        pickedCand = cand
+                        break
+                    }
+                }
+                if (pickedUrl.isNotBlank()) break
+            }
+
+            if (pickedUrl.isBlank()) {
+                val fallbackRaw = ep.url.trim()
+                if (fallbackRaw.startsWith("http://") || fallbackRaw.startsWith("https://")) {
+                    pickedUrl = fallbackRaw
+                    pickedCand = data.rankedCandidates.firstOrNull()
+                }
+            }
+            if (pickedUrl.isBlank()) continue
+
+            val cleanEp = ep.name.replace('/', '_').trim()
+            val ext = if (pickedUrl.contains(".mkv", ignoreCase = true)) "mkv" else "mp4"
+            val fileName = "${cleanVod}_${cleanEp}.$ext"
+            dm.startDownload(
+                url = pickedUrl,
+                userAgent = "Mozilla/5.0",
+                contentDisposition = null,
+                mimeType = "video/mp4",
+                contentLength = -1L,
+                customFileName = fileName,
+                customDirPath = if (tvShowInGallery) "Download/Jools/Videos/$cleanVod" else "app_private://TvBoxVideos/$cleanVod",
+                threadCount = tvDownloadThreads,
+                vodTitle = cleanVod,
+                episodeTitle = cleanEp,
+                siteKey = pickedCand?.siteKey.orEmpty(),
+                siteApi = pickedCand?.siteApi.orEmpty(),
+                vodId = pickedCand?.vodId.orEmpty()
+            )
+            if (downloadDanmaku) {
+                dmTasks.add(Triple(enqueued, ep.name, fileName))
+            }
+            enqueued++
+        }
+
+        if (dmTasks.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                var savedAny = false
+                for ((pos, taskItem) in dmTasks.withIndex()) {
+                    val (idx, epName, fileName) = taskItem
+                    if (pos > 0) kotlinx.coroutines.delay(250L)
+                    val comments = runCatching { danmakuMgr.autoFetchDanmaku(data.folderName, epName, idx).second }.getOrNull().orEmpty()
+                    if (comments.isNotEmpty()) {
+                        danmakuMgr.saveLocalDanmaku(fileName, comments)
+                        savedAny = true
+                    }
+                }
+                if (savedAny) {
+                    withContext(Dispatchers.Main) { danmakuCacheVersion++ }
+                }
+            }
+        }
+        return enqueued
+    }
+
     fun refreshFullscreenSourcePicker(detail: VodDetail) {
         if (isLoadingFullscreenSources) return
         val title = detail.item.vodName
@@ -2343,6 +2473,52 @@ fun TvBoxScreen(
                                                 }
                                             }
                                         }
+                                        if (onSearchCacheMore != null) {
+                                            val isSearchingThis = loadingCacheMoreFolder == folderName
+                                            Surface(
+                                                onClick = {
+                                                    if (loadingCacheMoreFolder == null) {
+                                                        loadingCacheMoreFolder = folderName
+                                                        dlScope.launch {
+                                                            val res = runCatching { onSearchCacheMore(folderName, folderItems) }.getOrNull()
+                                                            loadingCacheMoreFolder = null
+                                                            if (res != null) {
+                                                                cacheMoreData = res
+                                                            } else {
+                                                                android.widget.Toast.makeText(dlContext, "暂未搜到该剧集在线信息", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 4.dp)
+                                                    .height(32.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    horizontalArrangement = Arrangement.Center,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (isSearchingThis) {
+                                                        CircularProgressIndicator(strokeWidth = 1.6.dp, modifier = Modifier.size(13.dp))
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text("正在搜索剧集...", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Download,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(5.dp))
+                                                        Text("缓存更多剧集", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2531,6 +2707,10 @@ fun TvBoxScreen(
                                     },
                                     onPauseDownload = { dlItem -> dm.pauseDownload(dlItem.id) },
                                     onSwitchDownloadSource = { dlItem -> scope.launch { autoSwitchDownloadSource(dlItem) } },
+                                onSearchCacheMore = { fName, fItems -> prepareCacheMoreData(fName, fItems) },
+                                onStartCacheMoreDownload = { cData, eps, dlDm -> startCacheMoreDownload(cData, eps, dlDm) },
+                                    onSearchCacheMore = { fName, fItems -> prepareCacheMoreData(fName, fItems) },
+                                    onStartCacheMoreDownload = { cData, eps, dlDm -> startCacheMoreDownload(cData, eps, dlDm) },
                                     onResumeDownload = { dlItem -> dm.resumeDownload(dlItem.id) },
                                     onDeleteDownloaded = { dlItem, deleteLocalFile ->
                                         if (deleteLocalFile && !dlItem.savedUri.isNullOrBlank()) {
@@ -6968,6 +7148,8 @@ private fun TvBoxDownloadedTab(
     onPlayDownloaded: (String, List<DownloadTaskItem>, Int) -> Unit,
     onPauseDownload: (DownloadTaskItem) -> Unit,
     onSwitchDownloadSource: (DownloadTaskItem) -> Unit = {},
+    onSearchCacheMore: (suspend (String, List<DownloadTaskItem>) -> TvBoxCacheMoreData?)? = null,
+    onStartCacheMoreDownload: (suspend (TvBoxCacheMoreData, List<VodEpisode>, Boolean) -> Int)? = null,
     onResumeDownload: (DownloadTaskItem) -> Unit,
     onDeleteDownloaded: (DownloadTaskItem, Boolean) -> Unit,
     onOpenDownloader: () -> Unit,
@@ -6983,6 +7165,8 @@ private fun TvBoxDownloadedTab(
     var expandedFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
     var folderMenuTarget by remember { mutableStateOf<String?>(null) }
     var pendingDeleteFolder by remember { mutableStateOf<Pair<String, List<DownloadTaskItem>>?>(null) }
+    var loadingCacheMoreFolder by remember { mutableStateOf<String?>(null) }
+    var cacheMoreData by remember { mutableStateOf<TvBoxCacheMoreData?>(null) }
     var deleteFolderLocalFiles by remember { mutableStateOf(true) }
 
     fun fmtBytes(b: Long): String = when {
@@ -7409,6 +7593,182 @@ private fun TvBoxDownloadedTab(
         }
     }
 
+    cacheMoreData?.let { cData ->
+        var selectedEpIndices by remember(cData) { mutableStateOf(emptySet<Int>()) }
+        var dlDanmaku by remember(cData) { mutableStateOf(true) }
+        var isSubmittingMore by remember(cData) { mutableStateOf(false) }
+        val uncachedIndices = remember(cData) {
+            cData.episodes.indices.filter { idx ->
+                val k = idx.let {
+                    val raw = cData.episodes[it].name.trim().lowercase()
+                    val num = Regex("\\d+").find(raw)?.value?.toIntOrNull()
+                    if (num != null) "ep_$num" else raw
+                }
+                k !in cData.cachedEpKeys
+            }
+        }
+        Dialog(onDismissRequest = { if (!isSubmittingMore) cacheMoreData = null }) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 540.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = cData.folderName,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { if (!isSubmittingMore) cacheMoreData = null }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    val metaText = listOf(cData.detail.item.vodYear, cData.detail.item.vodArea, cData.detail.item.vodRemarks)
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    if (metaText.isNotBlank() || cData.detail.item.vodContent.isNotBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            if (metaText.isNotBlank()) {
+                                Text(metaText, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (cData.detail.item.vodContent.isNotBlank()) {
+                                Text(cData.detail.item.vodContent, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = { dlDanmaku = !dlDanmaku },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = dlDanmaku, onCheckedChange = { dlDanmaku = it })
+                            Text("同时下载弹幕", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "已选 ${selectedEpIndices.size} / ${cData.episodes.size} 集",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(
+                            onClick = {
+                                val targetPool = if (uncachedIndices.isNotEmpty()) uncachedIndices else cData.episodes.indices.toList()
+                                selectedEpIndices = if (selectedEpIndices.size >= targetPool.size) emptySet() else targetPool.toSet()
+                            }
+                        ) {
+                            val targetPool = if (uncachedIndices.isNotEmpty()) uncachedIndices else cData.episodes.indices.toList()
+                            Text(if (selectedEpIndices.size >= targetPool.size) "取消全选" else "全选未缓存", fontSize = 12.5.sp)
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .isolatedVerticalBounce()
+                            .heightIn(max = 240.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(cData.episodes.size) { idx ->
+                            val ep = cData.episodes[idx]
+                            val epKey = run {
+                                val raw = ep.name.trim().lowercase()
+                                val num = Regex("\\d+").find(raw)?.value?.toIntOrNull()
+                                if (num != null) "ep_$num" else raw
+                            }
+                            val isCached = epKey in cData.cachedEpKeys
+                            val checked = selectedEpIndices.contains(idx)
+                            Surface(
+                                onClick = {
+                                    selectedEpIndices = if (checked) selectedEpIndices - idx else selectedEpIndices + idx
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                else MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(checked = checked, onCheckedChange = {
+                                        selectedEpIndices = if (checked) selectedEpIndices - idx else selectedEpIndices + idx
+                                    })
+                                    Text(
+                                        text = ep.name,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isCached) {
+                                        Text(
+                                            text = "已缓存",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { cacheMoreData = null }, enabled = !isSubmittingMore) {
+                            Text("取消")
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            enabled = selectedEpIndices.isNotEmpty() && !isSubmittingMore && onStartCacheMoreDownload != null,
+                            onClick = {
+                                isSubmittingMore = true
+                                val epsToDl = selectedEpIndices.sorted().mapNotNull { cData.episodes.getOrNull(it) }
+                                dlScope.launch {
+                                    val cnt = runCatching { onStartCacheMoreDownload?.invoke(cData, epsToDl, dlDanmaku) ?: 0 }.getOrDefault(0)
+                                    android.widget.Toast.makeText(
+                                        dlContext,
+                                        if (cnt > 0) "已添加 $cnt 个下载任务到下载管理" else "未能匹配到可下载的片源节点",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                    isSubmittingMore = false
+                                    cacheMoreData = null
+                                }
+                            }
+                        ) {
+                            Text(if (isSubmittingMore) "测速选源中..." else "开始下载 (${selectedEpIndices.size})")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     manualDanmakuTarget?.let { (folderName, _, targetItem) ->
         TvBoxDanmakuSearchDialog(
             initialKeyword = folderName,
@@ -7820,3 +8180,13 @@ private object TvBoxDownloadNoticePrefs {
             .apply()
     }
 }
+
+
+private data class TvBoxCacheMoreData(
+    val folderName: String,
+    val detail: VodDetail,
+    val episodes: List<VodEpisode>,
+    val rankedCandidates: List<VodItem>,
+    val sites: List<TvBoxSite>,
+    val cachedEpKeys: Set<String>
+)
