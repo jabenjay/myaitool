@@ -166,8 +166,7 @@ final class PushGitEngine: ObservableObject {
         if !cleanDesc.isEmpty {
             payload["description"] = cleanDesc
         }
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        let data = try await apiRequest(method: "POST", urlStr: "https://api.github.com/user/repos", pat: pat, body: body)
+        let data = try await apiRequest(method: "POST", urlStr: "https://api.github.com/user/repos", pat: pat, body: payload)
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let fullName = obj?["full_name"] as? String, !fullName.isEmpty else {
             throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "创建仓库失败：未返回仓库名称"])

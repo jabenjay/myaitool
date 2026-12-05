@@ -1555,7 +1555,8 @@ fun PushGitScreen(
             }
         }
         var refreshingRunId by remember { mutableStateOf<Long?>(null) }
-    var cancellingRunId by remember { mutableStateOf<Long?>(null) }
+        var cancellingRunId by remember { mutableStateOf<Long?>(null) }
+        var pendingCancelHistoryRun by remember { mutableStateOf<WorkflowRunInfo?>(null) }
         var loadingLogRunId by remember { mutableStateOf<Long?>(null) }
         val historyListState = rememberLazyListState()
         var flashingRunId by remember { mutableStateOf<Long?>(null) }
@@ -1841,20 +1842,7 @@ fun PushGitScreen(
                                                                 .clip(RoundedCornerShape(6.dp))
                                                                 .clickable(enabled = !isCancellingThis) {
                                                                     if (pat.isNotBlank()) {
-                                                                        cancellingRunId = run.id
-                                                                        scope.launch {
-                                                                            engine.cancelWorkflowRun(pat, targetRepo, run.id)
-                                                                                .onSuccess {
-                                                                                    Toast.makeText(context, "已请求取消工作流", Toast.LENGTH_SHORT).show()
-                                                                                    engine.getWorkflowRun(pat, targetRepo, run.id).onSuccess { updated ->
-                                                                                        historyRuns = historyRuns.map { if (it.id == updated.id) updated else it }
-                                                                                    }
-                                                                                }
-                                                                                .onFailure { err ->
-                                                                                    Toast.makeText(context, "取消失败: ${err.message}", Toast.LENGTH_SHORT).show()
-                                                                                }
-                                                                            if (cancellingRunId == run.id) cancellingRunId = null
-                                                                        }
+                                                                        pendingCancelHistoryRun = run
                                                                     }
                                                                 }
                                                                 .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -2038,6 +2026,49 @@ fun PushGitScreen(
                 text = { Text("本次构建没有成功生成任何文件。") },
                 confirmButton = {
                     TextButton(onClick = { noArtifactsAlertRun = null }) { Text("确定") }
+                }
+            )
+        }
+
+        val historyCancelTarget = pendingCancelHistoryRun
+        if (historyCancelTarget != null) {
+            AlertDialog(
+                onDismissRequest = { pendingCancelHistoryRun = null },
+                title = { Text("确认取消构建", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        text = "确定要取消 #${historyCancelTarget.runNumber} · ${historyCancelTarget.name} 吗？",
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val run = historyCancelTarget
+                            pendingCancelHistoryRun = null
+                            cancellingRunId = run.id
+                            scope.launch {
+                                engine.cancelWorkflowRun(pat, targetRepo, run.id)
+                                    .onSuccess {
+                                        Toast.makeText(context, "已请求取消工作流", Toast.LENGTH_SHORT).show()
+                                        engine.getWorkflowRun(pat, targetRepo, run.id).onSuccess { updated ->
+                                            historyRuns = historyRuns.map { if (it.id == updated.id) updated else it }
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        Toast.makeText(context, "取消失败: ${err.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                if (cancellingRunId == run.id) cancellingRunId = null
+                            }
+                        }
+                    ) {
+                        Text("确认取消", maxLines = 1)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingCancelHistoryRun = null }) {
+                        Text("暂不取消", maxLines = 1)
+                    }
                 }
             )
         }

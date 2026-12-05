@@ -1622,6 +1622,7 @@ struct BuildHistorySheet: View {
     @State private var expandedRunId: Int64?
     @State private var refreshingRunId: Int64?
     @State private var cancellingRunId: Int64?
+    @State private var pendingCancelRun: WorkflowRunInfo?
     @State private var fetchingLogRunId: Int64?
     @State private var pendingSaveZip: (run: WorkflowRunInfo, data: Data)?
     @State private var fetchingArtifactsRunId: Int64?
@@ -1762,7 +1763,7 @@ struct BuildHistorySheet: View {
                                     Spacer()
                                     if isActiveRun {
                                         Button("取消") {
-                                            cancelSingleRun(run)
+                                            pendingCancelRun = run
                                         }
                                         .font(.system(size: 12, weight: .medium))
                                         .buttonStyle(.plain)
@@ -2033,6 +2034,23 @@ struct BuildHistorySheet: View {
                         customLogFolderUrl = url
                     }
                 }
+            }
+            .alert(
+                "确认取消构建",
+                isPresented: Binding(
+                    get: { pendingCancelRun != nil },
+                    set: { if !$0 { pendingCancelRun = nil } }
+                )
+            ) {
+                Button("确认取消", role: .destructive) {
+                    if let target = pendingCancelRun {
+                        pendingCancelRun = nil
+                        cancelSingleRun(target)
+                    }
+                }
+                Button("暂不取消", role: .cancel) { pendingCancelRun = nil }
+            } message: {
+                Text("确定要取消 #\(pendingCancelRun?.runNumber ?? 0) · \(pendingCancelRun?.name ?? "") 吗？")
             }
             .alert(
                 "提示",

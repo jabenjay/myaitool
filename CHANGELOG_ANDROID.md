@@ -1,1 +1,1 @@
-- 修复 `PushGitScreen.kt` 缺失 `HorizontalDivider` 包名限定及误用 `snackbarHostState`（改用 `Toast.makeText`）导致的 Android Release 编译失败问题
+- PushGit「构建历史」弹窗内展开进行中的构建记录后，点击「取消」新增二次确认弹窗（`确认取消构建`），防止误触直接中止构建
