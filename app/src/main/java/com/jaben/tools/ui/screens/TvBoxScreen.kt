@@ -1870,27 +1870,43 @@ fun TvBoxScreen(
         val httpSites = repo.collectHttpDirectSites(parsedConfig?.sites.orEmpty())
         httpSites.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
         if (httpSites.isEmpty()) return null
-        val searched = repo.searchSitesConcurrently(sites = httpSites, keyword = cleanTitle, threads = tvSearchThreads)
-        val exact = searched.filter { it.vodName.trim().equals(cleanTitle, ignoreCase = true) }
-        val pool = exact.ifEmpty { searched.filter { it.vodName.contains(cleanTitle, ignoreCase = true) } }
-        if (pool.isEmpty()) return null
-        val probed = repo.probeSearchResultsMetrics(items = pool, sites = httpSites, keyword = cleanTitle, onUpdated = {})
-        val ranked = sortSourceCandidatesBySpeed(probed)
-            .filter { it.speedKbps > 0.0 || it.latencyMs > 0 }
-            .ifEmpty { sortSourceCandidatesBySpeed(probed) }
 
         var chosenDetail: VodDetail? = null
         var chosenEps: List<VodEpisode> = emptyList()
-        for (cand in ranked) {
-            val candSite = httpSites.firstOrNull { it.key == cand.siteKey } ?: knownSitesByKey[cand.siteKey] ?: continue
-            val d = runCatching { repo.fetchVodDetail(candSite, cand.vodId) }.getOrNull() ?: continue
-            val bestLine = d.playLines.maxByOrNull { it.episodes.size } ?: continue
-            if (bestLine.episodes.isNotEmpty()) {
-                chosenDetail = d
-                chosenEps = bestLine.episodes
-                break
+
+        // 快速路径：优先直接使用已下载剧集保存的原站点 ID 秒开详情与剧集列表
+        val meta = folderItems.firstOrNull { it.vodId.isNotBlank() && (it.siteKey.isNotBlank() || it.siteApi.isNotBlank()) }
+        if (meta != null) {
+            val directSite = httpSites.firstOrNull { it.effectiveApi == meta.siteApi && meta.siteApi.isNotBlank() }
+                ?: httpSites.firstOrNull { it.key == meta.siteKey && meta.siteKey.isNotBlank() }
+                ?: knownSitesByKey[meta.siteKey]
+            if (directSite != null) {
+                val d = runCatching { repo.fetchVodDetail(directSite, meta.vodId) }.getOrNull()
+                val bestLine = d?.playLines?.maxByOrNull { it.episodes.size }
+                if (d != null && bestLine != null && bestLine.episodes.isNotEmpty()) {
+                    chosenDetail = d
+                    chosenEps = bestLine.episodes
+                }
             }
         }
+
+        // 若无原站点或已失效，仅并发搜索前 12 个直连站并取首个命中剧集立即弹窗（不做耗时测速）
+        if (chosenDetail == null) {
+            val searched = repo.searchSitesConcurrently(sites = httpSites.take(12), keyword = cleanTitle, threads = tvSearchThreads)
+            val exact = searched.filter { it.vodName.trim().equals(cleanTitle, ignoreCase = true) }
+            val pool = exact.ifEmpty { searched.filter { it.vodName.contains(cleanTitle, ignoreCase = true) } }
+            for (cand in pool) {
+                val candSite = httpSites.firstOrNull { it.key == cand.siteKey } ?: knownSitesByKey[cand.siteKey] ?: continue
+                val d = runCatching { repo.fetchVodDetail(candSite, cand.vodId) }.getOrNull() ?: continue
+                val bestLine = d.playLines.maxByOrNull { it.episodes.size } ?: continue
+                if (bestLine.episodes.isNotEmpty()) {
+                    chosenDetail = d
+                    chosenEps = bestLine.episodes
+                    break
+                }
+            }
+        }
+
         val finalDetail = chosenDetail ?: return null
         val cachedKeys = folderItems.map { it.episodeTitle.ifBlank { it.fileName.substringBeforeLast('.').substringAfter('_', it.fileName.substringBeforeLast('.')) } }
             .map { normalizeEpKey(it) }
@@ -1899,7 +1915,7 @@ fun TvBoxScreen(
             folderName = cleanTitle,
             detail = finalDetail,
             episodes = chosenEps,
-            rankedCandidates = ranked,
+            rankedCandidates = emptyList(),
             sites = httpSites,
             cachedEpKeys = cachedKeys
         )
@@ -1907,6 +1923,18 @@ fun TvBoxScreen(
 
     suspend fun startCacheMoreDownload(data: TvBoxCacheMoreData, selectedEps: List<VodEpisode>, downloadDanmaku: Boolean): Int {
         val cleanVod = data.folderName.replace('/', '_').trim()
+        // 后台执行全站搜索与测速排序，用户无需在弹窗等待
+        val searched = repo.searchSitesConcurrently(sites = data.sites, keyword = data.folderName, threads = tvSearchThreads)
+        val exact = searched.filter { it.vodName.trim().equals(data.folderName, ignoreCase = true) }
+        val pool = exact.ifEmpty { searched.filter { it.vodName.contains(data.folderName, ignoreCase = true) } }
+        val ranked = if (pool.isNotEmpty()) {
+            val probed = repo.probeSearchResultsMetrics(items = pool, sites = data.sites, keyword = data.folderName, onUpdated = {})
+            sortSourceCandidatesBySpeed(probed)
+                .filter { it.speedKbps > 0.0 || it.latencyMs > 0 }
+                .ifEmpty { sortSourceCandidatesBySpeed(probed) }
+        } else {
+            data.rankedCandidates
+        }
         val detailCache = HashMap<String, VodDetail>()
         var enqueued = 0
         val dmTasks = mutableListOf<Triple<Int, String, String>>()
@@ -1917,7 +1945,7 @@ fun TvBoxScreen(
             var pickedUrl = ""
             var pickedCand: VodItem? = null
 
-            for (cand in data.rankedCandidates) {
+            for (cand in ranked) {
                 val candSite = data.sites.firstOrNull { it.key == cand.siteKey } ?: knownSitesByKey[cand.siteKey] ?: continue
                 val cacheKey = "${cand.siteKey}|${cand.vodId}"
                 val d = detailCache[cacheKey] ?: runCatching { repo.fetchVodDetail(candSite, cand.vodId) }.getOrNull()?.also {
@@ -1945,7 +1973,7 @@ fun TvBoxScreen(
                 val fallbackRaw = ep.url.trim()
                 if (fallbackRaw.startsWith("http://") || fallbackRaw.startsWith("https://")) {
                     pickedUrl = fallbackRaw
-                    pickedCand = data.rankedCandidates.firstOrNull()
+                    pickedCand = ranked.firstOrNull()
                 }
             }
             if (pickedUrl.isBlank()) continue
@@ -7769,21 +7797,19 @@ private fun TvBoxDownloadedTab(
                         Button(
                             enabled = selectedEpIndices.isNotEmpty() && !isSubmittingMore && onStartCacheMoreDownload != null,
                             onClick = {
-                                isSubmittingMore = true
                                 val epsToDl = selectedEpIndices.sorted().mapNotNull { cData.episodes.getOrNull(it) }
+                                cacheMoreData = null
+                                android.widget.Toast.makeText(
+                                    dlContext,
+                                    "已提交 ${epsToDl.size} 集，正在后台测速选源下载",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
                                 dlScope.launch {
-                                    val cnt = runCatching { onStartCacheMoreDownload?.invoke(cData, epsToDl, dlDanmaku) ?: 0 }.getOrDefault(0)
-                                    android.widget.Toast.makeText(
-                                        dlContext,
-                                        if (cnt > 0) "已添加 $cnt 个下载任务到下载管理" else "未能匹配到可下载的片源节点",
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
-                                    isSubmittingMore = false
-                                    cacheMoreData = null
+                                    runCatching { onStartCacheMoreDownload?.invoke(cData, epsToDl, dlDanmaku) }
                                 }
                             }
                         ) {
-                            Text(if (isSubmittingMore) "测速选源中..." else "开始下载 (${selectedEpIndices.size})")
+                            Text("开始下载 (${selectedEpIndices.size})")
                         }
                     }
                 }

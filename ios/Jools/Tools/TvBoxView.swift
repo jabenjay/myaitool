@@ -375,31 +375,40 @@ struct TvBoxView: View {
         let httpSites = await repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
         for s in httpSites { knownSitesByKey[s.key] = s }
         guard !httpSites.isEmpty else { return nil }
-        let searched = await repo.searchSitesConcurrently(sites: httpSites, keyword: cleanTitle, threads: 32)
-        let exact = searched.filter { $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanTitle) == .orderedSame }
-        let pool = exact.isEmpty ? searched.filter { $0.vodName.localizedCaseInsensitiveContains(cleanTitle) } : exact
-        guard !pool.isEmpty else { return nil }
-        let probed = await repo.probeSearchResultsMetrics(items: pool, sites: httpSites, keyword: cleanTitle)
-        let sorted = probed.sorted { a, b in
-            if a.speedKbps != b.speedKbps { return a.speedKbps > b.speedKbps }
-            let la = a.latencyMs > 0 ? a.latencyMs : Int.max
-            let lb = b.latencyMs > 0 ? b.latencyMs : Int.max
-            return la < lb
-        }
-        let withSpeed = sorted.filter { $0.speedKbps > 0 || $0.latencyMs > 0 }
-        let ranked = withSpeed.isEmpty ? sorted : withSpeed
 
         var chosenDetail: VodDetail? = nil
         var chosenEps: [VodEpisode] = []
-        for cand in ranked {
-            guard let candSite = httpSites.first(where: { $0.key == cand.siteKey }) ?? knownSitesByKey[cand.siteKey],
-                  let d = try? await repo.fetchVodDetail(site: candSite, vodId: cand.vodId) else { continue }
-            if let bestLine = d.playLines.max(by: { $0.episodes.count < $1.episodes.count }), !bestLine.episodes.isEmpty {
+
+        // 快速路径：优先直接使用已下载剧集保存的原站点 ID 秒开剧集列表
+        if let meta = folderItems.first(where: { !$0.vodId.isEmpty && (!$0.siteKey.isEmpty || !$0.siteApi.isEmpty) }) {
+            let directSite = httpSites.first(where: { !$0.effectiveApi.isEmpty && $0.effectiveApi == meta.siteApi })
+                ?? httpSites.first(where: { !$0.key.isEmpty && $0.key == meta.siteKey })
+                ?? knownSitesByKey[meta.siteKey]
+            if let directSite,
+               let d = try? await repo.fetchVodDetail(site: directSite, vodId: meta.vodId),
+               let bestLine = d.playLines.max(by: { $0.episodes.count < $1.episodes.count }),
+               !bestLine.episodes.isEmpty {
                 chosenDetail = d
                 chosenEps = bestLine.episodes
-                break
             }
         }
+
+        // 若无原站点或已失效，仅并发搜索前 12 个直连站并取首个命中剧集立即弹窗（不做耗时测速）
+        if chosenDetail == nil {
+            let searched = await repo.searchSitesConcurrently(sites: Array(httpSites.prefix(12)), keyword: cleanTitle, threads: 32)
+            let exact = searched.filter { $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanTitle) == .orderedSame }
+            let pool = exact.isEmpty ? searched.filter { $0.vodName.localizedCaseInsensitiveContains(cleanTitle) } : exact
+            for cand in pool {
+                guard let candSite = httpSites.first(where: { $0.key == cand.siteKey }) ?? knownSitesByKey[cand.siteKey],
+                      let d = try? await repo.fetchVodDetail(site: candSite, vodId: cand.vodId) else { continue }
+                if let bestLine = d.playLines.max(by: { $0.episodes.count < $1.episodes.count }), !bestLine.episodes.isEmpty {
+                    chosenDetail = d
+                    chosenEps = bestLine.episodes
+                    break
+                }
+            }
+        }
+
         guard let finalDetail = chosenDetail else { return nil }
         let cachedKeys = Set(folderItems.map { item in
             let base = (item.fileName as NSString).deletingPathExtension
@@ -412,7 +421,7 @@ struct TvBoxView: View {
             folderName: cleanTitle,
             detail: finalDetail,
             episodes: chosenEps,
-            rankedCandidates: ranked,
+            rankedCandidates: [],
             sites: httpSites,
             cachedEpKeys: cachedKeys
         )
@@ -420,6 +429,24 @@ struct TvBoxView: View {
 
     private func startCacheMoreDownload(data: TvBoxCacheMoreData, selectedEps: [VodEpisode], downloadDanmaku: Bool) async -> Int {
         let cleanVod = data.folderName.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        // 后台执行全站搜索与测速排序，用户无需在弹窗等待
+        let searched = await repo.searchSitesConcurrently(sites: data.sites, keyword: data.folderName, threads: 32)
+        let exact = searched.filter { $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(data.folderName) == .orderedSame }
+        let pool = exact.isEmpty ? searched.filter { $0.vodName.localizedCaseInsensitiveContains(data.folderName) } : exact
+        let ranked: [VodItem]
+        if !pool.isEmpty {
+            let probed = await repo.probeSearchResultsMetrics(items: pool, sites: data.sites, keyword: data.folderName)
+            let sorted = probed.sorted { a, b in
+                if a.speedKbps != b.speedKbps { return a.speedKbps > b.speedKbps }
+                let la = a.latencyMs > 0 ? a.latencyMs : Int.max
+                let lb = b.latencyMs > 0 ? b.latencyMs : Int.max
+                return la < lb
+            }
+            let withSpeed = sorted.filter { $0.speedKbps > 0 || $0.latencyMs > 0 }
+            ranked = withSpeed.isEmpty ? sorted : withSpeed
+        } else {
+            ranked = data.rankedCandidates
+        }
         var detailCache: [String: VodDetail] = [:]
         var enqueued = 0
         var dmTasks: [(Int, String, String)] = []
@@ -430,7 +457,7 @@ struct TvBoxView: View {
             var pickedUrl = ""
             var pickedCand: VodItem? = nil
 
-            for cand in data.rankedCandidates {
+            for cand in ranked {
                 guard let candSite = data.sites.first(where: { $0.key == cand.siteKey }) ?? knownSitesByKey[cand.siteKey] else { continue }
                 let cacheKey = "\(cand.siteKey)|\(cand.vodId)"
                 let d: VodDetail?
@@ -466,7 +493,7 @@ struct TvBoxView: View {
                 let fallbackRaw = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
                 if fallbackRaw.hasPrefix("http://") || fallbackRaw.hasPrefix("https://") {
                     pickedUrl = fallbackRaw
-                    pickedCand = data.rankedCandidates.first
+                    pickedCand = ranked.first
                 }
             }
             guard !pickedUrl.isEmpty else { continue }
@@ -6194,18 +6221,14 @@ private struct TvBoxCacheMoreSheet: View {
                     Button("取消") { dismiss() }.disabled(isSubmitting)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(isSubmitting ? "测速选源中..." : "下载(\(selectedIndices.count))") {
-                        isSubmitting = true
+                    Button("下载(\(selectedIndices.count))") {
                         let epsToDl = selectedIndices.sorted().compactMap { data.episodes.indices.contains($0) ? data.episodes[$0] : nil }
+                        dismiss()
                         Task {
                             _ = await onConfirm(epsToDl, downloadDanmaku)
-                            await MainActor.run {
-                                isSubmitting = false
-                                dismiss()
-                            }
                         }
                     }
-                    .disabled(selectedIndices.isEmpty || isSubmitting)
+                    .disabled(selectedIndices.isEmpty)
                 }
             }
         }
