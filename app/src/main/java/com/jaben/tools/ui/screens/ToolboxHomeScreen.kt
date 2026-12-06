@@ -392,7 +392,7 @@ fun ToolboxHomeScreen(
         homeWeather = cachedForLoc
         val force = forceWeatherRefresh
         forceWeatherRefresh = false
-        if (!force && !shouldRefreshHomeWeather(context, activeWeatherLoc.id) && cachedForLoc != null) {
+        if (!force && !shouldRefreshHomeWeather(context, activeWeatherLoc.id) && cachedForLoc != null && cachedForLoc.hours.isNotEmpty()) {
             return@LaunchedEffect
         }
         isLoadingWeather = true
@@ -2445,8 +2445,8 @@ private fun saveSelectedWeatherLocationIndex(context: Context, idx: Int) {
 private fun shouldRefreshHomeWeather(context: Context, locId: String = "__auto__"): Boolean {
     val prefs = context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE)
     val lastMs = prefs.getLong("weather_last_fetch_ms_$locId", 0L)
-    val hasCache = !prefs.getString("weather_cache_json_$locId", null).isNullOrBlank()
-    if (!hasCache) return true
+    val cached = loadCachedHomeWeather(context, locId)
+    if (cached == null || cached.hours.isEmpty()) return true
     return System.currentTimeMillis() - lastMs >= 60L * 60L * 1000L
 }
 

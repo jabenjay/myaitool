@@ -904,7 +904,7 @@ struct ToolboxHomeView: View {
     private func refreshHomeWeather(force: Bool = false) async {
         let loc = activeWeatherLocation()
         let cached = HomeWeatherFetcher.loadCached(locId: loc.id)
-        if !force && !HomeWeatherFetcher.shouldRefresh(locId: loc.id) && cached != nil {
+        if !force && !HomeWeatherFetcher.shouldRefresh(locId: loc.id), let cached, !(cached.hours ?? []).isEmpty {
             homeWeather = cached
             return
         }
@@ -1559,8 +1559,7 @@ private enum HomeWeatherFetcher {
     static func shouldRefresh(locId: String = "__auto__") -> Bool {
         let ud = UserDefaults.standard
         let last = ud.double(forKey: "\(lastFetchTsKey)_\(locId)")
-        let hasCache = ud.data(forKey: "\(cacheDataKey)_\(locId)") != nil
-        if !hasCache { return true }
+        guard let cached = loadCached(locId: locId), !(cached.hours ?? []).isEmpty else { return true }
         return Date().timeIntervalSince1970 - last >= 3600
     }
 
