@@ -3371,7 +3371,7 @@ private fun HomeWeatherForecastDialog(
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(
                                                     if (isNow) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                                    else Color.Transparent
+                                                    else androidx.compose.ui.graphics.Color.Transparent
                                                 )
                                                 .padding(vertical = 6.dp, horizontal = 2.dp)
                                         ) {
