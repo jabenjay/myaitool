@@ -2191,6 +2191,15 @@ private data class HomeWeatherDay(
     val sunset: String = "--:--"
 )
 
+private data class HomeWeatherHour(
+    val timeIso: String,
+    val timeLabel: String,
+    val icon: String,
+    val desc: String,
+    val tempC: Int,
+    val precipProb: Int = 0
+)
+
 private data class HomeWeatherSnapshot(
     val city: String,
     val tempC: Int,
@@ -2201,7 +2210,8 @@ private data class HomeWeatherSnapshot(
     val cloudCover: Int = 0,
     val icon: String,
     val desc: String,
-    val days: List<HomeWeatherDay>
+    val days: List<HomeWeatherDay>,
+    val hours: List<HomeWeatherHour> = emptyList()
 )
 
 private fun mapWmoWeather(code: Int): Pair<String, String> = when (code) {
@@ -2472,6 +2482,18 @@ private fun saveCachedHomeWeather(context: Context, locId: String, snap: HomeWea
                 })
             }
             put("days", arr)
+            val hArr = org.json.JSONArray()
+            snap.hours.forEach { h ->
+                hArr.put(org.json.JSONObject().apply {
+                    put("timeIso", h.timeIso)
+                    put("timeLabel", h.timeLabel)
+                    put("icon", h.icon)
+                    put("desc", h.desc)
+                    put("tempC", h.tempC)
+                    put("precipProb", h.precipProb)
+                })
+            }
+            put("hours", hArr)
         }
         context.getSharedPreferences("jools_weather_prefs", Context.MODE_PRIVATE).edit()
             .putString("weather_cache_json_$locId", root.toString())
@@ -2509,6 +2531,20 @@ private fun loadCachedHomeWeather(context: Context, locId: String = "__auto__"):
                 ))
             }
         }
+        val hArr = o.optJSONArray("hours") ?: org.json.JSONArray()
+        val hours = buildList {
+            for (i in 0 until hArr.length()) {
+                val h = hArr.getJSONObject(i)
+                add(HomeWeatherHour(
+                    timeIso = h.optString("timeIso"),
+                    timeLabel = h.optString("timeLabel"),
+                    icon = h.optString("icon"),
+                    desc = h.optString("desc"),
+                    tempC = h.optInt("tempC"),
+                    precipProb = h.optInt("precipProb")
+                ))
+            }
+        }
         HomeWeatherSnapshot(
             city = o.optString("city"),
             tempC = o.optInt("tempC"),
@@ -2519,7 +2555,8 @@ private fun loadCachedHomeWeather(context: Context, locId: String = "__auto__"):
             cloudCover = o.optInt("cloudCover", 0),
             icon = o.optString("icon"),
             desc = o.optString("desc"),
-            days = days
+            days = days,
+            hours = hours
         )
     }.getOrNull()
 }
@@ -2774,7 +2811,7 @@ private fun fetchHomeWeatherSnapshot(context: Context, target: SavedWeatherLocat
         if (parts.size > 1 && cnCounty.isBlank()) cnCounty = parts[1]
     }
 
-    val url = "https://api.open-meteo.com/v1/forecast?latitude=$la&longitude=$lo&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,surface_pressure,cloud_cover&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
+    val url = "https://api.open-meteo.com/v1/forecast?latitude=$la&longitude=$lo&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,surface_pressure,cloud_cover&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
     val meteoRaw = httpGetTextQuick(url) ?: return null
     val baseSnap = runCatching {
         val root = org.json.JSONObject(meteoRaw)
@@ -2820,6 +2857,42 @@ private fun fetchHomeWeatherSnapshot(context: Context, target: SavedWeatherLocat
                 )
             }
         }
+        val curTimePrefix = cur.optString("time", "").take(13)
+        val hourlyObj = root.optJSONObject("hourly")
+        val hTimes = hourlyObj?.optJSONArray("time")
+        val hTemps = hourlyObj?.optJSONArray("temperature_2m")
+        val hCodes = hourlyObj?.optJSONArray("weather_code")
+        val hProbs = hourlyObj?.optJSONArray("precipitation_probability")
+        val hours = buildList {
+            if (hTimes != null && hTemps != null) {
+                var startIdx = 0
+                if (curTimePrefix.isNotBlank()) {
+                    for (i in 0 until hTimes.length()) {
+                        val t = hTimes.optString(i)
+                        if (t.take(13) >= curTimePrefix) {
+                            startIdx = i
+                            break
+                        }
+                    }
+                }
+                val endIdx = minOf(hTimes.length(), startIdx + 24)
+                for (i in startIdx until endIdx) {
+                    val tIso = hTimes.optString(i)
+                    val (hIcon, hDesc) = mapWmoWeather(hCodes?.optInt(i, 0) ?: 0)
+                    val lbl = if (i == startIdx) "现在" else tIso.substringAfter('T', "").take(5).ifBlank { "--:--" }
+                    add(
+                        HomeWeatherHour(
+                            timeIso = tIso,
+                            timeLabel = lbl,
+                            icon = hIcon,
+                            desc = hDesc,
+                            tempC = kotlin.math.round(hTemps.optDouble(i, 0.0)).toInt(),
+                            precipProb = hProbs?.optInt(i, 0) ?: 0
+                        )
+                    )
+                }
+            }
+        }
         HomeWeatherSnapshot(
             city = city,
             tempC = kotlin.math.round(cur.optDouble("temperature_2m", 0.0)).toInt(),
@@ -2830,7 +2903,8 @@ private fun fetchHomeWeatherSnapshot(context: Context, target: SavedWeatherLocat
             cloudCover = cur.optInt("cloud_cover", 0),
             icon = curIcon,
             desc = curDesc,
-            days = days
+            days = days,
+            hours = hours
         )
     }.getOrNull() ?: return null
 
@@ -2870,6 +2944,9 @@ private fun fetchHomeWeatherSnapshot(context: Context, target: SavedWeatherLocat
                 windMaxKmh = windPowerToKmh(qd.optString("day_wind_power")).let { if (it > 0) it else d.windMaxKmh }
             )
         }
+        val mergedHours = baseSnap.hours.mapIndexed { idx, h ->
+            if (idx == 0) h.copy(icon = qqIcon, desc = qqDesc, tempC = qqTemp) else h
+        }
         baseSnap.copy(
             tempC = qqTemp,
             feelsLikeC = baseSnap.feelsLikeC + delta,
@@ -2878,7 +2955,8 @@ private fun fetchHomeWeatherSnapshot(context: Context, target: SavedWeatherLocat
             pressureHpa = qqPressure,
             icon = qqIcon,
             desc = qqDesc,
-            days = mergedDays
+            days = mergedDays,
+            hours = mergedHours
         )
     }.getOrDefault(baseSnap)
 }
@@ -3260,6 +3338,65 @@ private fun HomeWeatherForecastDialog(
                                         fontSize = 11.5.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                                     )
+                                }
+                            }
+                        }
+                    }
+                    if (weather.hours.isNotEmpty()) {
+                        item(key = "hourly_header") {
+                            Text(
+                                text = "24 小时预报",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        item(key = "hourly_row") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                androidx.compose.foundation.lazy.LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(weather.hours, key = { it.timeIso }) { h ->
+                                        val isNow = h.timeLabel == "现在"
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .width(54.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    if (isNow) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                                    else Color.Transparent
+                                                )
+                                                .padding(vertical = 6.dp, horizontal = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = h.timeLabel,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (isNow) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                            Text(h.icon, fontSize = 20.sp)
+                                            Text(
+                                                text = if (h.precipProb >= 15) "${h.precipProb}%" else "",
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = "${h.tempC}°",
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

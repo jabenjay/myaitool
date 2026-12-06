@@ -1473,6 +1473,15 @@ private struct HomeWeatherDay: Identifiable, Codable {
     var sunset: String = "--:--"
 }
 
+private struct HomeWeatherHour: Identifiable, Codable {
+    let id: String
+    let timeLabel: String
+    let icon: String
+    let desc: String
+    let tempC: Int
+    let precipProb: Int
+}
+
 private struct HomeWeatherSnapshot: Codable {
     let city: String
     let tempC: Int
@@ -1484,6 +1493,7 @@ private struct HomeWeatherSnapshot: Codable {
     let icon: String
     let desc: String
     let days: [HomeWeatherDay]
+    var hours: [HomeWeatherHour]? = nil
 }
 
 private struct SavedWeatherLocation: Identifiable, Codable, Equatable {
@@ -1964,7 +1974,7 @@ private enum HomeWeatherFetcher {
             if parts.count > 1 && cnCounty.isEmpty { cnCounty = parts[1] }
         }
 
-        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(la)&longitude=\(lo)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,surface_pressure,cloud_cover&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
+        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(la)&longitude=\(lo)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,surface_pressure,cloud_cover&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset&timezone=auto&forecast_days=15"
         guard let root = await getJSON(urlStr),
               let cur = root["current"] as? [String: Any],
               let daily = root["daily"] as? [String: Any],
@@ -2018,6 +2028,43 @@ private enum HomeWeatherFetcher {
                 sunset: ss.isEmpty ? "--:--" : ss
             ))
         }
+        let curTimePrefix = String(((cur["time"] as? String) ?? "").prefix(13))
+        var hours: [HomeWeatherHour] = []
+        if let hourly = root["hourly"] as? [String: Any],
+           let hTimes = hourly["time"] as? [String],
+           let hTemps = hourly["temperature_2m"] as? [Double] {
+            let hCodes = (hourly["weather_code"] as? [Int]) ?? []
+            let hProbs = (hourly["precipitation_probability"] as? [Int]) ?? []
+            var startIdx = 0
+            if !curTimePrefix.isEmpty {
+                if let found = hTimes.firstIndex(where: { String($0.prefix(13)) >= curTimePrefix }) {
+                    startIdx = found
+                }
+            }
+            let endIdx = min(hTimes.count, startIdx + 24)
+            for i in startIdx..<endIdx {
+                let tIso = hTimes[i]
+                let hCode = i < hCodes.count ? hCodes[i] : 0
+                let (hIcon, hDesc) = mapWmo(hCode)
+                let tLabel: String = {
+                    if i == startIdx { return "现在" }
+                    if let tail = tIso.split(separator: "T").last {
+                        return String(tail.prefix(5))
+                    }
+                    return "--:--"
+                }()
+                let tVal = i < hTemps.count ? Int(hTemps[i].rounded()) : 0
+                let pVal = i < hProbs.count ? hProbs[i] : 0
+                hours.append(HomeWeatherHour(
+                    id: tIso,
+                    timeLabel: tLabel,
+                    icon: hIcon,
+                    desc: hDesc,
+                    tempC: tVal,
+                    precipProb: pVal
+                ))
+            }
+        }
         var snap = HomeWeatherSnapshot(
             city: city,
             tempC: Int(((cur["temperature_2m"] as? Double) ?? 0).rounded()),
@@ -2028,7 +2075,8 @@ private enum HomeWeatherFetcher {
             cloudCover: (cur["cloud_cover"] as? Int) ?? 0,
             icon: curIcon,
             desc: curDesc,
-            days: days
+            days: days,
+            hours: hours
         )
 
         // 2. 中国大陆地区优先叠加中国气象局/腾讯天气实况与未来 7 天官方预报
@@ -2078,6 +2126,12 @@ private enum HomeWeatherFetcher {
                     sunset: d.sunset
                 )
             }
+            let mergedHours = (snap.hours ?? []).enumerated().map { idx, h -> HomeWeatherHour in
+                if idx == 0 {
+                    return HomeWeatherHour(id: h.id, timeLabel: h.timeLabel, icon: qqIcon, desc: qqDesc, tempC: qqTemp, precipProb: h.precipProb)
+                }
+                return h
+            }
             snap = HomeWeatherSnapshot(
                 city: snap.city,
                 tempC: qqTemp,
@@ -2088,7 +2142,8 @@ private enum HomeWeatherFetcher {
                 cloudCover: snap.cloudCover,
                 icon: qqIcon,
                 desc: qqDesc,
-                days: mergedDays
+                days: mergedDays,
+                hours: mergedHours
             )
         }
         return snap
@@ -2299,6 +2354,42 @@ private struct HomeWeatherForecastSheet: View {
                             .padding(.vertical, 8)
                             .background(Color.orange.opacity(0.10))
                             .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+
+                        if let hours = w.hours, !hours.isEmpty {
+                            Text("24 小时预报")
+                                .font(.system(size: 14, weight: .semibold))
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(spacing: 6) {
+                                    ForEach(hours) { h in
+                                        let isNow = h.timeLabel == "现在"
+                                        VStack(spacing: 5) {
+                                            Text(h.timeLabel)
+                                                .font(.system(size: 11.5, weight: isNow ? .bold : .medium))
+                                                .foregroundColor(isNow ? .accentColor : .secondary)
+                                                .lineLimit(1)
+                                            Text(h.icon)
+                                                .font(.system(size: 20))
+                                            Text(h.precipProb >= 15 ? "\(h.precipProb)%" : " ")
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundColor(.accentColor)
+                                                .lineLimit(1)
+                                            Text("\(h.tempC)°")
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                                .lineLimit(1)
+                                        }
+                                        .frame(width: 54)
+                                        .padding(.vertical, 8)
+                                        .background(isNow ? Color.accentColor.opacity(0.14) : Color.clear)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                            }
+                            .background(Color.primary.opacity(0.05))
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
                         }
 
                         Text("最近 15 天预报")
