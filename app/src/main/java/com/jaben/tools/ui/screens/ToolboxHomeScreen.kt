@@ -3354,7 +3354,11 @@ private fun HomeWeatherForecastDialog(
                         item(key = "hourly_row") {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    0.8.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                ),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 androidx.compose.foundation.lazy.LazyRow(
@@ -3384,9 +3388,9 @@ private fun HomeWeatherForecastDialog(
                                             )
                                             Text(h.icon, fontSize = 20.sp)
                                             Text(
-                                                text = if (h.precipProb >= 15) "${h.precipProb}%" else "",
+                                                text = "${h.precipProb}%",
                                                 fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                color = if (h.precipProb >= 15) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                                 maxLines = 1
                                             )
                                             Text(

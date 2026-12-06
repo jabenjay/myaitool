@@ -2370,9 +2370,9 @@ private struct HomeWeatherForecastSheet: View {
                                                 .lineLimit(1)
                                             Text(h.icon)
                                                 .font(.system(size: 20))
-                                            Text(h.precipProb >= 15 ? "\(h.precipProb)%" : " ")
+                                            Text("\(h.precipProb)%")
                                                 .font(.system(size: 10, weight: .medium))
-                                                .foregroundColor(.accentColor)
+                                                .foregroundColor(h.precipProb >= 15 ? .accentColor : .secondary.opacity(0.75))
                                                 .lineLimit(1)
                                             Text("\(h.tempC)°")
                                                 .font(.system(size: 13.5, weight: .semibold))
@@ -2387,8 +2387,12 @@ private struct HomeWeatherForecastSheet: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
                             }
-                            .background(Color.primary.opacity(0.05))
+                            .background(Color.primary.opacity(0.06))
                             .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14)
+                                    .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+                            )
                         }
 
                         Text("最近 15 天预报")
