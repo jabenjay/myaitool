@@ -366,7 +366,7 @@ final class TvBoxRepository: ObservableObject {
             }
         }
 
-        let orderedSubs = subscriptions.sorted { (!$0.isBuiltIn) && $1.isBuiltIn }
+        let orderedSubs = subscriptions.sorted { (!$0.isPreset) && $1.isPreset }
         let loadedConfigs = await withTaskGroup(of: (TvBoxSubscription, TvBoxParsedConfig?).self) { group in
             for sub in orderedSubs {
                 group.addTask {

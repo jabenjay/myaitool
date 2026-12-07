@@ -468,7 +468,7 @@ class TvBoxRepository(context: Context) {
 
             // 1. 用户自定义订阅优先刷新并排在前面，确保不被内置源挤到队列末尾
             val subs = getSubscriptions()
-            val orderedSubs = subs.sortedBy { if (it.isBuiltIn) 1 else 0 }
+            val orderedSubs = subs.sortedBy { if (it.isPreset) 1 else 0 }
             val loadedSubConfigs = coroutineScope {
                 orderedSubs.map { sub ->
                     async {

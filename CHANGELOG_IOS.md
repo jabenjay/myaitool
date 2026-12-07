@@ -1,2 +1,3 @@
-- 每次进入影视模块时自动在后台并发更新全部订阅源（含多仓子源）并汇总去重到本地站点池（`tvbox_merged_sites_v1.json`），用户自定义订阅优先排在前面
-- 聚合站点池上限提升至 1000 个站点、后台搜索总窗口放宽至 90 秒，切换首页订阅后仍使用全量去重站点池搜索
+# iOS 更新日志 (v364)
+
+- 修复 `TvBoxRepository.swift` 中 `TvBoxSubscription` 属性名引用错误（`isBuiltIn` 修正为 `isPreset`），解决 iOS IPA 编译失败问题。
