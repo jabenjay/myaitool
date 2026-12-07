@@ -1358,6 +1358,9 @@ struct RepoBrowserEditorSheet: View {
     @State private var copyToast: String? = nil
     @State private var showUploadImporter = false
     @State private var isUploadingFiles = false
+    @State private var renameTarget: RepoContentItem? = nil
+    @State private var renameInput = ""
+    @State private var isRenaming = false
 
     var body: some View {
         NavigationStack {
@@ -1521,6 +1524,12 @@ struct RepoBrowserEditorSheet: View {
                                         Label("复制直链", systemImage: "doc.on.doc")
                                     }
                                 }
+                                Button {
+                                    renameInput = item.name
+                                    renameTarget = item
+                                } label: {
+                                    Label("重命名", systemImage: "pencil")
+                                }
                             }
                         }
                     }
@@ -1528,6 +1537,58 @@ struct RepoBrowserEditorSheet: View {
             }
             .alert(copyToast ?? "", isPresented: Binding(get: { copyToast != nil }, set: { if !$0 { copyToast = nil } })) {
                 Button("确定", role: .cancel) {}
+            }
+            .alert(
+                renameTarget?.type == "dir" ? "重命名文件夹" : "重命名文件",
+                isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 && !isRenaming { renameTarget = nil } })
+            ) {
+                TextField("新名称", text: $renameInput)
+                    .autocapitalization(.none)
+                    .disableAutocorrection(true)
+                Button("取消", role: .cancel) {
+                    renameTarget = nil
+                }
+                Button("确认重命名") {
+                    guard let target = renameTarget else { return }
+                    let newName = renameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !newName.isEmpty,
+                          !newName.contains("/"),
+                          newName != target.name,
+                          newName != ".",
+                          newName != ".." else {
+                        copyToast = "名称无效或未更改"
+                        return
+                    }
+                    let prefix = currentPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    let newFullPath = prefix.isEmpty ? newName : "\(prefix)/\(newName)"
+                    let isDirTarget = (target.type == "dir")
+                    isRenaming = true
+                    Task {
+                        do {
+                            try await engine.renameRepoEntry(
+                                pat,
+                                repo: repo,
+                                branch: branch,
+                                oldPath: target.path,
+                                newPath: newFullPath,
+                                isDir: isDirTarget
+                            )
+                            await MainActor.run {
+                                isRenaming = false
+                                renameTarget = nil
+                                copyToast = "重命名成功"
+                            }
+                            await loadDir(currentPath)
+                        } catch {
+                            await MainActor.run {
+                                isRenaming = false
+                                renameTarget = nil
+                                copyToast = "重命名失败: \(error.localizedDescription)"
+                            }
+                        }
+                    }
+                }
+                .disabled(isRenaming)
             }
             .navigationTitle(repo)
             .toolbar {

@@ -643,6 +643,112 @@ final class PushGitEngine: ObservableObject {
         _ = try await apiRequest(method: "PUT", urlStr: "https://api.github.com/repos/\(repo)/contents/\(encodedPath)", pat: pat, body: body)
     }
 
+    func renameRepoEntry(_ pat: String, repo: String, branch: String, oldPath: String, newPath: String, isDir: Bool) async throws {
+        let cleanBranch = branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "main" : branch
+        let cleanOld = oldPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let cleanNew = newPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard !cleanOld.isEmpty, !cleanNew.isEmpty else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "名称不能为空"])
+        }
+        guard cleanOld != cleanNew else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "新名称与原名称相同"])
+        }
+
+        let encodedBranch = cleanBranch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanBranch
+        let refData = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/git/ref/heads/\(encodedBranch)", pat: pat, body: nil)
+        guard let refObj = try JSONSerialization.jsonObject(with: refData) as? [String: Any],
+              let refObjInner = refObj["object"] as? [String: Any],
+              let commitSha = refObjInner["sha"] as? String else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "读取分支引用失败"])
+        }
+
+        let commitData = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/git/commits/\(commitSha)", pat: pat, body: nil)
+        guard let commitObj = try JSONSerialization.jsonObject(with: commitData) as? [String: Any],
+              let treeObj = commitObj["tree"] as? [String: Any],
+              let treeSha = treeObj["sha"] as? String else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "读取提交树失败"])
+        }
+
+        let treeData = try await apiRequest(method: "GET", urlStr: "https://api.github.com/repos/\(repo)/git/trees/\(treeSha)?recursive=1", pat: pat, body: nil)
+        guard let treeJson = try JSONSerialization.jsonObject(with: treeData) as? [String: Any],
+              let entries = treeJson["tree"] as? [[String: Any]] else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "读取仓库目录树失败"])
+        }
+
+        let oldPrefix = "\(cleanOld)/"
+        let newPrefix = "\(cleanNew)/"
+        for entry in entries {
+            guard (entry["type"] as? String) == "blob",
+                  let entryPath = entry["path"] as? String else { continue }
+            if entryPath == cleanNew || entryPath.hasPrefix(newPrefix) {
+                throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "目标路径已存在: \(cleanNew)"])
+            }
+        }
+
+        var changes: [[String: Any]] = []
+        var movedCount = 0
+        for entry in entries {
+            guard (entry["type"] as? String) == "blob",
+                  let entryPath = entry["path"] as? String,
+                  let blobSha = entry["sha"] as? String else { continue }
+            let mode = (entry["mode"] as? String) ?? "100644"
+            let matched = isDir ? entryPath.hasPrefix(oldPrefix) : (entryPath == cleanOld)
+            if matched {
+                let targetPath = isDir ? (newPrefix + String(entryPath.dropFirst(oldPrefix.count))) : cleanNew
+                changes.append([
+                    "path": targetPath,
+                    "mode": mode,
+                    "type": "blob",
+                    "sha": blobSha
+                ])
+                changes.append([
+                    "path": entryPath,
+                    "mode": mode,
+                    "type": "blob",
+                    "sha": NSNull()
+                ])
+                movedCount += 1
+            }
+        }
+
+        guard movedCount > 0 else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到可重命名的内容"])
+        }
+
+        let newTreeData = try await apiRequest(
+            method: "POST",
+            urlStr: "https://api.github.com/repos/\(repo)/git/trees",
+            pat: pat,
+            body: ["base_tree": treeSha, "tree": changes]
+        )
+        guard let newTreeJson = try JSONSerialization.jsonObject(with: newTreeData) as? [String: Any],
+              let newTreeSha = newTreeJson["sha"] as? String else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "创建新目录树失败"])
+        }
+
+        let newCommitData = try await apiRequest(
+            method: "POST",
+            urlStr: "https://api.github.com/repos/\(repo)/git/commits",
+            pat: pat,
+            body: [
+                "message": "Rename \(cleanOld) to \(cleanNew) via PushGit",
+                "tree": newTreeSha,
+                "parents": [commitSha]
+            ]
+        )
+        guard let newCommitJson = try JSONSerialization.jsonObject(with: newCommitData) as? [String: Any],
+              let newCommitSha = newCommitJson["sha"] as? String else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "创建重命名提交失败"])
+        }
+
+        _ = try await apiRequest(
+            method: "PATCH",
+            urlStr: "https://api.github.com/repos/\(repo)/git/refs/heads/\(encodedBranch)",
+            pat: pat,
+            body: ["sha": newCommitSha, "force": false]
+        )
+    }
+
     func updateRepoFile(_ pat: String, repo: String, branch: String, path: String, sha: String?, content: String, message: String) async throws {
         let encodedPath = path.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }.joined(separator: "/")
         var body: [String: Any] = [

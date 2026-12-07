@@ -1182,6 +1182,99 @@ class PushGitEngine(private val context: Context) {
         }
     }
 
+    suspend fun renameRepoEntry(
+        pat: String,
+        ownerRepoInput: String,
+        branch: String,
+        oldPath: String,
+        newPath: String,
+        isDir: Boolean
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val repo = parseOwnerRepo(ownerRepoInput)
+            val cleanBranch = branch.trim().ifBlank { "main" }
+            val cleanOld = oldPath.trim().trim('/')
+            val cleanNew = newPath.trim().trim('/')
+            require(cleanOld.isNotBlank() && cleanNew.isNotBlank()) { "名称不能为空" }
+            require(cleanOld != cleanNew) { "新名称与原名称相同" }
+
+            val encodedBranch = java.net.URLEncoder.encode(cleanBranch, "UTF-8").replace("+", "%20")
+            val refResp = JSONObject(apiRequest("GET", "https://api.github.com/repos/$repo/git/ref/heads/$encodedBranch", pat, null))
+            val commitSha = refResp.getJSONObject("object").getString("sha")
+
+            val commitResp = JSONObject(apiRequest("GET", "https://api.github.com/repos/$repo/git/commits/$commitSha", pat, null))
+            val treeSha = commitResp.getJSONObject("tree").getString("sha")
+
+            val treeResp = JSONObject(apiRequest("GET", "https://api.github.com/repos/$repo/git/trees/$treeSha?recursive=1", pat, null))
+            val treeArr = treeResp.getJSONArray("tree")
+
+            val changes = org.json.JSONArray()
+            var movedCount = 0
+            val oldPrefix = "$cleanOld/"
+            val newPrefix = "$cleanNew/"
+
+            for (i in 0 until treeArr.length()) {
+                val entry = treeArr.getJSONObject(i)
+                if (entry.optString("type") != "blob") continue
+                val entryPath = entry.optString("path")
+                if (entryPath == cleanNew || entryPath.startsWith(newPrefix)) {
+                    throw IllegalStateException("目标路径已存在: $cleanNew")
+                }
+            }
+
+            for (i in 0 until treeArr.length()) {
+                val entry = treeArr.getJSONObject(i)
+                if (entry.optString("type") != "blob") continue
+                val entryPath = entry.optString("path")
+                val mode = entry.optString("mode", "100644")
+                val blobSha = entry.optString("sha")
+                val matched = if (isDir) entryPath.startsWith(oldPrefix) else entryPath == cleanOld
+                if (matched) {
+                    val targetPath = if (isDir) newPrefix + entryPath.removePrefix(oldPrefix) else cleanNew
+                    changes.put(JSONObject().apply {
+                        put("path", targetPath)
+                        put("mode", mode)
+                        put("type", "blob")
+                        put("sha", blobSha)
+                    })
+                    changes.put(JSONObject().apply {
+                        put("path", entryPath)
+                        put("mode", mode)
+                        put("type", "blob")
+                        put("sha", JSONObject.NULL)
+                    })
+                    movedCount++
+                }
+            }
+
+            if (movedCount == 0) {
+                throw IllegalStateException("未找到可重命名的内容")
+            }
+
+            val newTreeBody = JSONObject().apply {
+                put("base_tree", treeSha)
+                put("tree", changes)
+            }.toString()
+            val newTreeResp = JSONObject(apiRequest("POST", "https://api.github.com/repos/$repo/git/trees", pat, newTreeBody))
+            val newTreeSha = newTreeResp.getString("sha")
+
+            val newCommitBody = JSONObject().apply {
+                put("message", "Rename $cleanOld to $cleanNew via PushGit")
+                put("tree", newTreeSha)
+                put("parents", org.json.JSONArray().put(commitSha))
+            }.toString()
+            val newCommitResp = JSONObject(apiRequest("POST", "https://api.github.com/repos/$repo/git/commits", pat, newCommitBody))
+            val newCommitSha = newCommitResp.getString("sha")
+
+            val updateRefBody = JSONObject().apply {
+                put("sha", newCommitSha)
+                put("force", false)
+            }.toString()
+            apiRequest("PATCH", "https://api.github.com/repos/$repo/git/refs/heads/$encodedBranch", pat, updateRefBody)
+            newCommitSha
+        }
+    }
+
     suspend fun deleteRepoFile(
         pat: String,
         ownerRepoInput: String,

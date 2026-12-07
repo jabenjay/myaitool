@@ -2694,6 +2694,9 @@ private fun RepoBrowserEditorDialog(
     var showNewFileDialog by remember { mutableStateOf(false) }
     var newFileName by remember { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<com.jaben.tools.tools.git.RepoContentItem?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var isRenaming by remember { mutableStateOf(false) }
 
     fun loadDirectory(path: String) {
         scope.launch {
@@ -3037,9 +3040,7 @@ private fun RepoBrowserEditorDialog(
                                                 if (isDir) loadDirectory(item.path) else openFile(item.path)
                                             },
                                             onLongClick = {
-                                                if (!isDir) {
-                                                    menuTargetPath = item.path
-                                                }
+                                                menuTargetPath = item.path
                                             }
                                         )
                                         .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -3082,14 +3083,25 @@ private fun RepoBrowserEditorDialog(
                                     expanded = menuTargetPath == item.path,
                                     onDismissRequest = { menuTargetPath = null }
                                 ) {
+                                    if (!isDir) {
+                                        DropdownMenuItem(
+                                            text = { Text("复制直链", maxLines = 1) },
+                                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            onClick = {
+                                                val rawUrl = engine.buildRawFileUrl(repo, branch, item.path)
+                                                clipboard.setText(AnnotatedString(rawUrl))
+                                                menuTargetPath = null
+                                                Toast.makeText(context, "已复制直链", Toast.LENGTH_SHORT).show()
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
-                                        text = { Text("复制直链", maxLines = 1) },
-                                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        text = { Text("重命名", maxLines = 1) },
+                                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                         onClick = {
-                                            val rawUrl = engine.buildRawFileUrl(repo, branch, item.path)
-                                            clipboard.setText(AnnotatedString(rawUrl))
                                             menuTargetPath = null
-                                            Toast.makeText(context, "已复制直链", Toast.LENGTH_SHORT).show()
+                                            renameInput = item.name
+                                            renameTarget = item
                                         }
                                     )
                                 }
@@ -3442,6 +3454,66 @@ private fun RepoBrowserEditorDialog(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    renameTarget?.let { target ->
+        val isDirTarget = target.type == "dir"
+        AlertDialog(
+            onDismissRequest = { if (!isRenaming) renameTarget = null },
+            title = { Text(if (isDirTarget) "重命名文件夹" else "重命名文件", maxLines = 1) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    label = { Text("新名称", maxLines = 1) },
+                    singleLine = true,
+                    enabled = !isRenaming,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isRenaming && renameInput.trim().isNotEmpty() &&
+                        !renameInput.contains("/") &&
+                        renameInput.trim() != target.name &&
+                        renameInput.trim() != "." &&
+                        renameInput.trim() != "..",
+                    onClick = {
+                        val newName = renameInput.trim()
+                        val parentPrefix = if (currentPath.isBlank()) "" else "${currentPath.trim('/')}/"
+                        val newFullPath = "$parentPrefix$newName"
+                        isRenaming = true
+                        scope.launch {
+                            engine.renameRepoEntry(
+                                pat = pat,
+                                ownerRepoInput = repo,
+                                branch = branch,
+                                oldPath = target.path,
+                                newPath = newFullPath,
+                                isDir = isDirTarget
+                            ).onSuccess {
+                                renameTarget = null
+                                Toast.makeText(context, "重命名成功", Toast.LENGTH_SHORT).show()
+                                loadDirectory(currentPath)
+                            }.onFailure { err ->
+                                Toast.makeText(context, "重命名失败: ${err.message}", Toast.LENGTH_LONG).show()
+                            }
+                            isRenaming = false
+                        }
+                    }
+                ) {
+                    Text(if (isRenaming) "重命名中..." else "确认重命名", maxLines = 1)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isRenaming,
+                    onClick = { renameTarget = null }
+                ) {
+                    Text("取消", maxLines = 1)
+                }
             }
         )
     }
