@@ -633,22 +633,43 @@ class TvBoxSpiderManager(
             }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
-                val res = runCatching {
+                var raw = ""
+                var lastErr: Throwable? = null
+                val res2 = runCatching {
                     inst.javaClass.getMethod(
                         "searchContent",
                         String::class.java,
                         Boolean::class.javaPrimitiveType
                     ).invoke(inst, keyword, false) as? String
                 }
-                if (res.isFailure) {
-                    val err = res.exceptionOrNull()
-                    val cause = (err as? java.lang.reflect.InvocationTargetException)?.targetException ?: err
-                    onLog?.invoke("[ERR-JAR] ${site.name}: ${cause?.javaClass?.simpleName}: ${cause?.message}")
+                if (res2.isSuccess) {
+                    raw = res2.getOrNull().orEmpty()
                 } else {
-                    val raw = res.getOrNull().orEmpty()
+                    lastErr = res2.exceptionOrNull()
+                }
+                if (raw.isBlank() || parseSpiderVodList(raw, site).isEmpty()) {
+                    val res3 = runCatching {
+                        inst.javaClass.getMethod(
+                            "searchContent",
+                            String::class.java,
+                            Boolean::class.javaPrimitiveType,
+                            String::class.java
+                        ).invoke(inst, keyword, false, "1") as? String
+                    }
+                    if (res3.isSuccess && !res3.getOrNull().isNullOrBlank()) {
+                        raw = res3.getOrNull().orEmpty()
+                        lastErr = null
+                    } else if (lastErr == null && res3.isFailure) {
+                        lastErr = res3.exceptionOrNull()
+                    }
+                }
+                if (raw.isNotBlank()) {
                     val items = parseSpiderVodList(raw, site)
                     if (items.isNotEmpty()) return items
                     onLog?.invoke("[EMPTY-JAR] ${site.name} len=${raw.length}")
+                } else if (lastErr != null) {
+                    val cause = (lastErr as? java.lang.reflect.InvocationTargetException)?.targetException ?: lastErr
+                    onLog?.invoke("[ERR-JAR] ${site.name}: ${cause?.javaClass?.simpleName}: ${cause?.message}")
                 }
             } else if (!site.isXbpqOrXyq) {
                 val jarSpec = site.jar.ifBlank { configSpiderUrl }

@@ -458,7 +458,8 @@ class TvBoxRepository(context: Context) {
             val seenKeys = mutableSetOf<String>()
             fun addSite(s: TvBoxSite) {
                 if (s.isAnySupported && s.searchable && seenKeys.add(siteDedupKey(s))) {
-                    result.add(s)
+                    val jarVal = s.jar.ifBlank { siteSpiderJarMap[s.key].orEmpty() }
+                    result.add(if (s.jar.isBlank() && jarVal.isNotBlank()) s.copy(jar = jarVal) else s)
                 }
             }
             currentSites.forEach { addSite(it) }
@@ -987,15 +988,16 @@ class TvBoxRepository(context: Context) {
         }
 
         val spider = obj.optString("spider").trim()
-        if (spider.isNotBlank()) {
-            sites.forEach { s ->
+        val finalSites = if (spider.isNotBlank()) {
+            sites.map { s ->
                 val effectiveJar = s.jar.ifBlank { spider }
                 if (effectiveJar.isNotBlank()) siteSpiderJarMap[s.key] = effectiveJar
+                if (s.jar.isBlank() && effectiveJar.isNotBlank()) s.copy(jar = effectiveJar) else s
             }
-        }
+        } else sites
         return TvBoxParsedConfig(
             repos = repos,
-            sites = sites,
+            sites = finalSites,
             parses = parses,
             lives = lives,
             wallpaper = obj.optString("wallpaper").trim(),
@@ -1145,10 +1147,18 @@ class TvBoxRepository(context: Context) {
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
         val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq || it.isPythonSpider || it.isJsSpider) && it.searchable }
+        val cloudHints = listOf("玩偶", "4盘", "四盘", "橙", "木偶", "至臻", "二小", "多多", "闪电", "欧哥", "夸克", "阿里", "优汐", "云盘", "wogg", "mogg", "pan", "quark", "ali", "uc")
         val jarTargets = if (allowJar) {
-            sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && !it.isPythonSpider && !it.isJsSpider && it.isSpiderPlugin && it.searchable }.take(40)
+            sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && !it.isPythonSpider && !it.isJsSpider && it.isSpiderPlugin && it.searchable }
+                .sortedByDescending { st ->
+                    val hay = "${st.name} ${st.api}".lowercase(Locale.ROOT)
+                    if (cloudHints.any { hay.contains(it) }) 1 else 0
+                }
+                .take(150)
         } else emptyList()
-        val targets = (httpAndRuleTargets + jarTargets).take(500)
+        val headHttp = httpAndRuleTargets.take(40)
+        val tailHttp = httpAndRuleTargets.drop(40)
+        val targets = (headHttp + jarTargets + tailHttp).take(500)
         val effectiveThreads = threads.coerceIn(16, 32)
         appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=$effectiveThreads")
         if (targets.isEmpty()) return@withContext emptyList()
