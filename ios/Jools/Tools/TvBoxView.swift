@@ -674,7 +674,7 @@ struct TvBoxView: View {
                     if st.isRunning {
                         Button {
                             showOrganizeSheet = false
-                            showToast("已最小化，正在后台继续整理")
+                            showCenterToast("已最小化，正在后台继续整理")
                         } label: {
                             Text("最小化")
                                 .frame(maxWidth: .infinity)
