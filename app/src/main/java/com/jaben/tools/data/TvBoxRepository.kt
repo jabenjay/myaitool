@@ -452,7 +452,10 @@ class TvBoxRepository(context: Context) {
         }
     }
 
-    suspend fun syncMergedSitePoolInBackground(currentSites: List<TvBoxSite> = emptyList()): List<TvBoxSite> =
+    suspend fun syncMergedSitePoolInBackground(
+        currentSites: List<TvBoxSite> = emptyList(),
+        forceRefreshSubs: Boolean = true
+    ): List<TvBoxSite> =
         withContext(Dispatchers.IO) {
             val result = mutableListOf<TvBoxSite>()
             val seenKeys = mutableSetOf<String>()
@@ -462,45 +465,70 @@ class TvBoxRepository(context: Context) {
                     result.add(if (s.jar.isBlank() && jarVal.isNotBlank()) s.copy(jar = jarVal) else s)
                 }
             }
-            currentSites.forEach { addSite(it) }
-            loadMergedSitePool().forEach { addSite(it) }
-            BUILTIN_DIRECT_CMS_SITES.forEach { addSite(it) }
 
+            // 1. 用户自定义订阅优先刷新并排在前面，确保不被内置源挤到队列末尾
             val subs = getSubscriptions()
+            val orderedSubs = subs.sortedBy { if (it.isBuiltIn) 1 else 0 }
+            val loadedSubConfigs = coroutineScope {
+                orderedSubs.map { sub ->
+                    async {
+                        val fresh = if (forceRefreshSubs && sub.id != BUILTIN_CMS_DIRECT_ID && sub.url != "builtin://cms_direct") {
+                            withTimeoutOrNull(8_000L) {
+                                runCatching { loadConfig(sub) }.getOrNull()
+                            }
+                        } else null
+                        val cfg = fresh ?: getCachedConfig(sub.id) ?: if (sub.id == BUILTIN_CMS_DIRECT_ID || sub.url == "builtin://cms_direct") {
+                            TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
+                        } else {
+                            withTimeoutOrNull(8_000L) { runCatching { loadConfig(sub) }.getOrNull() }
+                        }
+                        sub to cfg
+                    }
+                }.awaitAll()
+            }
+
             val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
-            for (sub in subs) {
-                val cfg = getCachedConfig(sub.id) ?: runCatching { loadConfig(sub) }.getOrNull()
+            for ((sub, cfg) in loadedSubConfigs) {
                 if (cfg != null) {
                     cfg.sites.forEach { addSite(it) }
                     cfg.repos.forEach { r -> multiRepoTargets.add(sub to r) }
                 }
             }
+
+            // 2. 当前页站点与多仓子仓站点汇总
+            currentSites.forEach { addSite(it) }
             if (multiRepoTargets.isNotEmpty()) {
-                val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(30)
+                val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(40)
                 coroutineScope {
                     uniqueRepos.map { (sub, repoEntry) ->
                         async {
-                            runCatching { loadConfig(sub, overrideUrl = repoEntry.url) }.getOrNull()
+                            withTimeoutOrNull(8_000L) {
+                                runCatching { loadConfig(sub, overrideUrl = repoEntry.url) }.getOrNull()
+                            }
                         }
                     }.awaitAll()
                 }.filterNotNull().forEach { cfg ->
                     cfg.sites.forEach { addSite(it) }
                 }
             }
+
+            // 3. 内置直连 CMS 站点兜底补充
+            BUILTIN_DIRECT_CMS_SITES.forEach { addSite(it) }
+
             if (result.isNotEmpty()) {
                 saveMergedSitePool(result)
             }
-            appendSearchLog("后台汇总去重站点池完成: 共 ${result.size} 个去重可搜站点")
+            appendSearchLog("后台更新汇总全部订阅完成: 订阅=${subs.size}, 多仓子源=${multiRepoTargets.size}, 去重可搜站点=${result.size}")
             result
         }
 
     suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> = withContext(Dispatchers.IO) {
         val result = mutableListOf<TvBoxSite>()
         val seenKeys = mutableSetOf<String>()
-        currentSites.filter { it.isAnySupported && it.searchable }.forEach { s ->
+        loadMergedSitePool().forEach { s ->
             if (seenKeys.add(siteDedupKey(s))) result.add(s)
         }
-        loadMergedSitePool().forEach { s ->
+        currentSites.filter { it.isAnySupported && it.searchable }.forEach { s ->
             if (seenKeys.add(siteDedupKey(s))) result.add(s)
         }
         BUILTIN_DIRECT_CMS_SITES.forEach { s ->
@@ -521,7 +549,7 @@ class TvBoxRepository(context: Context) {
                     result.add(s)
                 }
             }
-            if (result.size >= 500) break
+            if (result.size >= 1000) break
         }
         val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
         for (sub in subs) {
@@ -530,7 +558,7 @@ class TvBoxRepository(context: Context) {
                 cached.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
             }
         }
-        if (uncachedSubs.isNotEmpty() && result.size < 500) {
+        if (uncachedSubs.isNotEmpty() && result.size < 1000) {
             val ch = Channel<Pair<TvBoxSubscription, TvBoxParsedConfig>>(Channel.UNLIMITED)
             val bg = kotlinx.coroutines.CoroutineScope(searchDispatcher)
             val jobs = uncachedSubs.map { sub ->
@@ -555,10 +583,10 @@ class TvBoxRepository(context: Context) {
                     if (seenKeys.add(siteDedupKey(s))) result.add(s)
                 }
                 cfg.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
-                if (result.size >= 500) break
+                if (result.size >= 1000) break
             }
         }
-        if (multiRepoTargets.isNotEmpty() && result.size < 500) {
+        if (multiRepoTargets.isNotEmpty() && result.size < 1000) {
             val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(12)
             val ch = Channel<TvBoxParsedConfig>(Channel.UNLIMITED)
             val bg = kotlinx.coroutines.CoroutineScope(searchDispatcher)
@@ -581,10 +609,10 @@ class TvBoxRepository(context: Context) {
                 cfg.sites.filter { it.isAnySupported && it.searchable }.forEach { s ->
                     if (seenKeys.add(siteDedupKey(s))) result.add(s)
                 }
-                if (result.size >= 500) break
+                if (result.size >= 1000) break
             }
         }
-        val finalSites = result.take(500)
+        val finalSites = result.take(1000)
         appendSearchLog("collectSites: current=${currentSites.size}, subs=${subs.size}, uncached=${uncachedSubs.size}, multiRepo=${multiRepoTargets.size} -> 收集=${finalSites.size}")
         finalSites
     }
@@ -1158,7 +1186,7 @@ class TvBoxRepository(context: Context) {
         } else emptyList()
         val headHttp = httpAndRuleTargets.take(40)
         val tailHttp = httpAndRuleTargets.drop(40)
-        val targets = (headHttp + jarTargets + tailHttp).take(500)
+        val targets = (headHttp + jarTargets + tailHttp).take(1000)
         val effectiveThreads = threads.coerceIn(16, 32)
         appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=$effectiveThreads")
         if (targets.isEmpty()) return@withContext emptyList()
@@ -1183,7 +1211,7 @@ class TvBoxRepository(context: Context) {
         val collected = mutableListOf<VodItem>()
         var lastEmitAt = 0L
         var receivedCount = 0
-        withTimeoutOrNull(45_000L) {
+        withTimeoutOrNull(90_000L) {
             while (receivedCount < targets.size) {
                 val part = channel.receive()
                 receivedCount++

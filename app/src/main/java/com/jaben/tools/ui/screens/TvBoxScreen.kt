@@ -1259,10 +1259,12 @@ fun TvBoxScreen(
                 parsedConfig = cached
             }
         }
+        val bgSync = scope.launch {
+            val merged = repo.syncMergedSitePoolInBackground(parsedConfig?.sites.orEmpty(), forceRefreshSubs = true)
+            merged.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
+        }
         loadSubscription(activeSub)
-        kotlinx.coroutines.delay(1500L)
-        val merged = repo.syncMergedSitePoolInBackground(parsedConfig?.sites.orEmpty())
-        merged.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
+        bgSync.join()
     }
 
     fun isDirectMediaUrl(url: String): Boolean {
@@ -4057,12 +4059,20 @@ fun TvBoxScreen(
             onAddSub = { name, url ->
                 val created = repo.addSubscription(name, url)
                 subscriptions = repo.getSubscriptions()
+                                scope.launch {
+                                    val merged = repo.syncMergedSitePoolInBackground(parsedConfig?.sites.orEmpty(), forceRefreshSubs = true)
+                                    merged.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
+                                }
                 activeSubId = created.id
                 loadSubscription(created, preferFirstSite = true)
             },
             onEditSub = { id, name, url ->
                 repo.updateSubscription(id, name, url)
                 subscriptions = repo.getSubscriptions()
+                                scope.launch {
+                                    val merged = repo.syncMergedSitePoolInBackground(parsedConfig?.sites.orEmpty(), forceRefreshSubs = true)
+                                    merged.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
+                                }
                 if (activeSubId == id) {
                     subscriptions.firstOrNull { it.id == id }?.let { loadSubscription(it, preferFirstSite = true) }
                 }
@@ -4070,6 +4080,10 @@ fun TvBoxScreen(
             onDeleteSub = { id ->
                 repo.deleteSubscription(id)
                 subscriptions = repo.getSubscriptions()
+                                scope.launch {
+                                    val merged = repo.syncMergedSitePoolInBackground(parsedConfig?.sites.orEmpty(), forceRefreshSubs = true)
+                                    merged.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
+                                }
                 activeSubId = repo.getActiveSubscriptionId()
             },
             onSelectDanmaku = { id ->
@@ -4093,6 +4107,10 @@ fun TvBoxScreen(
             onReorderSubs = { orderedIds ->
                 repo.saveSubscriptionOrder(orderedIds)
                 subscriptions = repo.getSubscriptions()
+                                scope.launch {
+                                    val merged = repo.syncMergedSitePoolInBackground(parsedConfig?.sites.orEmpty(), forceRefreshSubs = true)
+                                    merged.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
+                                }
             },
             onReorderDanmaku = { orderedIds ->
                 danmakuMgr.saveSourceOrder(orderedIds)

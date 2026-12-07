@@ -699,8 +699,7 @@ struct TvBoxView: View {
     private func withLifecycle<Content: View>(_ content: Content) -> some View {
         content
         .task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            let merged = await repo.syncMergedSitePoolInBackground(currentSites: parsedConfig?.sites ?? [])
+            let merged = await repo.syncMergedSitePoolInBackground(currentSites: parsedConfig?.sites ?? [], forceRefreshSubs: true)
             for st in merged {
                 knownSitesByKey[st.key] = st
                 knownSitesByApi[st.effectiveApi] = st
