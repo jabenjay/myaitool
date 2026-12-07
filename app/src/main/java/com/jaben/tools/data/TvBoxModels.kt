@@ -84,18 +84,28 @@ data class TvBoxSite(
                 cleanExt.endsWith(".py", ignoreCase = true)
         }
 
+    val isJsSpider: Boolean
+        get() {
+            if (isPythonSpider) return false
+            val cleanApi = api.trim().substringBefore('?')
+            val cleanExt = ext.trim().substringBefore('?')
+            return cleanApi.endsWith(".js", ignoreCase = true) ||
+                cleanExt.endsWith(".js", ignoreCase = true) ||
+                api.contains("drpy", ignoreCase = true)
+        }
+
     val isSpiderPlugin: Boolean
-        get() = !isPythonSpider && api.trim().startsWith("csp_", ignoreCase = true)
+        get() = !isPythonSpider && !isJsSpider && api.trim().startsWith("csp_", ignoreCase = true)
 
     val isHttpDirectSupported: Boolean
-        get() = !isPythonSpider && (isAppYsV2 || ((type == 0 || type == 1 || type == 4 ||
+        get() = !isPythonSpider && !isJsSpider && (isAppYsV2 || ((type == 0 || type == 1 || type == 4 ||
             api.startsWith("http://", ignoreCase = true) ||
             api.startsWith("https://", ignoreCase = true) ||
             ext.contains("provide/vod", ignoreCase = true)) &&
             effectiveApi.startsWith("http", ignoreCase = true)))
 
     val isAnySupported: Boolean
-        get() = isHttpDirectSupported || isSpiderPlugin || isXbpqOrXyq || isPythonSpider
+        get() = isHttpDirectSupported || isSpiderPlugin || isXbpqOrXyq || isPythonSpider || isJsSpider
 }
 
 data class TvBoxParse(

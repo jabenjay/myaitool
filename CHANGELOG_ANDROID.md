@@ -1,2 +1,2 @@
-- Android 端影视模块集成 Chaquopy Python 3.11 引擎（内置 `requests`、`beautifulsoup4`、`pycryptodome`、`lxml` 及 `base.spider` 兼容基类），支持直接运行配置中 `.py` 结尾的 Python 爬虫站点（首页、分类、搜索、详情与播放解析）
-- 修复 `.py` 站点此前被误判为普通 HTTP CMS 接口导致请求失败的问题
+- Android 端影视模块新增 QuickJS（`quickjs-kt`）本地 JS 引擎与 `drpy2` / `__JS_SPIDER__` 运行时桥接，支持直接解析运行 `.js` / `drpy` 结尾站点（首页、分类、搜索、详情与播放解析）
+- 同时保留已集成的 Chaquopy Python 3.11 引擎（支持 `.py` 结尾站点）

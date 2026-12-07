@@ -906,7 +906,7 @@ class TvBoxRepository(context: Context) {
         fastTimeout: Boolean = false
     ): Pair<List<VodCategory>, List<VodItem>> {
         if (!site.isHttpDirectSupported) {
-            if (site.isAnySupported && (site.isXbpqOrXyq || site.isPythonSpider || getEnableJarSpider())) {
+            if (site.isAnySupported && (site.isXbpqOrXyq || site.isPythonSpider || site.isJsSpider || getEnableJarSpider())) {
                 val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
                 val res = spiderManager.homeContent(site, jarUrl)
                 if (res != null) return res
@@ -930,7 +930,7 @@ class TvBoxRepository(context: Context) {
 
     suspend fun fetchCategoryPage(site: TvBoxSite, typeId: String, page: Int): List<VodItem> {
         if (!site.isHttpDirectSupported) {
-            if (site.isAnySupported && (site.isXbpqOrXyq || site.isPythonSpider || getEnableJarSpider())) {
+            if (site.isAnySupported && (site.isXbpqOrXyq || site.isPythonSpider || site.isJsSpider || getEnableJarSpider())) {
                 val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
                 return spiderManager.categoryContent(site, jarUrl, typeId, page).orEmpty()
             }
@@ -1040,7 +1040,7 @@ class TvBoxRepository(context: Context) {
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
-        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq || it.isPythonSpider) && it.searchable }
+        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq || it.isPythonSpider || it.isJsSpider) && it.searchable }
         val jarTargets = if (allowJar) {
             sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && it.isSpiderPlugin && it.searchable }.take(15)
         } else emptyList()
@@ -1096,7 +1096,7 @@ class TvBoxRepository(context: Context) {
         if (!site.isAnySupported || !site.searchable) return emptyList()
         val startMs = System.currentTimeMillis()
         if (!site.isHttpDirectSupported) {
-            if (!site.isXbpqOrXyq && !site.isPythonSpider && !getEnableJarSpider()) return emptyList()
+            if (!site.isXbpqOrXyq && !site.isPythonSpider && !site.isJsSpider && !getEnableJarSpider()) return emptyList()
             val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
             val res = runCatching { spiderManager.searchContent(site, jarUrl, keyword.trim()) }
             val ms = (System.currentTimeMillis() - startMs).toInt().coerceAtLeast(1)
@@ -1341,14 +1341,14 @@ class TvBoxRepository(context: Context) {
     }
 
     suspend fun resolveSpiderPlayUrl(site: TvBoxSite, flag: String, id: String): String? {
-        if (site.isHttpDirectSupported || (!site.isPythonSpider && !getEnableJarSpider())) return null
+        if (site.isHttpDirectSupported || (!site.isPythonSpider && !site.isJsSpider && !getEnableJarSpider())) return null
         val jarUrl = site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() }
         return spiderManager.playerContent(site, jarUrl, flag, id)
     }
 
     suspend fun fetchVodDetail(site: TvBoxSite, vodId: String): VodDetail {
         if (!site.isHttpDirectSupported) {
-            if (site.isAnySupported && (site.isXbpqOrXyq || site.isPythonSpider || getEnableJarSpider())) {
+            if (site.isAnySupported && (site.isXbpqOrXyq || site.isPythonSpider || site.isJsSpider || getEnableJarSpider())) {
                 val jarUrl = if (getEnableJarSpider()) site.jar.ifBlank { siteSpiderJarMap[site.key].orEmpty() } else ""
                 val spDetail = spiderManager.detailContent(site, jarUrl, vodId)
                 if (spDetail != null) return spDetail

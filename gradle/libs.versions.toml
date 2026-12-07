@@ -16,6 +16,7 @@ okhttp = "4.12.0"
 gson = "2.11.0"
 jsoup = "1.18.3"
 chaquopy = "17.2.0"
+quickjsKt = "1.0.18"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -47,6 +48,7 @@ mwiede-jsch = { group = "com.github.mwiede", name = "jsch", version.ref = "jsch"
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
+quickjs-kt = { group = "io.github.dokar3", name = "quickjs-kt", version.ref = "quickjsKt" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

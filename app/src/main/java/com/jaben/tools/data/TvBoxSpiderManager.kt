@@ -3,6 +3,7 @@ package com.jaben.tools.data
 import android.content.Context
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import com.dokar.quickjs.quickJs
 import dalvik.system.DexClassLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -38,11 +39,17 @@ class TvBoxSpiderManager(
     private val jarCacheDir = File(appContext.codeCacheDir, "tvbox_spiders").apply { mkdirs() }
     private val optDir = File(appContext.codeCacheDir, "tvbox_spiders_opt").apply { mkdirs() }
     private val pyCacheDir = File(appContext.codeCacheDir, "tvbox_py_spiders").apply { mkdirs() }
+    private val jsCacheDir = File(appContext.codeCacheDir, "tvbox_js_spiders").apply { mkdirs() }
     private val loaderMutex = Mutex()
     private val pyMutex = Mutex()
+    private val jsMutex = Mutex()
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
     private val failedJarUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val failedPyUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val failedJsUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val jsRunnerScript by lazy {
+        appContext.assets.open("tvbox_drpy_runner.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
 
     fun clearInstances() {
         spiderInstances.clear()
@@ -62,6 +69,130 @@ class TvBoxSpiderManager(
             }
         }
         return Python.getInstance()
+    }
+
+    private fun performJsHttpRequest(urlStr: String, optionsJson: String): String {
+        return runCatching {
+            val opts = runCatching { JSONObject(optionsJson) }.getOrNull() ?: JSONObject()
+            val method = opts.optString("method", "GET").uppercase().ifBlank { "GET" }
+            val bodyData = opts.optString("data", "")
+            val hdrObj = opts.optJSONObject("headers")
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 10000
+                readTimeout = 15000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+                if (this is HttpsURLConnection) {
+                    sslFactory?.let { sslSocketFactory = it }
+                    hostnameVerifier = trustAllVerifier
+                }
+                if (hdrObj != null) {
+                    val keys = hdrObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        setRequestProperty(k, hdrObj.optString(k))
+                    }
+                }
+                if (method == "POST" && bodyData.isNotEmpty()) {
+                    doOutput = true
+                    outputStream.use { it.write(bodyData.toByteArray(Charsets.UTF_8)) }
+                }
+            }
+            try {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val content = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                JSONObject().apply {
+                    put("code", code)
+                    put("headers", JSONObject())
+                    put("content", content)
+                }.toString()
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrElse {
+            JSONObject().apply {
+                put("code", 0)
+                put("headers", JSONObject())
+                put("content", "")
+            }.toString()
+        }
+    }
+
+    private suspend fun downloadJsScript(site: TvBoxSite): String? = withContext(Dispatchers.IO) {
+        val rawUrl = when {
+            site.extHttpUrl.substringBefore('?').endsWith(".js", ignoreCase = true) -> site.extHttpUrl
+            site.api.trim().substringBefore('?').endsWith(".js", ignoreCase = true) -> site.api.trim()
+            else -> ""
+        }
+        if (!rawUrl.startsWith("http://", ignoreCase = true) && !rawUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext null
+        }
+        if (failedJsUrls.contains(rawUrl)) return@withContext null
+        val key = md5(rawUrl)
+        val cached = File(jsCacheDir, "$key.js")
+        if (cached.exists() && cached.length() > 32L) {
+            return@withContext runCatching { cached.readText(Charsets.UTF_8) }.getOrNull()
+        }
+        jsMutex.withLock {
+            if (cached.exists() && cached.length() > 32L) {
+                return@withLock runCatching { cached.readText(Charsets.UTF_8) }.getOrNull()
+            }
+            val candidates = listOf(GitHubMirrorHelper.accelerateUrl(appContext, rawUrl), rawUrl).distinct()
+            for (urlStr in candidates) {
+                val text = runCatching {
+                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 15000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "okhttp/4.12.0")
+                        if (this is HttpsURLConnection) {
+                            sslFactory?.let { sslSocketFactory = it }
+                            hostnameVerifier = trustAllVerifier
+                        }
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code !in 200..299) return@runCatching null
+                        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val head = body.trimStart().lowercase()
+                        if (body.length < 32 || head.startsWith("<!doctype") || head.startsWith("<html")) null else body
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrNull()
+                if (!text.isNullOrBlank()) {
+                    runCatching { cached.writeText(text, Charsets.UTF_8) }
+                    return@withLock text
+                }
+            }
+            failedJsUrls.add(rawUrl)
+            onLog?.invoke("[ERR-JS] 下载脚本失败: ${site.name} ($rawUrl)")
+            null
+        }
+    }
+
+    private suspend fun runJsSpider(site: TvBoxSite, method: String, a1: String = "", a2: String = ""): String {
+        val rawScript = downloadJsScript(site) ?: return ""
+        val sanitized = rawScript
+            .replace(Regex("^\\s*import\\s+.*?;?\\s*$", RegexOption.MULTILINE), "")
+            .replace(Regex("\\bexport\\s+default\\s+"), "var __JS_SPIDER__ = ")
+        return runCatching {
+            quickJs(Dispatchers.IO) {
+                function("__jools_req") { args ->
+                    val reqUrl = args.getOrNull(0)?.toString().orEmpty()
+                    val optJson = args.getOrNull(1)?.toString().orEmpty()
+                    performJsHttpRequest(reqUrl, optJson)
+                }
+                evaluate<Any?>(jsRunnerScript)
+                evaluate<Any?>(sanitized)
+                evaluate<Any?>("__jools_run('init', ${JSONObject.quote(site.ext)}, '', '', '')")
+                evaluate<String>("__jools_run(${JSONObject.quote(method)}, ${JSONObject.quote(a1)}, ${JSONObject.quote(a2)}, '', '')")
+            }
+        }.onFailure { err ->
+            onLog?.invoke("[ERR-JS-$method] ${site.name}: ${err.message}")
+        }.getOrDefault("")
     }
 
     private suspend fun downloadPyScript(site: TvBoxSite): File? = withContext(Dispatchers.IO) {
@@ -360,6 +491,16 @@ class TvBoxSpiderManager(
 
     suspend fun homeContent(site: TvBoxSite, configSpiderUrl: String): Pair<List<VodCategory>, List<VodItem>>? =
         withContext(Dispatchers.IO) {
+            if (site.isJsSpider) {
+                val raw = runJsSpider(site, "home")
+                var parsed = parseSpiderHomeResult(raw, site)
+                if (parsed.first.isNotEmpty() && parsed.second.isEmpty()) {
+                    val firstCat = categoryContent(site, configSpiderUrl, parsed.first.first().typeId, 1).orEmpty()
+                    if (firstCat.isNotEmpty()) parsed = parsed.first to firstCat
+                }
+                if (parsed.first.isNotEmpty() || parsed.second.isNotEmpty()) return@withContext parsed
+                return@withContext null
+            }
             if (site.isPythonSpider) {
                 val pyFile = downloadPyScript(site) ?: return@withContext null
                 val raw = runCatching {
@@ -415,6 +556,10 @@ class TvBoxSpiderManager(
 
     suspend fun categoryContent(site: TvBoxSite, configSpiderUrl: String, tid: String, page: Int): List<VodItem>? =
         withContext(Dispatchers.IO) {
+            if (site.isJsSpider) {
+                val raw = runJsSpider(site, "category", tid, page.toString())
+                return@withContext parseSpiderVodList(raw, site)
+            }
             if (site.isPythonSpider) {
                 val pyFile = downloadPyScript(site) ?: return@withContext null
                 val raw = runCatching {
@@ -456,6 +601,10 @@ class TvBoxSpiderManager(
         }
 
     private suspend fun searchContentInternal(site: TvBoxSite, configSpiderUrl: String, keyword: String): List<VodItem> {
+            if (site.isJsSpider) {
+                val raw = runJsSpider(site, "search", keyword, "1")
+                return parseSpiderVodList(raw, site)
+            }
             if (site.isPythonSpider) {
                 val pyFile = downloadPyScript(site) ?: return emptyList()
                 val raw = runCatching {
@@ -499,6 +648,10 @@ class TvBoxSpiderManager(
 
     suspend fun detailContent(site: TvBoxSite, configSpiderUrl: String, vodId: String): VodDetail? =
         withContext(Dispatchers.IO) {
+            if (site.isJsSpider) {
+                val raw = runJsSpider(site, "detail", vodId)
+                return@withContext parseSpiderDetail(raw, site)
+            }
             if (site.isPythonSpider) {
                 val pyFile = downloadPyScript(site) ?: return@withContext null
                 val raw = runCatching {
@@ -528,6 +681,14 @@ class TvBoxSpiderManager(
 
     suspend fun playerContent(site: TvBoxSite, configSpiderUrl: String, flag: String, id: String): String? =
         withContext(Dispatchers.IO) {
+            if (site.isJsSpider) {
+                val raw = runJsSpider(site, "play", flag, id)
+                if (raw.isBlank()) return@withContext null
+                return@withContext runCatching {
+                    val o = JSONObject(raw)
+                    o.optString("url").trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                }.getOrNull()
+            }
             if (site.isPythonSpider) {
                 val pyFile = downloadPyScript(site) ?: return@withContext null
                 val raw = runCatching {

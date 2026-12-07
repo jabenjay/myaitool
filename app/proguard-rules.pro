@@ -25,3 +25,6 @@
 -keep class com.chaquo.python.** { *; }
 -dontwarn com.chaquo.python.**
 -dontwarn org.jetbrains.annotations.NotNull
+
+-keep class com.dokar.quickjs.** { *; }
+-dontwarn com.dokar.quickjs.**
