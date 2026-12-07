@@ -900,6 +900,16 @@ fun TvBoxScreen(
     var tvShowInGallery by remember { mutableStateOf(repo.getShowDownloadedInGallery()) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showDownloadsDialog by remember { mutableStateOf(false) }
+    var showOrganizeDialog by remember { mutableStateOf(false) }
+    val organizeState by repo.organizeState.collectAsState()
+    LaunchedEffect(organizeState.finishedAtMs) {
+        if (organizeState.finishedAtMs > 0L) {
+            repo.loadMergedSitePool().forEach { s ->
+                knownSitesByKey[s.key] = s
+                knownSitesByApi[s.effectiveApi] = s
+            }
+        }
+    }
     var showDanmakuSearchDialog by remember { mutableStateOf(false) }
     var showDanmakuStyleDialog by remember { mutableStateOf(false) }
     var wasPlayingBeforeDanmakuModal by remember { mutableStateOf(false) }
@@ -2835,6 +2845,120 @@ fun TvBoxScreen(
                         ext in videoExts
                 }
 
+                if (showOrganizeDialog) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            showOrganizeDialog = false
+                            if (organizeState.isRunning) {
+                                Toast.makeText(context, "已最小化，正在后台继续整理", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        title = {
+                            Text(
+                                text = if (organizeState.isRunning) "正在整理全部影视源" else "影视源整理",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        },
+                        text = {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val pct = (organizeState.progress * 100f).toInt().coerceIn(0, 100)
+                                if (organizeState.isRunning && organizeState.totalSteps <= 0) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = { organizeState.progress },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "进度 ${organizeState.completedSteps}/${organizeState.totalSteps}",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = "$pct%",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1
+                                    )
+                                }
+                                Text(
+                                    text = organizeState.currentLabel.ifBlank { "准备整理内置与自建订阅源..." },
+                                    fontSize = 13.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "内置 ${organizeState.builtinSubCount} · 自建 ${organizeState.customSubCount} · 已整合 ${organizeState.collectedSiteCount} 站点",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (organizeState.subLogs.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 200.dp)
+                                    ) {
+                                        LazyColumn(
+                                            contentPadding = PaddingValues(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            items(organizeState.subLogs.reversed()) { line ->
+                                                Text(
+                                                    text = line,
+                                                    fontSize = 11.5.sp,
+                                                    color = if (line.startsWith("[失败]")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            if (organizeState.isRunning) {
+                                Button(
+                                    onClick = {
+                                        showOrganizeDialog = false
+                                        Toast.makeText(context, "已最小化，正在后台继续整理", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Text("最小化", maxLines = 1)
+                                }
+                            } else {
+                                Button(onClick = { showOrganizeDialog = false }) {
+                                    Text("完成", maxLines = 1)
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            if (!organizeState.isRunning) {
+                                TextButton(
+                                    onClick = {
+                                        repo.startOrganizeAllSubscriptions(parsedConfig?.sites.orEmpty(), forceRestart = true)
+                                    }
+                                ) {
+                                    Text("重新整理", maxLines = 1)
+                                }
+                            }
+                        }
+                    )
+                }
                 if (showDownloadsDialog) {
                     androidx.compose.ui.window.Dialog(
                         onDismissRequest = { showDownloadsDialog = false },
@@ -3586,10 +3710,31 @@ fun TvBoxScreen(
                                 FilledTonalButton(
                                     onClick = { performSearch(searchQuery) },
                                     enabled = searchQuery.isNotBlank() && !isSearching,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                     modifier = Modifier.height(40.dp)
                                 ) {
                                     Text("搜索", fontSize = 13.sp, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!organizeState.isRunning && !organizeState.hasRun) {
+                                            repo.startOrganizeAllSubscriptions(parsedConfig?.sites.orEmpty())
+                                        }
+                                        showOrganizeDialog = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(40.dp)
+                                ) {
+                                    if (organizeState.isRunning) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 1.8.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("整理中", fontSize = 12.sp, maxLines = 1)
+                                    } else {
+                                        Text("整理", fontSize = 13.sp, maxLines = 1)
+                                    }
                                 }
                             }
 
@@ -4115,6 +4260,23 @@ fun TvBoxScreen(
             onReorderDanmaku = { orderedIds ->
                 danmakuMgr.saveSourceOrder(orderedIds)
                 danmakuSources = danmakuMgr.getSources()
+            },
+            organizeState = organizeState,
+            onRefreshSub = { sub ->
+                val res = repo.refreshSingleSubscription(sub)
+                if (res.isSuccess) {
+                    repo.loadMergedSitePool().forEach { s ->
+                        knownSitesByKey[s.key] = s
+                        knownSitesByApi[s.effectiveApi] = s
+                    }
+                    if (sub.id == activeSubId) {
+                        loadSubscription(sub, preferFirstSite = false)
+                    }
+                }
+                res
+            },
+            onRefreshAllSubs = {
+                repo.startOrganizeAllSubscriptions(parsedConfig?.sites.orEmpty(), forceRestart = true)
             }
         )
     }
@@ -5886,7 +6048,10 @@ private fun TvBoxSettingsDialog(
     onEditDanmaku: (String, String, String) -> Unit,
     onDeleteDanmaku: (String) -> Unit,
     onReorderSubs: (List<String>) -> Unit,
-    onReorderDanmaku: (List<String>) -> Unit
+    onReorderDanmaku: (List<String>) -> Unit,
+    organizeState: com.jaben.tools.data.TvBoxOrganizeState = com.jaben.tools.data.TvBoxOrganizeState(),
+    onRefreshSub: suspend (TvBoxSubscription) -> Result<Int> = { Result.success(0) },
+    onRefreshAllSubs: () -> Unit = {}
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var showEditorDialog by remember { mutableStateOf(false) }
@@ -5898,6 +6063,9 @@ private fun TvBoxSettingsDialog(
     var cloudLoggedCount by remember { mutableIntStateOf(com.jaben.tools.data.TvBoxCloudDriveAuthManager.loggedInCount(ctx)) }
     val bdm = downloadManager
     var maxConcurrentDownloads by remember { mutableIntStateOf(bdm.getMaxConcurrentDownloads()) }
+    val settingsScope = rememberCoroutineScope()
+    val updatingSubIds = remember { mutableStateMapOf<String, Boolean>() }
+    val subUpdateNotes = remember { mutableStateMapOf<String, String>() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -6238,11 +6406,54 @@ private fun TvBoxSettingsDialog(
                             kotlinx.coroutines.delay(16L)
                         }
                     }
-                    Text(
-                        text = "长按条目可拖动排序",
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "长按条目可拖动排序",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                            if (organizeState.isRunning) {
+                                Text(
+                                    text = "全部更新中 ${organizeState.completedSteps}/${organizeState.totalSteps} · 已整合 ${organizeState.collectedSiteCount} 站",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else if (organizeState.hasRun) {
+                                Text(
+                                    text = "上次整理：共 ${organizeState.collectedSiteCount} 个可搜站点",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { onRefreshAllSubs() },
+                            enabled = !organizeState.isRunning,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            if (organizeState.isRunning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.6.dp
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("更新中", fontSize = 12.sp, maxLines = 1)
+                            } else {
+                                Text("全部更新", fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
                     LazyColumn(
                         state = subListState,
                         contentPadding = PaddingValues(vertical = 4.dp),
@@ -6348,6 +6559,43 @@ private fun TvBoxSettingsDialog(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(sub.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(sub.url, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        subUpdateNotes[sub.id]?.let { note ->
+                                            Text(
+                                                text = note,
+                                                fontSize = 11.sp,
+                                                color = if (note.contains("失败")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    val isRowUpdating = updatingSubIds[sub.id] == true
+                                    TextButton(
+                                        onClick = {
+                                            if (isRowUpdating) return@TextButton
+                                            updatingSubIds[sub.id] = true
+                                            subUpdateNotes[sub.id] = "正在更新..."
+                                            settingsScope.launch {
+                                                val res = onRefreshSub(sub)
+                                                updatingSubIds[sub.id] = false
+                                                subUpdateNotes[sub.id] = res.fold(
+                                                    onSuccess = { cnt -> "已更新 · ${cnt} 站" },
+                                                    onFailure = { "更新失败，请检查地址或网络" }
+                                                )
+                                            }
+                                        },
+                                        enabled = !isRowUpdating,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        if (isRowUpdating) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(12.dp),
+                                                strokeWidth = 1.6.dp
+                                            )
+                                        } else {
+                                            Text("更新", fontSize = 12.sp, maxLines = 1)
+                                        }
                                     }
                                     if (!sub.isPreset) {
                                         IconButton(

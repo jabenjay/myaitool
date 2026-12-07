@@ -166,6 +166,26 @@ struct TvBoxWatchHistory: Identifiable, Codable, Equatable {
     let updatedAt: Double
 }
 
+struct TvBoxOrganizeState: Equatable {
+    var isRunning: Bool = false
+    var hasRun: Bool = false
+    var totalSteps: Int = 0
+    var completedSteps: Int = 0
+    var currentLabel: String = ""
+    var totalSubs: Int = 0
+    var builtinSubCount: Int = 0
+    var customSubCount: Int = 0
+    var collectedSiteCount: Int = 0
+    var failedSubs: [String] = []
+    var subLogs: [String] = []
+    var finishedAt: Date? = nil
+
+    var progress: Double {
+        guard totalSteps > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(completedSteps) / Double(totalSteps)))
+    }
+}
+
 @MainActor
 final class TvBoxRepository: ObservableObject {
     static let shared = TvBoxRepository()
@@ -185,6 +205,16 @@ final class TvBoxRepository: ObservableObject {
     @Published private(set) var watchHistory: [TvBoxWatchHistory] = []
     @Published var searchThreads: Int = 16
     @Published var downloadThreads: Int = 8
+    @Published var organizeState = TvBoxOrganizeState()
+    private var organizeTask: Task<Void, Never>?
+
+    private func isBuiltinSub(_ sub: TvBoxSubscription) -> Bool {
+        sub.isPreset ||
+        sub.id == Self.presetFanTaiYingId ||
+        sub.id == Self.builtinCmsDirectId ||
+        sub.id.hasPrefix("builtin_") ||
+        Self.defaultBuiltinSources.contains { $0.id == sub.id || $0.url == sub.url }
+    }
 
     private let defaults = UserDefaults.standard
     private let subKey = "jools_tvbox_subscriptions"
@@ -343,6 +373,51 @@ final class TvBoxRepository: ObservableObject {
         return "plugin|\(site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(site.ext.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
+
+    func refreshSingleSubscription(_ sub: TvBoxSubscription) async -> Result<Int, Error> {
+        do {
+            let cfg: TvBoxParsedConfig
+            if sub.id == Self.builtinCmsDirectId || sub.url == "builtin://cms_direct" {
+                cfg = TvBoxParsedConfig(repos: [], sites: Self.builtinDirectCmsSites, parses: [])
+            } else {
+                cfg = try await loadConfig(sub: sub)
+            }
+            var collected: [TvBoxSite] = cfg.sites.filter { $0.isAnySupported && $0.searchable }
+            if !cfg.repos.isEmpty {
+                let innerConfigs = await withTaskGroup(of: TvBoxParsedConfig?.self) { group in
+                    for r in cfg.repos.prefix(30) {
+                        group.addTask {
+                            try? await self.loadConfig(sub: sub, overrideURL: r.url)
+                        }
+                    }
+                    var out: [TvBoxParsedConfig] = []
+                    for await c in group {
+                        if let c { out.append(c) }
+                    }
+                    return out
+                }
+                for rc in innerConfigs {
+                    collected.append(contentsOf: rc.sites.filter { $0.isAnySupported && $0.searchable })
+                }
+            }
+            let existing = loadMergedSitePool()
+            var seen = Set<String>()
+            var merged: [TvBoxSite] = []
+            for s in collected {
+                if seen.insert(siteDedupKey(s)).inserted { merged.append(s) }
+            }
+            for s in existing {
+                if seen.insert(siteDedupKey(s)).inserted { merged.append(s) }
+            }
+            if !merged.isEmpty {
+                saveMergedSitePool(merged)
+            }
+            return .success(collected.count)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func loadMergedSitePool() -> [TvBoxSite] {
         guard let data = try? Data(contentsOf: mergedPoolURL),
               let decoded = try? JSONDecoder().decode([TvBoxSite].self, from: data) else {
@@ -366,7 +441,7 @@ final class TvBoxRepository: ObservableObject {
             }
         }
 
-        let orderedSubs = subscriptions.sorted { (!$0.isPreset) && $1.isPreset }
+        let orderedSubs = subscriptions.sorted { (!isBuiltinSub($0)) && isBuiltinSub($1) }
         let loadedConfigs = await withTaskGroup(of: (TvBoxSubscription, TvBoxParsedConfig?).self) { group in
             for sub in orderedSubs {
                 group.addTask {
@@ -402,7 +477,7 @@ final class TvBoxRepository: ObservableObject {
 
         if !multiRepoTargets.isEmpty {
             var seenRepoUrl = Set<String>()
-            let uniqueRepos = Array(multiRepoTargets.filter { seenRepoUrl.insert($0.1.url).inserted }.prefix(40))
+            let uniqueRepos = Array(multiRepoTargets.filter { seenRepoUrl.insert($0.1.url).inserted }.prefix(100))
             let innerConfigs = await withTaskGroup(of: TvBoxParsedConfig?.self) { group in
                 for (sub, repoEntry) in uniqueRepos {
                     group.addTask {
@@ -426,6 +501,166 @@ final class TvBoxRepository: ObservableObject {
         return result
     }
 
+    func startOrganizeAllSubscriptions(currentSites: [TvBoxSite] = [], forceRestart: Bool = false) {
+        if organizeState.isRunning && !forceRestart { return }
+        if forceRestart {
+            organizeTask?.cancel()
+        }
+        let orderedSubs = subscriptions.sorted { (!isBuiltinSub($0)) && isBuiltinSub($1) }
+        let builtinCount = orderedSubs.filter { isBuiltinSub($0) }.count
+        let customCount = orderedSubs.count - builtinCount
+
+        var result: [TvBoxSite] = []
+        var seen = Set<String>()
+        func addSite(_ s: TvBoxSite) -> Bool {
+            if s.isAnySupported && s.searchable && seen.insert(siteDedupKey(s)).inserted {
+                result.append(s)
+                return true
+            }
+            return false
+        }
+        for s in currentSites { _ = addSite(s) }
+
+        organizeState = TvBoxOrganizeState(
+            isRunning: true,
+            hasRun: true,
+            totalSteps: max(1, orderedSubs.count),
+            completedSteps: 0,
+            currentLabel: "正在准备整理 \(orderedSubs.count) 个订阅源...",
+            totalSubs: orderedSubs.count,
+            builtinSubCount: builtinCount,
+            customSubCount: customCount,
+            collectedSiteCount: result.count,
+            failedSubs: [],
+            subLogs: [],
+            finishedAt: nil
+        )
+
+        organizeTask = Task { [weak self] in
+            guard let self else { return }
+            var logs: [String] = []
+            var failed: [String] = []
+            var multiRepoTargets: [(TvBoxSubscription, TvBoxRepoEntry)] = []
+
+            await withTaskGroup(of: (TvBoxSubscription, TvBoxParsedConfig?).self) { group in
+                var idx = 0
+                let maxConc = 4
+                while idx < min(maxConc, orderedSubs.count) {
+                    let sub = orderedSubs[idx]
+                    group.addTask {
+                        if sub.id == Self.builtinCmsDirectId || sub.url == "builtin://cms_direct" {
+                            return (sub, TvBoxParsedConfig(repos: [], sites: Self.builtinDirectCmsSites, parses: []))
+                        }
+                        var cfg = try? await self.loadConfig(sub: sub)
+                        if cfg == nil {
+                            cfg = await self.cachedConfig(for: sub.id)
+                        }
+                        return (sub, cfg)
+                    }
+                    idx += 1
+                }
+                while let (sub, cfg) = await group.next() {
+                    if Task.isCancelled { break }
+                    let isBuiltin = self.isBuiltinSub(sub)
+                    let tag = isBuiltin ? "内置" : "自建"
+                    if let cfg {
+                        var addedCount = 0
+                        for s in cfg.sites {
+                            if addSite(s) { addedCount += 1 }
+                        }
+                        for r in cfg.repos { multiRepoTargets.append((sub, r)) }
+                        let searchableInCfg = cfg.sites.filter { $0.isAnySupported && $0.searchable }.count
+                        let repoNote = cfg.repos.isEmpty ? "" : " (+\(cfg.repos.count) 子仓)"
+                        logs.append("[\(tag)] \(sub.name) · 共\(searchableInCfg)站，新增\(addedCount)站\(repoNote)")
+                    } else {
+                        failed.append(sub.name)
+                        logs.append("[失败] [\(tag)] \(sub.name) · 获取超时或解析失败")
+                    }
+                    self.organizeState.completedSteps += 1
+                    self.organizeState.currentLabel = "已处理: \(sub.name)"
+                    self.organizeState.collectedSiteCount = result.count
+                    self.organizeState.failedSubs = failed
+                    self.organizeState.subLogs = logs
+
+                    if idx < orderedSubs.count {
+                        let nextSub = orderedSubs[idx]
+                        group.addTask {
+                            if nextSub.id == Self.builtinCmsDirectId || nextSub.url == "builtin://cms_direct" {
+                                return (nextSub, TvBoxParsedConfig(repos: [], sites: Self.builtinDirectCmsSites, parses: []))
+                            }
+                            var cfg = try? await self.loadConfig(sub: nextSub)
+                            if cfg == nil {
+                                cfg = await self.cachedConfig(for: nextSub.id)
+                            }
+                            return (nextSub, cfg)
+                        }
+                        idx += 1
+                    }
+                }
+            }
+
+            if Task.isCancelled { return }
+
+            var seenRepoUrl = Set<String>()
+            let uniqueRepos = Array(multiRepoTargets.filter { seenRepoUrl.insert($0.1.url).inserted }.prefix(100))
+            if !uniqueRepos.isEmpty {
+                self.organizeState.totalSteps += uniqueRepos.count
+                self.organizeState.currentLabel = "正在整理 \(uniqueRepos.count) 个多仓子源..."
+                await withTaskGroup(of: (TvBoxRepoEntry, TvBoxParsedConfig?).self) { group in
+                    var rIdx = 0
+                    let maxConc = 6
+                    while rIdx < min(maxConc, uniqueRepos.count) {
+                        let (sub, repoEntry) = uniqueRepos[rIdx]
+                        group.addTask {
+                            let c = try? await self.loadConfig(sub: sub, overrideURL: repoEntry.url)
+                            return (repoEntry, c)
+                        }
+                        rIdx += 1
+                    }
+                    while let (repoEntry, cfg) = await group.next() {
+                        if Task.isCancelled { break }
+                        if let cfg {
+                            var addedCount = 0
+                            for s in cfg.sites {
+                                if addSite(s) { addedCount += 1 }
+                            }
+                            if addedCount > 0 {
+                                logs.append("[子仓] \(repoEntry.name) · 新增\(addedCount)站")
+                            }
+                        }
+                        self.organizeState.completedSteps += 1
+                        self.organizeState.currentLabel = "已整理子仓: \(repoEntry.name)"
+                        self.organizeState.collectedSiteCount = result.count
+                        self.organizeState.subLogs = logs
+
+                        if rIdx < uniqueRepos.count {
+                            let (sub, nextEntry) = uniqueRepos[rIdx]
+                            group.addTask {
+                                let c = try? await self.loadConfig(sub: sub, overrideURL: nextEntry.url)
+                                return (nextEntry, c)
+                            }
+                            rIdx += 1
+                        }
+                    }
+                }
+            }
+
+            if Task.isCancelled { return }
+            Self.builtinDirectCmsSites.forEach { _ = addSite($0) }
+            if !result.isEmpty {
+                self.saveMergedSitePool(result)
+            }
+            self.organizeState.isRunning = false
+            self.organizeState.hasRun = true
+            self.organizeState.completedSteps = max(1, self.organizeState.totalSteps)
+            self.organizeState.currentLabel = "整理完成，共整合 \(result.count) 个去重可搜站点"
+            self.organizeState.collectedSiteCount = result.count
+            self.organizeState.failedSubs = failed
+            self.organizeState.subLogs = logs
+            self.organizeState.finishedAt = Date()
+        }
+    }
+
     func collectCachedHttpDirectSites(currentSites: [TvBoxSite]) -> [TvBoxSite] {
         var result: [TvBoxSite] = []
         var seen = Set<String>()
@@ -440,7 +675,7 @@ final class TvBoxRepository: ObservableObject {
                 result.append(s)
             }
         }
-        for sub in subscriptions {
+        for sub in subscriptions.sorted { (!isBuiltinSub($0)) && isBuiltinSub($1) } {
             let cfg: TvBoxParsedConfig?
             if let c = cachedConfig(for: sub.id) {
                 cfg = c
@@ -456,9 +691,9 @@ final class TvBoxRepository: ObservableObject {
                     }
                 }
             }
-            if result.count >= 1000 { break }
+            if result.count >= 2000 { break }
         }
-        return Array(result.prefix(1000))
+        return Array(result.prefix(2000))
     }
 
     func collectHttpDirectSites(currentSites: [TvBoxSite]) async -> [TvBoxSite] {
@@ -475,7 +710,7 @@ final class TvBoxRepository: ObservableObject {
                 result.append(s)
             }
         }
-        for sub in subscriptions {
+        for sub in subscriptions.sorted { (!isBuiltinSub($0)) && isBuiltinSub($1) } {
             let cfg: TvBoxParsedConfig?
             if let c = cachedConfig(for: sub.id) {
                 cfg = c
@@ -491,10 +726,10 @@ final class TvBoxRepository: ObservableObject {
                     }
                 }
             }
-            if result.count >= 1000 { break }
+            if result.count >= 2000 { break }
         }
         var multiRepoTargets: [(TvBoxSubscription, TvBoxRepoEntry)] = []
-        for sub in subscriptions {
+        for sub in subscriptions.sorted { (!isBuiltinSub($0)) && isBuiltinSub($1) } {
             if let cached = cachedConfig(for: sub.id), !cached.repos.isEmpty {
                 for r in cached.repos.prefix(6) { multiRepoTargets.append((sub, r)) }
             }
@@ -502,7 +737,7 @@ final class TvBoxRepository: ObservableObject {
         let uncachedSubs = subscriptions.filter { sub in
             sub.id != Self.builtinCmsDirectId && sub.url != "builtin://cms_direct" && cachedConfig(for: sub.id) == nil
         }
-        if !uncachedSubs.isEmpty && result.count < 1000 {
+        if !uncachedSubs.isEmpty && result.count < 2000 {
             let loadedPairs = await withTaskGroup(of: (TvBoxSubscription, TvBoxParsedConfig?)?.self) { group in
                 for sub in uncachedSubs {
                     group.addTask {
@@ -523,10 +758,10 @@ final class TvBoxRepository: ObservableObject {
                     if seen.insert(siteDedupKey(s)).inserted { result.append(s) }
                 }
                 for r in cfg.repos.prefix(6) { multiRepoTargets.append((sub, r)) }
-                if result.count >= 1000 { break }
+                if result.count >= 2000 { break }
             }
         }
-        if !multiRepoTargets.isEmpty && result.count < 1000 {
+        if !multiRepoTargets.isEmpty && result.count < 2000 {
             var seenRepoUrl = Set<String>()
             let uniqueRepos = multiRepoTargets.filter { seenRepoUrl.insert($0.1.url).inserted }.prefix(12)
             let innerConfigs = await withTaskGroup(of: TvBoxParsedConfig?.self) { group in
@@ -547,10 +782,10 @@ final class TvBoxRepository: ObservableObject {
                 for s in cfg.sites where s.isAnySupported && s.searchable {
                     if seen.insert(siteDedupKey(s)).inserted { result.append(s) }
                 }
-                if result.count >= 1000 { break }
+                if result.count >= 2000 { break }
             }
         }
-        return Array(result.prefix(1000))
+        return Array(result.prefix(2000))
     }
 
     func setSearchThreads(_ value: Int) {
@@ -571,7 +806,7 @@ final class TvBoxRepository: ObservableObject {
         threads: Int? = nil,
         onPartial: (@MainActor @Sendable ([VodItem]) -> Void)? = nil
     ) async -> [VodItem] {
-        let targets = Array(sites.filter { $0.isAnySupported && $0.searchable }.prefix(1000))
+        let targets = Array(sites.filter { $0.isAnySupported && $0.searchable }.prefix(2000))
         guard !targets.isEmpty else { return [] }
         let limit = max(16, min(32, threads ?? searchThreads))
         let normKw = normalizeSearchText(keyword)

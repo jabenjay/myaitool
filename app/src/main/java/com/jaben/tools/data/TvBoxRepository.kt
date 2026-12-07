@@ -31,6 +31,24 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+data class TvBoxOrganizeState(
+    val isRunning: Boolean = false,
+    val hasRun: Boolean = false,
+    val totalSteps: Int = 0,
+    val completedSteps: Int = 0,
+    val currentLabel: String = "",
+    val totalSubs: Int = 0,
+    val builtinSubCount: Int = 0,
+    val customSubCount: Int = 0,
+    val collectedSiteCount: Int = 0,
+    val failedSubs: List<String> = emptyList(),
+    val subLogs: List<String> = emptyList(),
+    val finishedAtMs: Long = 0L
+) {
+    val progress: Float
+        get() = if (totalSteps <= 0) 0f else (completedSteps.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
+}
+
 class TvBoxRepository(context: Context) {
 
     private val prefs = context.getSharedPreferences("jools_tvbox_repo", Context.MODE_PRIVATE)
@@ -141,6 +159,22 @@ class TvBoxRepository(context: Context) {
             TvBoxSubscription("builtin_zy", "采集接口大全 (zy)", "https://raw.githubusercontent.com/hd9211/Tvbox1/main/zy.json", isPreset = false),
             TvBoxSubscription("builtin_gao", "高天流云 (0821)", "https://raw.githubusercontent.com/gaotianliuyun/gao/master/0821.json", isPreset = false)
         )
+
+        private val organizeStateFlow = kotlinx.coroutines.flow.MutableStateFlow(TvBoxOrganizeState())
+        private val organizeScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+        @Volatile
+        private var organizeJob: kotlinx.coroutines.Job? = null
+    }
+
+    val organizeState: kotlinx.coroutines.flow.StateFlow<TvBoxOrganizeState>
+        get() = organizeStateFlow
+
+    private fun isBuiltinSub(sub: TvBoxSubscription): Boolean {
+        return sub.isPreset ||
+            sub.id == PRESET_FANTAIYING_ID ||
+            sub.id == BUILTIN_CMS_DIRECT_ID ||
+            sub.id.startsWith("builtin_") ||
+            DEFAULT_BUILTIN_SOURCES.any { it.id == sub.id || it.url == sub.url }
     }
 
     private fun ensureBuiltinSeeded(): List<TvBoxSubscription> {
@@ -175,7 +209,7 @@ class TvBoxRepository(context: Context) {
     fun getSubscriptions(): List<TvBoxSubscription> = ensureBuiltinSeeded()
 
     fun getActiveSubscriptionId(): String {
-        val subs = getSubscriptions()
+        val subs = getSubscriptions().sortedBy { if (isBuiltinSub(it)) 1 else 0 }
         val saved = prefs.getString(KEY_ACTIVE_SUB_ID, "").orEmpty()
         return subs.firstOrNull { it.id == saved }?.id
             ?: subs.firstOrNull { it.id == "builtin_gao" }?.id
@@ -402,6 +436,54 @@ class TvBoxRepository(context: Context) {
         }
     }
 
+
+    suspend fun refreshSingleSubscription(sub: TvBoxSubscription): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cfg = if (sub.id == BUILTIN_CMS_DIRECT_ID || sub.url == "builtin://cms_direct") {
+                TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
+            } else {
+                withTimeoutOrNull(20_000L) { loadConfig(sub) }
+                    ?: error("获取超时或解析失败")
+            }
+            val collected = mutableListOf<TvBoxSite>()
+            collected.addAll(cfg.sites.filter { it.isAnySupported && it.searchable })
+            if (cfg.repos.isNotEmpty()) {
+                val repoConfigs = coroutineScope {
+                    cfg.repos.take(30).map { r ->
+                        async {
+                            withTimeoutOrNull(15_000L) {
+                                runCatching { loadConfig(sub, overrideUrl = r.url) }.getOrNull()
+                            }
+                        }
+                    }.awaitAll()
+                }.filterNotNull()
+                repoConfigs.forEach { rc ->
+                    collected.addAll(rc.sites.filter { it.isAnySupported && it.searchable })
+                }
+            }
+            val existing = loadMergedSitePool()
+            val seen = mutableSetOf<String>()
+            val merged = mutableListOf<TvBoxSite>()
+            // 新刷新的站点优先放前面
+            for (s in collected) {
+                if (seen.add(siteDedupKey(s))) {
+                    val jarVal = s.jar.ifBlank { siteSpiderJarMap[s.key].orEmpty() }
+                    merged.add(if (s.jar.isBlank() && jarVal.isNotBlank()) s.copy(jar = jarVal) else s)
+                }
+            }
+            for (s in existing) {
+                if (seen.add(siteDedupKey(s))) {
+                    merged.add(s)
+                }
+            }
+            if (merged.isNotEmpty()) {
+                saveMergedSitePool(merged)
+            }
+            appendSearchLog("单个订阅更新完成: ${sub.name}, 可搜站点=${collected.size}, 总池=${merged.size}")
+            collected.size
+        }
+    }
+
     fun loadMergedSitePool(): List<TvBoxSite> {
         return runCatching {
             if (!mergedPoolFile.exists()) return emptyList()
@@ -468,19 +550,19 @@ class TvBoxRepository(context: Context) {
 
             // 1. 用户自定义订阅优先刷新并排在前面，确保不被内置源挤到队列末尾
             val subs = getSubscriptions()
-            val orderedSubs = subs.sortedBy { if (it.isPreset) 1 else 0 }
+            val orderedSubs = subs.sortedBy { if (isBuiltinSub(it)) 1 else 0 }
             val loadedSubConfigs = coroutineScope {
                 orderedSubs.map { sub ->
                     async {
                         val fresh = if (forceRefreshSubs && sub.id != BUILTIN_CMS_DIRECT_ID && sub.url != "builtin://cms_direct") {
-                            withTimeoutOrNull(8_000L) {
+                            withTimeoutOrNull(20_000L) {
                                 runCatching { loadConfig(sub) }.getOrNull()
                             }
                         } else null
                         val cfg = fresh ?: getCachedConfig(sub.id) ?: if (sub.id == BUILTIN_CMS_DIRECT_ID || sub.url == "builtin://cms_direct") {
                             TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
                         } else {
-                            withTimeoutOrNull(8_000L) { runCatching { loadConfig(sub) }.getOrNull() }
+                            withTimeoutOrNull(20_000L) { runCatching { loadConfig(sub) }.getOrNull() }
                         }
                         sub to cfg
                     }
@@ -498,11 +580,11 @@ class TvBoxRepository(context: Context) {
             // 2. 当前页站点与多仓子仓站点汇总
             currentSites.forEach { addSite(it) }
             if (multiRepoTargets.isNotEmpty()) {
-                val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(40)
+                val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(100)
                 coroutineScope {
                     uniqueRepos.map { (sub, repoEntry) ->
                         async {
-                            withTimeoutOrNull(8_000L) {
+                            withTimeoutOrNull(20_000L) {
                                 runCatching { loadConfig(sub, overrideUrl = repoEntry.url) }.getOrNull()
                             }
                         }
@@ -521,6 +603,160 @@ class TvBoxRepository(context: Context) {
             appendSearchLog("后台更新汇总全部订阅完成: 订阅=${subs.size}, 多仓子源=${multiRepoTargets.size}, 去重可搜站点=${result.size}")
             result
         }
+
+    fun startOrganizeAllSubscriptions(
+        currentSites: List<TvBoxSite> = emptyList(),
+        forceRestart: Boolean = false
+    ) {
+        if (organizeJob?.isActive == true && !forceRestart) return
+        if (forceRestart) {
+            organizeJob?.cancel()
+        }
+        organizeJob = organizeScope.launch {
+            val subs = getSubscriptions()
+            val orderedSubs = subs.sortedBy { if (isBuiltinSub(it)) 1 else 0 }
+            val builtinCount = orderedSubs.count { isBuiltinSub(it) }
+            val customCount = orderedSubs.size - builtinCount
+            val logs = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            val result = mutableListOf<TvBoxSite>()
+            val seenKeys = mutableSetOf<String>()
+            val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
+            val stateMutex = Mutex()
+
+            fun addSite(s: TvBoxSite) {
+                if (s.isAnySupported && s.searchable && seenKeys.add(siteDedupKey(s))) {
+                    val jarVal = s.jar.ifBlank { siteSpiderJarMap[s.key].orEmpty() }
+                    result.add(if (s.jar.isBlank() && jarVal.isNotBlank()) s.copy(jar = jarVal) else s)
+                }
+            }
+
+            currentSites.forEach { addSite(it) }
+
+            organizeStateFlow.value = TvBoxOrganizeState(
+                isRunning = true,
+                hasRun = true,
+                totalSteps = orderedSubs.size.coerceAtLeast(1),
+                completedSteps = 0,
+                currentLabel = "正在准备整理 ${orderedSubs.size} 个订阅源...",
+                totalSubs = orderedSubs.size,
+                builtinSubCount = builtinCount,
+                customSubCount = customCount,
+                collectedSiteCount = result.size,
+                failedSubs = emptyList(),
+                subLogs = emptyList(),
+                finishedAtMs = 0L
+            )
+
+            val subSem = Semaphore(4)
+            coroutineScope {
+                orderedSubs.map { sub ->
+                    async {
+                        subSem.withPermit {
+                            val isBuiltin = isBuiltinSub(sub)
+                            val tag = if (isBuiltin) "内置" else "自建"
+                            stateMutex.withLock {
+                                organizeStateFlow.value = organizeStateFlow.value.copy(
+                                    currentLabel = "正在获取[$tag]: ${sub.name}"
+                                )
+                            }
+                            val cfg = if (sub.id == BUILTIN_CMS_DIRECT_ID || sub.url == "builtin://cms_direct") {
+                                TvBoxParsedConfig(sites = BUILTIN_DIRECT_CMS_SITES)
+                            } else {
+                                withTimeoutOrNull(20_000L) {
+                                    runCatching { loadConfig(sub) }.getOrNull()
+                                } ?: getCachedConfig(sub.id)
+                            }
+                            stateMutex.withLock {
+                                if (cfg != null) {
+                                    var addedCount = 0
+                                    cfg.sites.forEach { s ->
+                                        val before = result.size
+                                        addSite(s)
+                                        if (result.size > before) addedCount++
+                                    }
+                                    cfg.repos.forEach { r -> multiRepoTargets.add(sub to r) }
+                                    val searchableInCfg = cfg.sites.count { it.isAnySupported && it.searchable }
+                                    val repoNote = if (cfg.repos.isNotEmpty()) " (+${cfg.repos.size} 子仓)" else ""
+                                    logs.add("[$tag] ${sub.name} · 共${searchableInCfg}站，新增${addedCount}站$repoNote")
+                                } else {
+                                    failed.add(sub.name)
+                                    logs.add("[失败] [$tag] ${sub.name} · 获取超时或解析失败")
+                                }
+                                val cur = organizeStateFlow.value
+                                organizeStateFlow.value = cur.copy(
+                                    completedSteps = cur.completedSteps + 1,
+                                    collectedSiteCount = result.size,
+                                    failedSubs = failed.toList(),
+                                    subLogs = logs.toList()
+                                )
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            val uniqueRepos = multiRepoTargets.distinctBy { it.second.url }.take(100)
+            if (uniqueRepos.isNotEmpty()) {
+                stateMutex.withLock {
+                    val cur = organizeStateFlow.value
+                    organizeStateFlow.value = cur.copy(
+                        totalSteps = cur.totalSteps + uniqueRepos.size,
+                        currentLabel = "正在整理 ${uniqueRepos.size} 个多仓子源..."
+                    )
+                }
+                val repoSem = Semaphore(6)
+                coroutineScope {
+                    uniqueRepos.map { (sub, repoEntry) ->
+                        async {
+                            repoSem.withPermit {
+                                val cfg = withTimeoutOrNull(20_000L) {
+                                    runCatching { loadConfig(sub, overrideUrl = repoEntry.url) }.getOrNull()
+                                }
+                                stateMutex.withLock {
+                                    if (cfg != null) {
+                                        var addedCount = 0
+                                        cfg.sites.forEach { s ->
+                                            val before = result.size
+                                            addSite(s)
+                                            if (result.size > before) addedCount++
+                                        }
+                                        if (addedCount > 0) {
+                                            logs.add("[子仓] ${repoEntry.name} · 新增${addedCount}站")
+                                        }
+                                    }
+                                    val cur = organizeStateFlow.value
+                                    organizeStateFlow.value = cur.copy(
+                                        completedSteps = cur.completedSteps + 1,
+                                        currentLabel = "已整理子仓: ${repoEntry.name}",
+                                        collectedSiteCount = result.size,
+                                        subLogs = logs.toList()
+                                    )
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+
+            BUILTIN_DIRECT_CMS_SITES.forEach { addSite(it) }
+            if (result.isNotEmpty()) {
+                saveMergedSitePool(result)
+            }
+            appendSearchLog("手动整理全部订阅完成: 订阅=${subs.size}(自建=$customCount), 多仓子源=${uniqueRepos.size}, 去重可搜站点=${result.size}")
+            val finalCur = organizeStateFlow.value
+            organizeStateFlow.value = finalCur.copy(
+                isRunning = false,
+                hasRun = true,
+                completedSteps = finalCur.totalSteps.coerceAtLeast(1),
+                currentLabel = "整理完成，共整合 ${result.size} 个去重可搜站点",
+                collectedSiteCount = result.size,
+                failedSubs = failed.toList(),
+                subLogs = logs.toList(),
+                finishedAtMs = System.currentTimeMillis()
+            )
+        }
+    }
 
     suspend fun collectHttpDirectSites(currentSites: List<TvBoxSite>): List<TvBoxSite> = withContext(Dispatchers.IO) {
         val result = mutableListOf<TvBoxSite>()
@@ -549,7 +785,7 @@ class TvBoxRepository(context: Context) {
                     result.add(s)
                 }
             }
-            if (result.size >= 1000) break
+            if (result.size >= 2000) break
         }
         val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
         for (sub in subs) {
@@ -583,7 +819,7 @@ class TvBoxRepository(context: Context) {
                     if (seenKeys.add(siteDedupKey(s))) result.add(s)
                 }
                 cfg.repos.take(6).forEach { r -> multiRepoTargets.add(sub to r) }
-                if (result.size >= 1000) break
+                if (result.size >= 2000) break
             }
         }
         if (multiRepoTargets.isNotEmpty() && result.size < 1000) {
@@ -609,10 +845,10 @@ class TvBoxRepository(context: Context) {
                 cfg.sites.filter { it.isAnySupported && it.searchable }.forEach { s ->
                     if (seenKeys.add(siteDedupKey(s))) result.add(s)
                 }
-                if (result.size >= 1000) break
+                if (result.size >= 2000) break
             }
         }
-        val finalSites = result.take(1000)
+        val finalSites = result.take(2000)
         appendSearchLog("collectSites: current=${currentSites.size}, subs=${subs.size}, uncached=${uncachedSubs.size}, multiRepo=${multiRepoTargets.size} -> 收集=${finalSites.size}")
         finalSites
     }
@@ -1182,11 +1418,11 @@ class TvBoxRepository(context: Context) {
                     val hay = "${st.name} ${st.api}".lowercase(Locale.ROOT)
                     if (cloudHints.any { hay.contains(it) }) 1 else 0
                 }
-                .take(150)
+                .take(250)
         } else emptyList()
         val headHttp = httpAndRuleTargets.take(40)
         val tailHttp = httpAndRuleTargets.drop(40)
-        val targets = (headHttp + jarTargets + tailHttp).take(1000)
+        val targets = (headHttp + jarTargets + tailHttp).take(2000)
         val effectiveThreads = threads.coerceIn(16, 32)
         appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=$effectiveThreads")
         if (targets.isEmpty()) return@withContext emptyList()

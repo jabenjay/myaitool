@@ -85,6 +85,7 @@ struct TvBoxView: View {
     @State private var showDanmakuSearchSheet = false
     @State private var showDanmakuStyleSheet = false
     @State private var showEpisodeDownloadSheet = false
+    @State private var showOrganizeSheet = false
     @State private var sessionActiveDownloadIds: Set<String> = []
     @State private var autoSwitchAttemptsById: [String: Int] = [:]
     @State private var activeAutoSwitchIds: Set<String> = []
@@ -628,6 +629,85 @@ struct TvBoxView: View {
         }
     }
 
+    @ViewBuilder
+    private var organizeSourcesSheet: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 14) {
+                let st = repo.organizeState
+                let pct = Int((st.progress * 100.0).rounded())
+                VStack(alignment: .leading, spacing: 8) {
+                    ProgressView(value: st.progress)
+                    HStack {
+                        Text("进度 \(st.completedSteps)/\(st.totalSteps)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(pct)%")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.accentColor)
+                            .lineLimit(1)
+                    }
+                    Text(st.currentLabel.isEmpty ? "准备整理内置与自建订阅源..." : st.currentLabel)
+                        .font(.subheadline)
+                        .lineLimit(2)
+                    Text("内置 \(st.builtinSubCount) · 自建 \(st.customSubCount) · 已整合 \(st.collectedSiteCount) 站点")
+                        .font(.caption)
+                        .foregroundColor(.accentColor)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal)
+                .padding(.top, 8)
+
+                if !st.subLogs.isEmpty {
+                    List(Array(st.subLogs.reversed().enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.caption)
+                            .foregroundColor(line.hasPrefix("[失败]") ? .red : .secondary)
+                    }
+                    .listStyle(.plain)
+                } else {
+                    Spacer()
+                }
+
+                HStack(spacing: 12) {
+                    if st.isRunning {
+                        Button {
+                            showOrganizeSheet = false
+                            showToast("已最小化，正在后台继续整理")
+                        } label: {
+                            Text("最小化")
+                                .frame(maxWidth: .infinity)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        Button {
+                            repo.startOrganizeAllSubscriptions(currentSites: parsedConfig?.sites ?? [], forceRestart: true)
+                        } label: {
+                            Text("重新整理")
+                                .frame(maxWidth: .infinity)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button {
+                            showOrganizeSheet = false
+                        } label: {
+                            Text("完成")
+                                .frame(maxWidth: .infinity)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle(repo.organizeState.isRunning ? "正在整理全部影视源" : "影视源整理")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         if selectedDetail != nil {
@@ -716,6 +796,16 @@ struct TvBoxView: View {
                 let combined = (fullscreenSourceCandidates + liveMatches).filter { seen.insert("\($0.siteKey)_\($0.vodId)").inserted }
                 fullscreenSourceCandidates = sortSourceCandidatesBySpeed(combined)
             }
+        }
+        .onChange(of: repo.organizeState.finishedAt) { finished in
+            guard finished != nil else { return }
+            for st in repo.loadMergedSitePool() {
+                knownSitesByKey[st.key] = st
+                knownSitesByApi[st.effectiveApi] = st
+            }
+        }
+        .sheet(isPresented: $showOrganizeSheet) {
+            organizeSourcesSheet
         }
             .onAppear(perform: handleOnAppear)
             .onDisappear(perform: handleOnDisappear)
@@ -1312,7 +1402,25 @@ struct TvBoxView: View {
 
                         Button("搜索") { performSearch() }
                             .buttonStyle(.borderedProminent)
+                            .lineLimit(1)
                             .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        Button {
+                            if !repo.organizeState.isRunning && !repo.organizeState.hasRun {
+                                repo.startOrganizeAllSubscriptions(currentSites: parsedConfig?.sites ?? [])
+                            }
+                            showOrganizeSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                if repo.organizeState.isRunning {
+                                    ProgressView()
+                                        .scaleEffect(0.7)
+                                }
+                                Text(repo.organizeState.isRunning ? "整理中" : "整理")
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.bordered)
                     }
                     if showTvSearchHistory && !tvSearchHistory.isEmpty {
                         ScrollView {
@@ -4168,6 +4276,8 @@ private struct TvBoxSettingsSheet: View {
     @State private var showCloudDriveLogin = false
     @State private var cloudLoggedCount = TvBoxCloudDriveAuthManager.shared.loggedInCount()
     @State private var maxConcurrentDownloads = BrowserDownloadManager.shared.maxConcurrentDownloads
+    @State private var updatingSubIds: Set<String> = []
+    @State private var subUpdateNotes: [String: String] = [:]
 
     var body: some View {
         NavigationStack {
@@ -4181,6 +4291,43 @@ private struct TvBoxSettingsSheet: View {
                 .padding(.horizontal)
 
                 if tab == 0 {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("长按条目可拖动排序")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                            if repo.organizeState.isRunning {
+                                Text("全部更新中 \(repo.organizeState.completedSteps)/\(repo.organizeState.totalSteps) · 已整合 \(repo.organizeState.collectedSiteCount) 站")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.accentColor)
+                                    .lineLimit(1)
+                            } else if repo.organizeState.hasRun {
+                                Text("上次整理：共 \(repo.organizeState.collectedSiteCount) 个可搜站点")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            repo.startOrganizeAllSubscriptions(forceRestart: true)
+                        } label: {
+                            HStack(spacing: 4) {
+                                if repo.organizeState.isRunning {
+                                    ProgressView()
+                                        .scaleEffect(0.65)
+                                }
+                                Text(repo.organizeState.isRunning ? "更新中" : "全部更新")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(repo.organizeState.isRunning)
+                    }
+                    .padding(.horizontal)
+
                     List {
                         ForEach(repo.subscriptions) { sub in
                             HStack(spacing: 10) {
@@ -4191,6 +4338,12 @@ private struct TvBoxSettingsSheet: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(sub.name).font(.system(size: 14, weight: .semibold)).foregroundColor(.primary)
                                             Text(sub.url).font(.system(size: 11.5)).foregroundColor(.secondary).lineLimit(1)
+                                            if let note = subUpdateNotes[sub.id] {
+                                                Text(note)
+                                                    .font(.system(size: 11))
+                                                    .foregroundColor(note.contains("失败") ? .red : .accentColor)
+                                                    .lineLimit(1)
+                                            }
                                         }
                                         Spacer()
                                         if sub.id == repo.activeSubscriptionId {
@@ -4200,6 +4353,39 @@ private struct TvBoxSettingsSheet: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+
+                                let isRowUpdating = updatingSubIds.contains(sub.id)
+                                Button {
+                                    guard !isRowUpdating else { return }
+                                    updatingSubIds.insert(sub.id)
+                                    subUpdateNotes[sub.id] = "正在更新..."
+                                    Task {
+                                        let res = await repo.refreshSingleSubscription(sub)
+                                        updatingSubIds.remove(sub.id)
+                                        switch res {
+                                        case .success(let cnt):
+                                            subUpdateNotes[sub.id] = "已更新 · \(cnt) 站"
+                                            if sub.id == repo.activeSubscriptionId {
+                                                onSelectSub(sub)
+                                            }
+                                        case .failure:
+                                            subUpdateNotes[sub.id] = "更新失败，请检查地址或网络"
+                                        }
+                                    }
+                                } label: {
+                                    if isRowUpdating {
+                                        ProgressView()
+                                            .scaleEffect(0.7)
+                                    } else {
+                                        Text("更新")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundColor(.accentColor)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(isRowUpdating)
 
                                 if !sub.isPreset {
                                     Button {
@@ -4463,6 +4649,7 @@ private struct TvBoxSettingsSheet: View {
                                         let sub = repo.addSubscription(name: draftName, url: draftURL)
                                         onSelectSub(sub)
                                     }
+                                    Task { _ = await repo.syncMergedSitePoolInBackground(forceRefreshSubs: true) }
                                 } else {
                                     if let eid {
                                         danmakuMgr.updateCustomSource(eid, name: draftName, url: draftURL)

@@ -1,3 +1,3 @@
-# iOS 更新日志 (v365)
+# iOS 更新日志 (v367)
 
-- 修复 `TvBoxRepository.swift` 中 `syncMergedSitePoolInBackground` 并发任务闭包内调用 `@MainActor` 方法 `cachedConfig(for:)` 及在 `??` 操作符内使用 `await` 导致的 Swift 编译报错。
+- 在「影视源与弹幕源管理 -> 影视源」列表顶部新增 **「全部更新」** 按钮（实时显示更新进度并同步整合全部站点至搜索池），并在每一条订阅源右侧新增单独的 **「更新」** 按钮及单条更新状态提示。

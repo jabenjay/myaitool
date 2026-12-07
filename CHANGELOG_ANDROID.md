@@ -1,3 +1,3 @@
-# Android 更新日志 (v364)
+# Android 更新日志 (v367)
 
-- 修复 `TvBoxRepository.kt` 中 `TvBoxSubscription` 属性名引用错误（`isBuiltIn` 修正为 `isPreset`），解决 Release APK 编译失败问题。
+- 在「影视源与弹幕源管理 -> 影视源」列表顶部新增 **「全部更新」** 按钮（实时显示更新进度并同步整合全部站点至搜索池），并在每一条订阅源右侧新增单独的 **「更新」** 按钮及单条更新状态提示。
