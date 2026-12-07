@@ -379,8 +379,15 @@ class TvBoxSpiderManager(
             // Init.init 必须在主线程执行（避免插件内部创建 Handler/WebView 时因无 Looper 崩溃）
             withContext(Dispatchers.Main) {
                 runCatching {
+                    val act = com.jaben.tools.JoolsApplication.currentActivityRef?.get()
+                    val initCtx: Context = act ?: appContext
                     val initCls = loader.loadClass("com.github.catvod.spider.Init")
-                    initCls.getMethod("init", Context::class.java).invoke(null, appContext)
+                    initCls.getMethod("init", Context::class.java).invoke(null, initCtx)
+                    if (act != null) {
+                        runCatching {
+                            initCls.getMethod("setActivity", android.app.Activity::class.java).invoke(null, act)
+                        }
+                    }
                 }
             }
             onLog?.invoke("[JAR-OK] 加载成功: $url (${sizeBytes / 1024}KB)")

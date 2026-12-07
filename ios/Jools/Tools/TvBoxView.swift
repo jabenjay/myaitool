@@ -79,6 +79,7 @@ struct TvBoxView: View {
     @State private var isLoadingDanmaku = false
 
     @State private var showSettingsSheet = false
+    @State private var showHomeCloudDriveSheet = false
     @State private var showHistorySheet = false
     @State private var showDownloadsSheet = false
     @State private var showDanmakuSearchSheet = false
@@ -911,7 +912,10 @@ struct TvBoxView: View {
             .fullScreenCover(isPresented: $isFullscreen) {
                 fullscreenCoverView
             }
-            .sheet(isPresented: $showSettingsSheet) {
+            .sheet(isPresented: $showHomeCloudDriveSheet) {
+            TvBoxCloudDriveLoginSheet {}
+        }
+        .sheet(isPresented: $showSettingsSheet) {
                 TvBoxSettingsSheet(
                     repo: repo,
                     danmakuMgr: danmakuMgr,
@@ -3233,7 +3237,34 @@ struct TvBoxView: View {
                         selectedDetail = fallbackDetail
                         playEpisode(detail: fallbackDetail, lineIdx: resumeLine, epIdx: resumeEp, seekSec: resumeSec)
                     } else {
-                        alertMessage = "该站点暂不可用，请切换其他片源"
+                        let vName = item.vodName
+                        let isCloudConfig = site.name.contains("云盘") ||
+                            site.name.contains("配置") ||
+                            site.api.lowercased().contains("config") ||
+                            vName.contains("网盘") ||
+                            vName.contains("登入") ||
+                            vName.lowercased().contains("cookie") ||
+                            vName.lowercased().contains("token") ||
+                            vName.contains("清除")
+                        if isCloudConfig {
+                            if vName.contains("清除") && (vName.contains("阿里") || vName.contains("阿狸")) {
+                                TvBoxCloudDriveAuthManager.shared.clearCredential(.ali)
+                                alertMessage = "已清除阿里网盘登录凭证"
+                            } else if vName.contains("清除") && vName.contains("夸") {
+                                TvBoxCloudDriveAuthManager.shared.clearCredential(.quark)
+                                alertMessage = "已清除夸克网盘登录凭证"
+                            } else if vName.contains("清除") && (vName.contains("优") || vName.uppercased().contains("UC")) {
+                                TvBoxCloudDriveAuthManager.shared.clearCredential(.uc)
+                                alertMessage = "已清除UC网盘登录凭证"
+                            } else if vName.contains("清除") && (vName.contains("百") || vName.contains("嘟")) {
+                                TvBoxCloudDriveAuthManager.shared.clearCredential(.baidu)
+                                alertMessage = "已清除百度网盘登录凭证"
+                            } else {
+                                showHomeCloudDriveSheet = true
+                            }
+                        } else {
+                            alertMessage = "该站点暂不可用，请切换其他片源"
+                        }
                     }
                 }
             }

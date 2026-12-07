@@ -894,6 +894,7 @@ fun TvBoxScreen(
 
     // 弹窗状态
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showHomeCloudDriveDialog by remember { mutableStateOf(false) }
     var tvSearchThreads by remember { mutableIntStateOf(repo.getSearchThreads()) }
     var tvDownloadThreads by remember { mutableIntStateOf(repo.getDownloadThreads()) }
     var tvShowInGallery by remember { mutableStateOf(repo.getShowDownloadedInGallery()) }
@@ -1665,9 +1666,36 @@ fun TvBoxScreen(
                     }
                 }
                 isLoadingDetail = false
+                val isCloudConfigItem = site.name.contains("云盘") ||
+                    site.name.contains("配置") ||
+                    site.api.contains("Config", ignoreCase = true) ||
+                    item.vodName.contains("网盘") ||
+                    item.vodName.contains("登入") ||
+                    item.vodName.contains("Cookie", ignoreCase = true) ||
+                    item.vodName.contains("token", ignoreCase = true) ||
+                    item.vodName.contains("清除")
                 if (detail != null) {
                     selectedDetail = detail
                     playEpisode(detail, resumeLine, resumeEp, resumePosMs)
+                } else if (isCloudConfigItem) {
+                    val vName = item.vodName
+                    val clearedDrive = when {
+                        vName.contains("清除") && (vName.contains("阿里") || vName.contains("阿狸")) ->
+                            com.jaben.tools.data.CloudDriveType.ALI
+                        vName.contains("清除") && vName.contains("夸") ->
+                            com.jaben.tools.data.CloudDriveType.QUARK
+                        vName.contains("清除") && (vName.contains("优") || vName.contains("UC", ignoreCase = true)) ->
+                            com.jaben.tools.data.CloudDriveType.UC
+                        vName.contains("清除") && (vName.contains("百") || vName.contains("嘟")) ->
+                            com.jaben.tools.data.CloudDriveType.BAIDU
+                        else -> null
+                    }
+                    if (clearedDrive != null) {
+                        com.jaben.tools.data.TvBoxCloudDriveAuthManager.clearCredential(context, clearedDrive)
+                        Toast.makeText(context, "已清除${clearedDrive.displayName}登录凭证", Toast.LENGTH_SHORT).show()
+                    } else {
+                        showHomeCloudDriveDialog = true
+                    }
                 } else {
                     Toast.makeText(context, lastErr?.message ?: "该站点暂不可用，请切换其他片源", Toast.LENGTH_SHORT).show()
                 }
@@ -3958,6 +3986,15 @@ fun TvBoxScreen(
                         Text("关闭", maxLines = 1)
                     }
                 }
+            }
+        )
+    }
+
+    if (showHomeCloudDriveDialog) {
+        TvBoxCloudDriveLoginDialog(
+            onDismiss = { showHomeCloudDriveDialog = false },
+            onCredentialChanged = {
+                repo.clearSpiderInstances()
             }
         )
     }
