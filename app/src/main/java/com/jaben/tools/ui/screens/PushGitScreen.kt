@@ -61,6 +61,7 @@ import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.ManageSearch
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -2719,6 +2720,7 @@ private fun RepoBrowserEditorDialog(
     }
 
     var isUploadingFiles by remember { mutableStateOf(false) }
+    var isDownloadingDir by remember { mutableStateOf(false) }
     val uploadRepoFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -2897,6 +2899,53 @@ private fun RepoBrowserEditorDialog(
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         if (editingPath == null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !isLoading && !isDownloadingDir && items.isNotEmpty()) {
+                                        isDownloadingDir = true
+                                        scope.launch {
+                                            engine.downloadRepoDirectoryZip(pat, repo, branch, currentPath)
+                                                .onSuccess { (zipName, zipBytes) ->
+                                                    val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                        OutputStorageHelper.saveStream(
+                                                            context = context,
+                                                            subFolder = OutputStorageHelper.SUB_FILES,
+                                                            fileName = zipName,
+                                                            mimeType = "application/zip",
+                                                            inputStream = ByteArrayInputStream(zipBytes)
+                                                        )
+                                                    }
+                                                    if (saved != null) {
+                                                        val disp = OutputStorageHelper.getDisplayPath(context, OutputStorageHelper.SUB_FILES)
+                                                        Toast.makeText(context, "已打包保存至 $disp/$zipName", Toast.LENGTH_LONG).show()
+                                                    } else {
+                                                        Toast.makeText(context, "保存压缩包失败", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                                .onFailure { err ->
+                                                    Toast.makeText(context, err.message ?: "打包下载失败", Toast.LENGTH_LONG).show()
+                                                }
+                                            isDownloadingDir = false
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isDownloadingDir) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.Download,
+                                        contentDescription = "打包下载当前目录",
+                                        tint = if (!isLoading && items.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(28.dp)

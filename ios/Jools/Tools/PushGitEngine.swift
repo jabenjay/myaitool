@@ -643,6 +643,133 @@ final class PushGitEngine: ObservableObject {
         _ = try await apiRequest(method: "PUT", urlStr: "https://api.github.com/repos/\(repo)/contents/\(encodedPath)", pat: pat, body: body)
     }
 
+    func downloadRepoDirectoryZip(_ pat: String, repo: String, branch: String, dirPath: String) async throws -> (fileName: String, data: Data) {
+        let cleanBranch = branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "main" : branch
+        let encodedBranch = cleanBranch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanBranch
+        guard let url = URL(string: "https://api.github.com/repos/\(repo)/zipball/\(encodedBranch)") else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "无效的仓库地址"])
+        }
+        var req = URLRequest(url: url, timeoutInterval: 120)
+        req.setValue("Bearer \(pat.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Jools-PushGit/1.0", forHTTPHeaderField: "User-Agent")
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 25
+        cfg.timeoutIntervalForResource = 120
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+
+        let (zipData, resp) = try await session.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(code) else {
+            throw NSError(domain: "PushGit", code: code, userInfo: [NSLocalizedDescriptionKey: "下载仓库压缩包失败 (HTTP \(code))"])
+        }
+
+        let bytes = [UInt8](zipData)
+        guard bytes.count >= 22 else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "压缩包格式无效"])
+        }
+
+        var eocdOffset = -1
+        let minOffset = max(0, bytes.count - 65557)
+        for i in stride(from: bytes.count - 22, through: minOffset, by: -1) {
+            if bytes[i] == 0x50 && bytes[i+1] == 0x4B && bytes[i+2] == 0x05 && bytes[i+3] == 0x06 {
+                eocdOffset = i
+                break
+            }
+        }
+        guard eocdOffset >= 0 else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "解析压缩包目录失败"])
+        }
+
+        func u16(_ o: Int) -> UInt16 { UInt16(bytes[o]) | (UInt16(bytes[o+1]) << 8) }
+        func u32(_ o: Int) -> UInt32 {
+            UInt32(bytes[o]) | (UInt32(bytes[o+1]) << 8) | (UInt32(bytes[o+2]) << 16) | (UInt32(bytes[o+3]) << 24)
+        }
+
+        let cdOffset = Int(u32(eocdOffset + 16))
+        let totalEntries = Int(u16(eocdOffset + 10))
+        var cursor = cdOffset
+        let cleanDir = dirPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let targetPrefix = cleanDir.isEmpty ? "" : "\(cleanDir)/"
+        var packedEntries: [(name: String, data: Data)] = []
+
+        for _ in 0..<totalEntries {
+            guard cursor + 46 <= bytes.count,
+                  bytes[cursor] == 0x50, bytes[cursor+1] == 0x4B, bytes[cursor+2] == 0x01, bytes[cursor+3] == 0x02 else { break }
+            let method = u16(cursor + 10)
+            let compSize = Int(u32(cursor + 20))
+            let uncompSize = Int(u32(cursor + 24))
+            let nameLen = Int(u16(cursor + 28))
+            let extraLen = Int(u16(cursor + 30))
+            let commentLen = Int(u16(cursor + 32))
+            let localOff = Int(u32(cursor + 42))
+
+            let nameStart = cursor + 46
+            guard nameStart + nameLen <= bytes.count else { break }
+            let name = String(data: Data(bytes[nameStart..<(nameStart + nameLen)]), encoding: .utf8) ?? ""
+            cursor = nameStart + nameLen + extraLen + commentLen
+
+            if name.isEmpty || name.hasSuffix("/") { continue }
+            guard let slashIdx = name.firstIndex(of: "/") else { continue }
+            let relFromRepo = String(name[name.index(after: slashIdx)...])
+            if relFromRepo.isEmpty { continue }
+
+            let relOut: String
+            if targetPrefix.isEmpty {
+                relOut = relFromRepo
+            } else if relFromRepo.hasPrefix(targetPrefix) {
+                relOut = String(relFromRepo.dropFirst(targetPrefix.count))
+            } else {
+                continue
+            }
+            if relOut.isEmpty { continue }
+
+            guard localOff + 30 <= bytes.count,
+                  bytes[localOff] == 0x50, bytes[localOff+1] == 0x4B, bytes[localOff+2] == 0x03, bytes[localOff+3] == 0x04 else { continue }
+            let lNameLen = Int(u16(localOff + 26))
+            let lExtraLen = Int(u16(localOff + 28))
+            let dataStart = localOff + 30 + lNameLen + lExtraLen
+            guard dataStart + compSize <= bytes.count else { continue }
+            let compSlice = Data(bytes[dataStart..<(dataStart + compSize)])
+
+            var outData: Data? = nil
+            if method == 0 {
+                outData = compSlice
+            } else if method == 8 {
+                if uncompSize == 0 {
+                    outData = Data()
+                } else {
+                    let dstCap = max(uncompSize, compSize * 4, 65536)
+                    var dst = [UInt8](repeating: 0, count: dstCap)
+                    let decoded = compSlice.withUnsafeBytes { srcPtr -> Int in
+                        guard let base = srcPtr.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                        return compression_decode_buffer(&dst, dstCap, base, compSlice.count, nil, COMPRESSION_ZLIB)
+                    }
+                    if decoded > 0 { outData = Data(dst[0..<decoded]) }
+                }
+            }
+            if let d = outData {
+                packedEntries.append((name: relOut, data: d))
+            }
+        }
+
+        guard !packedEntries.isEmpty else {
+            throw NSError(domain: "PushGit", code: -1, userInfo: [NSLocalizedDescriptionKey: "当前目录为空，无可打包文件"])
+        }
+
+        let tmpUrl = FileManager.default.temporaryDirectory.appendingPathComponent("pushgit_dir_\(UUID().uuidString).zip")
+        defer { try? FileManager.default.removeItem(at: tmpUrl) }
+        try SimpleZipArchive.createZip(entries: packedEntries, to: tmpUrl)
+        let outZipData = try Data(contentsOf: tmpUrl)
+
+        let rawBase = cleanDir.isEmpty ? (repo.split(separator: "/").last.map(String.init) ?? "repo") : (cleanDir.split(separator: "/").last.map(String.init) ?? "folder")
+        let safeBase = rawBase.replacingOccurrences(of: "/", with: "_")
+        let safeBranch = cleanBranch.replacingOccurrences(of: "/", with: "_")
+        return ("\(safeBase)_\(safeBranch).zip", outZipData)
+    }
+
     func renameRepoEntry(_ pat: String, repo: String, branch: String, oldPath: String, newPath: String, isDir: Bool) async throws {
         let cleanBranch = branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "main" : branch
         let cleanOld = oldPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))

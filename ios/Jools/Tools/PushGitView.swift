@@ -1361,6 +1361,8 @@ struct RepoBrowserEditorSheet: View {
     @State private var renameTarget: RepoContentItem? = nil
     @State private var renameInput = ""
     @State private var isRenaming = false
+    @State private var isDownloadingDir = false
+    @State private var downloadedDirZipURL: URL? = nil
 
     var body: some View {
         NavigationStack {
@@ -1599,6 +1601,33 @@ struct RepoBrowserEditorSheet: View {
                     ToolbarItem(placement: .primaryAction) {
                         HStack(spacing: 10) {
                             Button {
+                                isDownloadingDir = true
+                                Task {
+                                    do {
+                                        let (fileName, data) = try await engine.downloadRepoDirectoryZip(pat, repo: repo, branch: branch, dirPath: currentPath)
+                                        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+                                        try data.write(to: outURL, options: .atomic)
+                                        await MainActor.run {
+                                            isDownloadingDir = false
+                                            downloadedDirZipURL = outURL
+                                        }
+                                    } catch {
+                                        await MainActor.run {
+                                            isDownloadingDir = false
+                                            copyToast = "打包下载失败: \(error.localizedDescription)"
+                                        }
+                                    }
+                                }
+                            } label: {
+                                if isDownloadingDir {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "arrow.down.circle")
+                                        .font(.system(size: 15))
+                                }
+                            }
+                            .disabled(isLoading || isDownloadingDir || items.isEmpty)
+                            Button {
                                 showUploadImporter = true
                             } label: {
                                 if isUploadingFiles {
@@ -1618,6 +1647,34 @@ struct RepoBrowserEditorSheet: View {
                             .disabled(isLoading)
                         }
                     }
+                }
+            }
+            .sheet(isPresented: Binding(get: { downloadedDirZipURL != nil }, set: { if !$0 { downloadedDirZipURL = nil } })) {
+                if let zUrl = downloadedDirZipURL {
+                    NavigationStack {
+                        VStack(spacing: 16) {
+                            Image(systemName: "doc.zipper")
+                                .font(.system(size: 42))
+                                .foregroundColor(.accentColor)
+                            Text(zUrl.lastPathComponent)
+                                .font(.system(size: 15, weight: .semibold))
+                            ShareLink(item: zUrl) {
+                                Label("保存 / 分享压缩包", systemImage: "square.and.arrow.up")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .padding(.horizontal, 24)
+                        }
+                        .padding()
+                        .navigationTitle("目录打包完成")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { downloadedDirZipURL = nil }
+                            }
+                        }
+                    }
+                    .presentationDetents([.medium])
                 }
             }
             .fileImporter(

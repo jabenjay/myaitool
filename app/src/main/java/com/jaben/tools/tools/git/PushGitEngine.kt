@@ -1182,6 +1182,107 @@ class PushGitEngine(private val context: Context) {
         }
     }
 
+    suspend fun downloadRepoDirectoryZip(
+        pat: String,
+        ownerRepoInput: String,
+        branch: String,
+        dirPath: String
+    ): Result<Pair<String, ByteArray>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val repo = parseOwnerRepo(ownerRepoInput)
+            val cleanBranch = branch.trim().ifBlank { "main" }
+            val encodedBranch = java.net.URLEncoder.encode(cleanBranch, "UTF-8").replace("+", "%20")
+            var currentUrl = "https://api.github.com/repos/$repo/zipball/$encodedBranch"
+            var rawZipBytes: ByteArray? = null
+            for (hop in 0 until 6) {
+                val u = URL(currentUrl)
+                val conn = (u.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 20000
+                    readTimeout = 120000
+                    setRequestProperty("User-Agent", "Jools-PushGit/1.0")
+                    val host = u.host.lowercase()
+                    if (host.endsWith("github.com") && !host.contains("codeload")) {
+                        setRequestProperty("Accept", "application/vnd.github+json")
+                        setRequestProperty("Authorization", "Bearer ${pat.trim()}")
+                    }
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location")
+                            ?: throw IllegalStateException("下载重定向地址缺失")
+                        currentUrl = URL(u, loc).toString()
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                        throw IllegalStateException("下载压缩包失败 (HTTP $code): ${err.take(120)}")
+                    }
+                    rawZipBytes = conn.inputStream.use { it.readBytes() }
+                    break
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            val zipData = rawZipBytes ?: throw IllegalStateException("下载重定向次数过多")
+
+            val cleanDir = dirPath.trim().trim('/')
+            val targetPrefix = if (cleanDir.isEmpty()) "" else "$cleanDir/"
+            val outBaos = java.io.ByteArrayOutputStream()
+            var fileCount = 0
+            java.util.zip.ZipOutputStream(outBaos).use { zos ->
+                ZipInputStream(java.io.ByteArrayInputStream(zipData)).use { zis ->
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        if (entry.isDirectory) {
+                            zis.closeEntry()
+                            continue
+                        }
+                        val fullName = entry.name.replace("\\", "/")
+                        val slashIdx = fullName.indexOf('/')
+                        if (slashIdx < 0 || slashIdx + 1 >= fullName.length) {
+                            zis.closeEntry()
+                            continue
+                        }
+                        val relFromRepo = fullName.substring(slashIdx + 1)
+                        val relOut = if (targetPrefix.isEmpty()) {
+                            relFromRepo
+                        } else if (relFromRepo.startsWith(targetPrefix)) {
+                            relFromRepo.removePrefix(targetPrefix)
+                        } else {
+                            zis.closeEntry()
+                            continue
+                        }
+                        if (relOut.isBlank()) {
+                            zis.closeEntry()
+                            continue
+                        }
+                        zos.putNextEntry(java.util.zip.ZipEntry(relOut))
+                        while (true) {
+                            val r = zis.read(buf)
+                            if (r <= 0) break
+                            zos.write(buf, 0, r)
+                        }
+                        zos.closeEntry()
+                        zis.closeEntry()
+                        fileCount++
+                    }
+                }
+            }
+            if (fileCount == 0) {
+                throw IllegalStateException("当前目录为空，无可打包文件")
+            }
+            val baseName = (if (cleanDir.isEmpty()) repo.substringAfter('/') else cleanDir.substringAfterLast('/'))
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .ifBlank { "repo" }
+            val safeBranch = cleanBranch.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            "${baseName}_${safeBranch}.zip" to outBaos.toByteArray()
+        }
+    }
+
     suspend fun renameRepoEntry(
         pat: String,
         ownerRepoInput: String,
