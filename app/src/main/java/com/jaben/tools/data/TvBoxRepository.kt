@@ -41,6 +41,7 @@ data class TvBoxOrganizeState(
     val builtinSubCount: Int = 0,
     val customSubCount: Int = 0,
     val collectedSiteCount: Int = 0,
+    val duplicateSkippedCount: Int = 0,
     val failedSubs: List<String> = emptyList(),
     val subLogs: List<String> = emptyList(),
     val finishedAtMs: Long = 0L
@@ -428,11 +429,25 @@ class TvBoxRepository(context: Context) {
 
     private val mergedPoolFile by lazy { java.io.File(appContext.filesDir, "tvbox_merged_sites_v1.json") }
 
+    private fun normalizeDedupUrl(raw: String): String {
+        return raw.trim()
+            .lowercase(Locale.ROOT)
+            .replaceFirst(Regex("^https?://"), "")
+            .trimEnd('/')
+    }
+
     private fun siteDedupKey(site: TvBoxSite): String {
         return if (site.isHttpDirectSupported) {
-            "http|${site.effectiveApi.trim().lowercase(Locale.ROOT).trimEnd('/')}"
+            "http|${normalizeDedupUrl(site.effectiveApi)}"
         } else {
-            "plugin|${site.api.trim().lowercase(Locale.ROOT)}|${site.ext.trim()}"
+            val apiNorm = normalizeDedupUrl(site.api)
+            val extTrim = site.ext.trim()
+            val extNorm = if (extTrim.startsWith("http://", ignoreCase = true) || extTrim.startsWith("https://", ignoreCase = true)) {
+                normalizeDedupUrl(extTrim)
+            } else {
+                extTrim
+            }
+            "plugin|$apiNorm|$extNorm"
         }
     }
 
@@ -541,16 +556,23 @@ class TvBoxRepository(context: Context) {
         withContext(Dispatchers.IO) {
             val result = mutableListOf<TvBoxSite>()
             val seenKeys = mutableSetOf<String>()
+            var dupSkipped = 0
             fun addSite(s: TvBoxSite) {
-                if (s.isAnySupported && s.searchable && seenKeys.add(siteDedupKey(s))) {
-                    val jarVal = s.jar.ifBlank { siteSpiderJarMap[s.key].orEmpty() }
-                    result.add(if (s.jar.isBlank() && jarVal.isNotBlank()) s.copy(jar = jarVal) else s)
+                if (s.isAnySupported && s.searchable) {
+                    if (seenKeys.add(siteDedupKey(s))) {
+                        val jarVal = s.jar.ifBlank { siteSpiderJarMap[s.key].orEmpty() }
+                        result.add(if (s.jar.isBlank() && jarVal.isNotBlank()) s.copy(jar = jarVal) else s)
+                    } else {
+                        dupSkipped++
+                    }
                 }
             }
 
             // 1. 用户自定义订阅优先刷新并排在前面，确保不被内置源挤到队列末尾
             val subs = getSubscriptions()
-            val orderedSubs = subs.sortedBy { if (isBuiltinSub(it)) 1 else 0 }
+            val orderedSubs = subs
+                .sortedBy { if (isBuiltinSub(it)) 1 else 0 }
+                .distinctBy { normalizeDedupUrl(it.url) }
             val loadedSubConfigs = coroutineScope {
                 orderedSubs.map { sub ->
                     async {
@@ -687,6 +709,7 @@ class TvBoxRepository(context: Context) {
                                 organizeStateFlow.value = cur.copy(
                                     completedSteps = cur.completedSteps + 1,
                                     collectedSiteCount = result.size,
+                                    duplicateSkippedCount = dupSkipped,
                                     failedSubs = failed.toList(),
                                     subLogs = logs.toList()
                                 )
@@ -730,6 +753,7 @@ class TvBoxRepository(context: Context) {
                                         completedSteps = cur.completedSteps + 1,
                                         currentLabel = "已整理子仓: ${repoEntry.name}",
                                         collectedSiteCount = result.size,
+                                        duplicateSkippedCount = dupSkipped,
                                         subLogs = logs.toList()
                                     )
                                 }
@@ -749,8 +773,9 @@ class TvBoxRepository(context: Context) {
                 isRunning = false,
                 hasRun = true,
                 completedSteps = finalCur.totalSteps.coerceAtLeast(1),
-                currentLabel = "整理完成，共整合 ${result.size} 个去重可搜站点",
+                currentLabel = "整理完成，保留 ${result.size} 个站点（已自动去重 $dupSkipped 个）",
                 collectedSiteCount = result.size,
+                duplicateSkippedCount = dupSkipped,
                 failedSubs = failed.toList(),
                 subLogs = logs.toList(),
                 finishedAtMs = System.currentTimeMillis()

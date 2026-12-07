@@ -176,6 +176,7 @@ struct TvBoxOrganizeState: Equatable {
     var builtinSubCount: Int = 0
     var customSubCount: Int = 0
     var collectedSiteCount: Int = 0
+    var duplicateSkippedCount: Int = 0
     var failedSubs: [String] = []
     var subLogs: [String] = []
     var finishedAt: Date? = nil
@@ -366,11 +367,25 @@ final class TvBoxRepository: ObservableObject {
         return dir.appendingPathComponent("tvbox_merged_sites_v1.json")
     }
 
+    private func normalizeDedupUrl(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s.hasPrefix("https://") {
+            s.removeFirst("https://".count)
+        } else if s.hasPrefix("http://") {
+            s.removeFirst("http://".count)
+        }
+        return s.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
     private func siteDedupKey(_ site: TvBoxSite) -> String {
         if site.isHttpDirectSupported {
-            return "http|\(site.effectiveApi.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
+            return "http|\(normalizeDedupUrl(site.effectiveApi))"
         }
-        return "plugin|\(site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(site.ext.trimmingCharacters(in: .whitespacesAndNewlines))"
+        let apiNorm = normalizeDedupUrl(site.api)
+        let extTrim = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
+        let extLow = extTrim.lowercased()
+        let extNorm = (extLow.hasPrefix("http://") || extLow.hasPrefix("https://")) ? normalizeDedupUrl(extTrim) : extTrim
+        return "plugin|\(apiNorm)|\(extNorm)"
     }
 
 
@@ -441,7 +456,10 @@ final class TvBoxRepository: ObservableObject {
             }
         }
 
-        let orderedSubs = subscriptions.sorted { (!isBuiltinSub($0)) && isBuiltinSub($1) }
+        var seenSubUrls = Set<String>()
+        let orderedSubs = subscriptions
+            .sorted { (!isBuiltinSub($0)) && isBuiltinSub($1) }
+            .filter { seenSubUrls.insert(normalizeDedupUrl($0.url)).inserted }
         let loadedConfigs = await withTaskGroup(of: (TvBoxSubscription, TvBoxParsedConfig?).self) { group in
             for sub in orderedSubs {
                 group.addTask {
@@ -512,12 +530,16 @@ final class TvBoxRepository: ObservableObject {
 
         var result: [TvBoxSite] = []
         var seen = Set<String>()
+        var dupSkipped = 0
         func addSite(_ s: TvBoxSite) -> Bool {
-            if s.isAnySupported && s.searchable && seen.insert(siteDedupKey(s)).inserted {
+            guard s.isAnySupported && s.searchable else { return false }
+            if seen.insert(siteDedupKey(s)).inserted {
                 result.append(s)
                 return true
+            } else {
+                dupSkipped += 1
+                return false
             }
-            return false
         }
         for s in currentSites { _ = addSite(s) }
 
@@ -579,6 +601,7 @@ final class TvBoxRepository: ObservableObject {
                     self.organizeState.completedSteps += 1
                     self.organizeState.currentLabel = "已处理: \(sub.name)"
                     self.organizeState.collectedSiteCount = result.count
+                    self.organizeState.duplicateSkippedCount = dupSkipped
                     self.organizeState.failedSubs = failed
                     self.organizeState.subLogs = logs
 
@@ -631,6 +654,7 @@ final class TvBoxRepository: ObservableObject {
                         self.organizeState.completedSteps += 1
                         self.organizeState.currentLabel = "已整理子仓: \(repoEntry.name)"
                         self.organizeState.collectedSiteCount = result.count
+                        self.organizeState.duplicateSkippedCount = dupSkipped
                         self.organizeState.subLogs = logs
 
                         if rIdx < uniqueRepos.count {
@@ -653,8 +677,9 @@ final class TvBoxRepository: ObservableObject {
             self.organizeState.isRunning = false
             self.organizeState.hasRun = true
             self.organizeState.completedSteps = max(1, self.organizeState.totalSteps)
-            self.organizeState.currentLabel = "整理完成，共整合 \(result.count) 个去重可搜站点"
+            self.organizeState.currentLabel = "整理完成，保留 \(result.count) 个站点（已自动去重 \(dupSkipped) 个）"
             self.organizeState.collectedSiteCount = result.count
+            self.organizeState.duplicateSkippedCount = dupSkipped
             self.organizeState.failedSubs = failed
             self.organizeState.subLogs = logs
             self.organizeState.finishedAt = Date()

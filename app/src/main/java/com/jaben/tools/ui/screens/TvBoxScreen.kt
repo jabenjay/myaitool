@@ -2900,7 +2900,7 @@ fun TvBoxScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "内置 ${organizeState.builtinSubCount} · 自建 ${organizeState.customSubCount} · 已整合 ${organizeState.collectedSiteCount} 站点",
+                                    text = "内置 ${organizeState.builtinSubCount} · 自建 ${organizeState.customSubCount} · 保留 ${organizeState.collectedSiteCount} 站（已去重 ${organizeState.duplicateSkippedCount}）",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
@@ -3583,6 +3583,37 @@ fun TvBoxScreen(
                                         item { HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp)) }
                                         item {
                                             Text("分类", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        item {
+                                            AssistChip(
+                                                onClick = {
+                                                    if (!organizeState.isRunning && !organizeState.hasRun) {
+                                                        repo.startOrganizeAllSubscriptions(parsedConfig?.sites.orEmpty())
+                                                    }
+                                                    showOrganizeDialog = true
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = if (organizeState.isRunning) "整理中" else "整理全部源",
+                                                        fontSize = 12.sp,
+                                                        maxLines = 1
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    if (organizeState.isRunning) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(13.dp),
+                                                            strokeWidth = 1.8.dp
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            Icons.Rounded.Layers,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
+                                                }
+                                            )
                                         }
                                         items(orderedCategories) { cat ->
                                             val sel = selectedCategoryId == cat.typeId

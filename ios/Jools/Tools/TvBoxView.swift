@@ -651,7 +651,7 @@ struct TvBoxView: View {
                     Text(st.currentLabel.isEmpty ? "准备整理内置与自建订阅源..." : st.currentLabel)
                         .font(.subheadline)
                         .lineLimit(2)
-                    Text("内置 \(st.builtinSubCount) · 自建 \(st.customSubCount) · 已整合 \(st.collectedSiteCount) 站点")
+                    Text("内置 \(st.builtinSubCount) · 自建 \(st.customSubCount) · 保留 \(st.collectedSiteCount) 站（已去重 \(st.duplicateSkippedCount)）")
                         .font(.caption)
                         .foregroundColor(.accentColor)
                         .lineLimit(1)
@@ -1346,6 +1346,32 @@ struct TvBoxView: View {
                     } else {
                         Spacer()
                     }
+                    Button {
+                        if !repo.organizeState.isRunning && !repo.organizeState.hasRun {
+                            repo.startOrganizeAllSubscriptions(currentSites: parsedConfig?.sites ?? [])
+                        }
+                        showOrganizeSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            if repo.organizeState.isRunning {
+                                ProgressView()
+                                    .scaleEffect(0.65)
+                            } else {
+                                Image(systemName: "tray.full")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            Text(repo.organizeState.isRunning ? "整理中" : "整理全部源")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor.opacity(0.12))
+                        .foregroundColor(.accentColor)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 6)
@@ -1403,6 +1429,7 @@ struct TvBoxView: View {
                         Button("搜索") { performSearch() }
                             .buttonStyle(.borderedProminent)
                             .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                         Button {
@@ -1421,6 +1448,7 @@ struct TvBoxView: View {
                             }
                         }
                         .buttonStyle(.bordered)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     if showTvSearchHistory && !tvSearchHistory.isEmpty {
                         ScrollView {
