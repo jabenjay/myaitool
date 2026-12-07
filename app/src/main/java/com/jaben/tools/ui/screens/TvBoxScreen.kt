@@ -3584,37 +3584,6 @@ fun TvBoxScreen(
                                         item {
                                             Text("分类", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                                         }
-                                        item {
-                                            AssistChip(
-                                                onClick = {
-                                                    if (!organizeState.isRunning && !organizeState.hasRun) {
-                                                        repo.startOrganizeAllSubscriptions(parsedConfig?.sites.orEmpty())
-                                                    }
-                                                    showOrganizeDialog = true
-                                                },
-                                                label = {
-                                                    Text(
-                                                        text = if (organizeState.isRunning) "整理中" else "整理全部源",
-                                                        fontSize = 12.sp,
-                                                        maxLines = 1
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    if (organizeState.isRunning) {
-                                                        CircularProgressIndicator(
-                                                            modifier = Modifier.size(13.dp),
-                                                            strokeWidth = 1.8.dp
-                                                        )
-                                                    } else {
-                                                        Icon(
-                                                            Icons.Rounded.Layers,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(15.dp)
-                                                        )
-                                                    }
-                                                }
-                                            )
-                                        }
                                         items(orderedCategories) { cat ->
                                             val sel = selectedCategoryId == cat.typeId
                                             Surface(
@@ -3741,31 +3710,10 @@ fun TvBoxScreen(
                                 FilledTonalButton(
                                     onClick = { performSearch(searchQuery) },
                                     enabled = searchQuery.isNotBlank() && !isSearching,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                     modifier = Modifier.height(40.dp)
                                 ) {
                                     Text("搜索", fontSize = 13.sp, maxLines = 1)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        if (!organizeState.isRunning && !organizeState.hasRun) {
-                                            repo.startOrganizeAllSubscriptions(parsedConfig?.sites.orEmpty())
-                                        }
-                                        showOrganizeDialog = true
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(40.dp)
-                                ) {
-                                    if (organizeState.isRunning) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(13.dp),
-                                            strokeWidth = 1.8.dp
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("整理中", fontSize = 12.sp, maxLines = 1)
-                                    } else {
-                                        Text("整理", fontSize = 13.sp, maxLines = 1)
-                                    }
                                 }
                             }
 
@@ -4308,6 +4256,12 @@ fun TvBoxScreen(
             },
             onRefreshAllSubs = {
                 repo.startOrganizeAllSubscriptions(parsedConfig?.sites.orEmpty(), forceRestart = true)
+            },
+            onOpenOrganize = {
+                if (!organizeState.isRunning && !organizeState.hasRun) {
+                    repo.startOrganizeAllSubscriptions(parsedConfig?.sites.orEmpty())
+                }
+                showOrganizeDialog = true
             }
         )
     }
@@ -6082,7 +6036,8 @@ private fun TvBoxSettingsDialog(
     onReorderDanmaku: (List<String>) -> Unit,
     organizeState: com.jaben.tools.data.TvBoxOrganizeState = com.jaben.tools.data.TvBoxOrganizeState(),
     onRefreshSub: suspend (TvBoxSubscription) -> Result<Int> = { Result.success(0) },
-    onRefreshAllSubs: () -> Unit = {}
+    onRefreshAllSubs: () -> Unit = {},
+    onOpenOrganize: () -> Unit = {}
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var showEditorDialog by remember { mutableStateOf(false) }
@@ -6467,8 +6422,28 @@ private fun TvBoxSettingsDialog(
                                 )
                             }
                         }
-                        FilledTonalButton(
-                            onClick = { onRefreshAllSubs() },
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = onOpenOrganize,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                if (organizeState.isRunning) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.6.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("整理中", fontSize = 12.sp, maxLines = 1)
+                                } else {
+                                    Text("整理", fontSize = 12.sp, maxLines = 1)
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = { onRefreshAllSubs() },
                             enabled = !organizeState.isRunning,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             modifier = Modifier.height(32.dp)
@@ -6483,6 +6458,7 @@ private fun TvBoxSettingsDialog(
                             } else {
                                 Text("全部更新", fontSize = 12.sp, maxLines = 1)
                             }
+                        }
                         }
                     }
                     LazyColumn(

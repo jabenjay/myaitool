@@ -85,7 +85,6 @@ struct TvBoxView: View {
     @State private var showDanmakuSearchSheet = false
     @State private var showDanmakuStyleSheet = false
     @State private var showEpisodeDownloadSheet = false
-    @State private var showOrganizeSheet = false
     @State private var sessionActiveDownloadIds: Set<String> = []
     @State private var autoSwitchAttemptsById: [String: Int] = [:]
     @State private var activeAutoSwitchIds: Set<String> = []
@@ -629,85 +628,6 @@ struct TvBoxView: View {
         }
     }
 
-    @ViewBuilder
-    private var organizeSourcesSheet: some View {
-        NavigationView {
-            VStack(alignment: .leading, spacing: 14) {
-                let st = repo.organizeState
-                let pct = Int((st.progress * 100.0).rounded())
-                VStack(alignment: .leading, spacing: 8) {
-                    ProgressView(value: st.progress)
-                    HStack {
-                        Text("进度 \(st.completedSteps)/\(st.totalSteps)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(pct)%")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.accentColor)
-                            .lineLimit(1)
-                    }
-                    Text(st.currentLabel.isEmpty ? "准备整理内置与自建订阅源..." : st.currentLabel)
-                        .font(.subheadline)
-                        .lineLimit(2)
-                    Text("内置 \(st.builtinSubCount) · 自建 \(st.customSubCount) · 保留 \(st.collectedSiteCount) 站（已去重 \(st.duplicateSkippedCount)）")
-                        .font(.caption)
-                        .foregroundColor(.accentColor)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal)
-                .padding(.top, 8)
-
-                if !st.subLogs.isEmpty {
-                    List(Array(st.subLogs.reversed().enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.caption)
-                            .foregroundColor(line.hasPrefix("[失败]") ? .red : .secondary)
-                    }
-                    .listStyle(.plain)
-                } else {
-                    Spacer()
-                }
-
-                HStack(spacing: 12) {
-                    if st.isRunning {
-                        Button {
-                            showOrganizeSheet = false
-                            showCenterToast("已最小化，正在后台继续整理")
-                        } label: {
-                            Text("最小化")
-                                .frame(maxWidth: .infinity)
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(.borderedProminent)
-                    } else {
-                        Button {
-                            repo.startOrganizeAllSubscriptions(currentSites: parsedConfig?.sites ?? [], forceRestart: true)
-                        } label: {
-                            Text("重新整理")
-                                .frame(maxWidth: .infinity)
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button {
-                            showOrganizeSheet = false
-                        } label: {
-                            Text("完成")
-                                .frame(maxWidth: .infinity)
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                }
-                .padding()
-            }
-            .navigationTitle(repo.organizeState.isRunning ? "正在整理全部影视源" : "影视源整理")
-            .navigationBarTitleDisplayMode(.inline)
-        }
-    }
-
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         if selectedDetail != nil {
@@ -803,9 +723,6 @@ struct TvBoxView: View {
                 knownSitesByKey[st.key] = st
                 knownSitesByApi[st.effectiveApi] = st
             }
-        }
-        .sheet(isPresented: $showOrganizeSheet) {
-            organizeSourcesSheet
         }
             .onAppear(perform: handleOnAppear)
             .onDisappear(perform: handleOnDisappear)
@@ -1346,32 +1263,6 @@ struct TvBoxView: View {
                     } else {
                         Spacer()
                     }
-                    Button {
-                        if !repo.organizeState.isRunning && !repo.organizeState.hasRun {
-                            repo.startOrganizeAllSubscriptions(currentSites: parsedConfig?.sites ?? [])
-                        }
-                        showOrganizeSheet = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            if repo.organizeState.isRunning {
-                                ProgressView()
-                                    .scaleEffect(0.65)
-                            } else {
-                                Image(systemName: "tray.full")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                            }
-                            Text(repo.organizeState.isRunning ? "整理中" : "整理全部源")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.accentColor.opacity(0.12))
-                        .foregroundColor(.accentColor)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 6)
@@ -1428,27 +1319,7 @@ struct TvBoxView: View {
 
                         Button("搜索") { performSearch() }
                             .buttonStyle(.borderedProminent)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
                             .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                        Button {
-                            if !repo.organizeState.isRunning && !repo.organizeState.hasRun {
-                                repo.startOrganizeAllSubscriptions(currentSites: parsedConfig?.sites ?? [])
-                            }
-                            showOrganizeSheet = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                if repo.organizeState.isRunning {
-                                    ProgressView()
-                                        .scaleEffect(0.7)
-                                }
-                                Text(repo.organizeState.isRunning ? "整理中" : "整理")
-                                    .lineLimit(1)
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .fixedSize(horizontal: true, vertical: false)
                     }
                     if showTvSearchHistory && !tvSearchHistory.isEmpty {
                         ScrollView {
@@ -4306,6 +4177,7 @@ private struct TvBoxSettingsSheet: View {
     @State private var maxConcurrentDownloads = BrowserDownloadManager.shared.maxConcurrentDownloads
     @State private var updatingSubIds: Set<String> = []
     @State private var subUpdateNotes: [String: String] = [:]
+    @State private var showOrganizeSheet = false
 
     var body: some View {
         NavigationStack {
@@ -4338,6 +4210,25 @@ private struct TvBoxSettingsSheet: View {
                             }
                         }
                         Spacer()
+                        Button {
+                            if !repo.organizeState.isRunning && !repo.organizeState.hasRun {
+                                repo.startOrganizeAllSubscriptions()
+                            }
+                            showOrganizeSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                if repo.organizeState.isRunning {
+                                    ProgressView()
+                                        .scaleEffect(0.65)
+                                }
+                                Text(repo.organizeState.isRunning ? "整理中" : "整理")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .fixedSize(horizontal: true, vertical: false)
+
                         Button {
                             repo.startOrganizeAllSubscriptions(forceRestart: true)
                         } label: {
@@ -4641,6 +4532,9 @@ private struct TvBoxSettingsSheet: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .sheet(isPresented: $showOrganizeSheet) {
+                TvBoxOrganizeSheetView(isPresented: $showOrganizeSheet)
             }
             .sheet(isPresented: $showCloudDriveLogin) {
                 TvBoxCloudDriveLoginSheet {
@@ -6645,6 +6539,89 @@ private struct TvBoxCacheMoreSheet: View {
                     .disabled(selectedIndices.isEmpty)
                 }
             }
+        }
+    }
+}
+
+
+private struct TvBoxOrganizeSheetView: View {
+    @ObservedObject private var repo = TvBoxRepository.shared
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                let st = repo.organizeState
+                let pct = Int((st.progress * 100.0).rounded())
+                VStack(alignment: .leading, spacing: 8) {
+                    ProgressView(value: st.progress)
+                    HStack {
+                        Text("进度 \(st.completedSteps)/\(st.totalSteps)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(pct)%")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.accentColor)
+                            .lineLimit(1)
+                    }
+                    Text(st.currentLabel.isEmpty ? "准备整理内置与自建订阅源..." : st.currentLabel)
+                        .font(.subheadline)
+                        .lineLimit(2)
+                    Text("内置 \(st.builtinSubCount) · 自建 \(st.customSubCount) · 保留 \(st.collectedSiteCount) 站（已去重 \(st.duplicateSkippedCount)）")
+                        .font(.caption)
+                        .foregroundColor(.accentColor)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal)
+                .padding(.top, 8)
+
+                if !st.subLogs.isEmpty {
+                    List(Array(st.subLogs.reversed().enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.caption)
+                            .foregroundColor(line.hasPrefix("[失败]") ? .red : .secondary)
+                    }
+                    .listStyle(.plain)
+                } else {
+                    Spacer()
+                }
+
+                HStack(spacing: 12) {
+                    if st.isRunning {
+                        Button {
+                            isPresented = false
+                        } label: {
+                            Text("最小化")
+                                .frame(maxWidth: .infinity)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        Button {
+                            repo.startOrganizeAllSubscriptions(forceRestart: true)
+                        } label: {
+                            Text("重新整理")
+                                .frame(maxWidth: .infinity)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button {
+                            isPresented = false
+                        } label: {
+                            Text("完成")
+                                .frame(maxWidth: .infinity)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle(repo.organizeState.isRunning ? "正在整理全部影视源" : "影视源整理")
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
 }
