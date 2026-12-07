@@ -392,7 +392,7 @@ class TvBoxRepository(context: Context) {
         return updated
     }
 
-    private val mergedPoolFile by lazy { File(appContext.filesDir, "tvbox_merged_sites_v1.json") }
+    private val mergedPoolFile by lazy { java.io.File(appContext.filesDir, "tvbox_merged_sites_v1.json") }
 
     private fun siteDedupKey(site: TvBoxSite): String {
         return if (site.isHttpDirectSupported) {

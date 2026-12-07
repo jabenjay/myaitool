@@ -698,6 +698,26 @@ struct TvBoxView: View {
 
     private func withLifecycle<Content: View>(_ content: Content) -> some View {
         content
+        .task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            let merged = await repo.syncMergedSitePoolInBackground(currentSites: parsedConfig?.sites ?? [])
+            for st in merged {
+                knownSitesByKey[st.key] = st
+                knownSitesByApi[st.effectiveApi] = st
+            }
+        }
+        .onChange(of: searchResultItems.count) { _ in
+            guard showFullscreenSourcePicker, let curD = selectedDetail else { return }
+            let cleanTitle = curD.item.vodName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let liveMatches = searchResultItems.filter {
+                $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanTitle) == .orderedSame && $0.siteKey != "__douban_hot__"
+            }
+            if !liveMatches.isEmpty {
+                var seen = Set<String>()
+                let combined = (fullscreenSourceCandidates + liveMatches).filter { seen.insert("\($0.siteKey)_\($0.vodId)").inserted }
+                fullscreenSourceCandidates = sortSourceCandidatesBySpeed(combined)
+            }
+        }
             .onAppear(perform: handleOnAppear)
             .onDisappear(perform: handleOnDisappear)
             .onChange(of: scenePhase) { phase in
@@ -4544,27 +4564,7 @@ struct TvBoxDanmakuSearchSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
-            .task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            let merged = await repo.syncMergedSitePoolInBackground(currentSites: parsedConfig?.sites ?? [])
-            for st in merged {
-                knownSitesByKey[st.key] = st
-                knownSitesByApi[st.effectiveApi] = st
-            }
-        }
-        .onChange(of: searchResultItems.count) { _ in
-            guard showFullscreenSourcePicker, let curD = selectedDetail else { return }
-            let cleanTitle = curD.item.vodName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let liveMatches = searchResultItems.filter {
-                $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanTitle) == .orderedSame && $0.siteKey != "__douban_hot__"
-            }
-            if !liveMatches.isEmpty {
-                var seen = Set<String>()
-                let combined = (fullscreenSourceCandidates + liveMatches).filter { seen.insert("\($0.siteKey)_\($0.vodId)").inserted }
-                fullscreenSourceCandidates = sortSourceCandidatesBySpeed(combined)
-            }
-        }
-        .onAppear {
+            .onAppear {
                 keyword = initialKeyword
                 if !keyword.isEmpty { runSearch() }
             }
