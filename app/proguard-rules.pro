@@ -21,3 +21,7 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.jsoup.**
+
+-keep class com.chaquo.python.** { *; }
+-dontwarn com.chaquo.python.**
+-dontwarn org.jetbrains.annotations.NotNull

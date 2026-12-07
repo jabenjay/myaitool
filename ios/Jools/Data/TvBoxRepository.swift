@@ -62,7 +62,16 @@ struct TvBoxSite: Identifiable, Equatable {
         return a
     }
 
+    var isPythonSpider: Bool {
+        let cleanApi = api.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "?").first.map(String.init) ?? ""
+        let cleanExt = ext.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "?").first.map(String.init) ?? ""
+        return cleanApi.lowercased().hasSuffix(".py") ||
+            api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("py_") ||
+            cleanExt.lowercased().hasSuffix(".py")
+    }
+
     var isHttpDirectSupported: Bool {
+        if isPythonSpider { return false }
         if isAppYsV2 { return true }
         let eff = effectiveApi.lowercased()
         guard eff.hasPrefix("http://") || eff.hasPrefix("https://") else { return false }

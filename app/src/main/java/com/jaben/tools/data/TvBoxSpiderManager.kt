@@ -1,6 +1,8 @@
 package com.jaben.tools.data
 
 import android.content.Context
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
 import dalvik.system.DexClassLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -35,12 +37,84 @@ class TvBoxSpiderManager(
     private val appContext = context.applicationContext
     private val jarCacheDir = File(appContext.codeCacheDir, "tvbox_spiders").apply { mkdirs() }
     private val optDir = File(appContext.codeCacheDir, "tvbox_spiders_opt").apply { mkdirs() }
+    private val pyCacheDir = File(appContext.codeCacheDir, "tvbox_py_spiders").apply { mkdirs() }
     private val loaderMutex = Mutex()
+    private val pyMutex = Mutex()
     private val classLoaders = ConcurrentHashMap<String, DexClassLoader>()
     private val failedJarUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val failedPyUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     fun clearInstances() {
         spiderInstances.clear()
+        runCatching {
+            if (Python.isStarted()) {
+                Python.getInstance().getModule("py_spider_runner").callAttr("clear_instances")
+            }
+        }
+    }
+
+    private fun ensurePython(): Python {
+        if (!Python.isStarted()) {
+            synchronized(this) {
+                if (!Python.isStarted()) {
+                    Python.start(AndroidPlatform(appContext))
+                }
+            }
+        }
+        return Python.getInstance()
+    }
+
+    private suspend fun downloadPyScript(site: TvBoxSite): File? = withContext(Dispatchers.IO) {
+        val rawUrl = when {
+            site.api.trim().substringBefore('?').endsWith(".py", ignoreCase = true) -> site.api.trim()
+            site.extHttpUrl.substringBefore('?').endsWith(".py", ignoreCase = true) -> site.extHttpUrl
+            else -> ""
+        }
+        if (!rawUrl.startsWith("http://", ignoreCase = true) && !rawUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext null
+        }
+        if (failedPyUrls.contains(rawUrl)) return@withContext null
+        val key = md5(rawUrl)
+        val cached = File(pyCacheDir, "$key.py")
+        if (cached.exists() && cached.length() > 64L) return@withContext cached
+
+        pyMutex.withLock {
+            if (cached.exists() && cached.length() > 64L) return@withLock cached
+            val candidates = listOf(GitHubMirrorHelper.accelerateUrl(appContext, rawUrl), rawUrl).distinct()
+            for (urlStr in candidates) {
+                val ok = runCatching {
+                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 12000
+                        readTimeout = 20000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "okhttp/4.12.0")
+                        if (this is HttpsURLConnection) {
+                            sslFactory?.let { sslSocketFactory = it }
+                            hostnameVerifier = trustAllVerifier
+                        }
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code !in 200..299) return@runCatching false
+                        val bytes = conn.inputStream.use { it.readBytes() }
+                        val textHead = String(bytes, 0, minOf(bytes.size, 128), Charsets.UTF_8).trimStart().lowercase()
+                        if (bytes.size < 32 || textHead.startsWith("<!doctype") || textHead.startsWith("<html")) {
+                            return@runCatching false
+                        }
+                        val tmp = File(pyCacheDir, "$key.tmp")
+                        tmp.writeBytes(bytes)
+                        tmp.renameTo(cached)
+                        true
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrDefault(false)
+                if (ok) return@withLock cached
+            }
+            failedPyUrls.add(rawUrl)
+            onLog?.invoke("[ERR-PY] 下载脚本失败: ${site.name} ($rawUrl)")
+            null
+        }
     }
     private val spiderInstances = ConcurrentHashMap<String, Any>()
     private val spiderSearchSem = Semaphore(2)
@@ -286,6 +360,24 @@ class TvBoxSpiderManager(
 
     suspend fun homeContent(site: TvBoxSite, configSpiderUrl: String): Pair<List<VodCategory>, List<VodItem>>? =
         withContext(Dispatchers.IO) {
+            if (site.isPythonSpider) {
+                val pyFile = downloadPyScript(site) ?: return@withContext null
+                val raw = runCatching {
+                    val py = ensurePython()
+                    py.getModule("py_spider_runner")
+                        .callAttr("home_content", pyFile.absolutePath, site.ext)
+                        ?.toString().orEmpty()
+                }.onFailure { err ->
+                    onLog?.invoke("[ERR-PY-HOME] ${site.name}: ${err.message}")
+                }.getOrNull().orEmpty()
+                var parsed = parseSpiderHomeResult(raw, site)
+                if (parsed.first.isNotEmpty() && parsed.second.isEmpty()) {
+                    val firstCat = categoryContent(site, configSpiderUrl, parsed.first.first().typeId, 1).orEmpty()
+                    if (firstCat.isNotEmpty()) parsed = parsed.first to firstCat
+                }
+                if (parsed.first.isNotEmpty() || parsed.second.isNotEmpty()) return@withContext parsed
+                return@withContext null
+            }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
                 val hcMethod = runCatching {
@@ -323,6 +415,19 @@ class TvBoxSpiderManager(
 
     suspend fun categoryContent(site: TvBoxSite, configSpiderUrl: String, tid: String, page: Int): List<VodItem>? =
         withContext(Dispatchers.IO) {
+            if (site.isPythonSpider) {
+                val pyFile = downloadPyScript(site) ?: return@withContext null
+                val raw = runCatching {
+                    val py = ensurePython()
+                    py.getModule("py_spider_runner")
+                        .callAttr("category_content", pyFile.absolutePath, site.ext, tid, page.toString(), "")
+                        ?.toString().orEmpty()
+                }.onFailure { err ->
+                    onLog?.invoke("[ERR-PY-CAT] ${site.name}: ${err.message}")
+                }.getOrNull().orEmpty()
+                val items = parseSpiderVodList(raw, site)
+                return@withContext items
+            }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
                 val raw = runCatching {
@@ -351,6 +456,18 @@ class TvBoxSpiderManager(
         }
 
     private suspend fun searchContentInternal(site: TvBoxSite, configSpiderUrl: String, keyword: String): List<VodItem> {
+            if (site.isPythonSpider) {
+                val pyFile = downloadPyScript(site) ?: return emptyList()
+                val raw = runCatching {
+                    val py = ensurePython()
+                    py.getModule("py_spider_runner")
+                        .callAttr("search_content", pyFile.absolutePath, site.ext, keyword, "1")
+                        ?.toString().orEmpty()
+                }.onFailure { err ->
+                    onLog?.invoke("[ERR-PY-SEARCH] ${site.name}: ${err.message}")
+                }.getOrNull().orEmpty()
+                return parseSpiderVodList(raw, site)
+            }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
                 val res = runCatching {
@@ -382,6 +499,18 @@ class TvBoxSpiderManager(
 
     suspend fun detailContent(site: TvBoxSite, configSpiderUrl: String, vodId: String): VodDetail? =
         withContext(Dispatchers.IO) {
+            if (site.isPythonSpider) {
+                val pyFile = downloadPyScript(site) ?: return@withContext null
+                val raw = runCatching {
+                    val py = ensurePython()
+                    py.getModule("py_spider_runner")
+                        .callAttr("detail_content", pyFile.absolutePath, site.ext, vodId)
+                        ?.toString().orEmpty()
+                }.onFailure { err ->
+                    onLog?.invoke("[ERR-PY-DETAIL] ${site.name}: ${err.message}")
+                }.getOrNull().orEmpty()
+                return@withContext parseSpiderDetail(raw, site)
+            }
             val inst = getSpiderInstance(site, configSpiderUrl)
             if (inst != null) {
                 val raw = runCatching {
@@ -399,6 +528,22 @@ class TvBoxSpiderManager(
 
     suspend fun playerContent(site: TvBoxSite, configSpiderUrl: String, flag: String, id: String): String? =
         withContext(Dispatchers.IO) {
+            if (site.isPythonSpider) {
+                val pyFile = downloadPyScript(site) ?: return@withContext null
+                val raw = runCatching {
+                    val py = ensurePython()
+                    py.getModule("py_spider_runner")
+                        .callAttr("player_content", pyFile.absolutePath, site.ext, flag, id)
+                        ?.toString().orEmpty()
+                }.onFailure { err ->
+                    onLog?.invoke("[ERR-PY-PLAY] ${site.name}: ${err.message}")
+                }.getOrNull().orEmpty()
+                if (raw.isBlank()) return@withContext null
+                return@withContext runCatching {
+                    val o = JSONObject(raw)
+                    o.optString("url").trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                }.getOrNull()
+            }
             val inst = getSpiderInstance(site, configSpiderUrl) ?: return@withContext null
             val raw = runCatching {
                 inst.javaClass.getMethod(
