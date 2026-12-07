@@ -78,6 +78,7 @@ struct WorkflowRunInfo: Identifiable, Equatable {
     let htmlUrl: String
     var runStartedAt: String = ""
     var updatedAt: String = ""
+    var repoFullName: String = ""
 }
 
 struct RepoContentItem: Identifiable, Equatable {
@@ -335,8 +336,34 @@ final class PushGitEngine: ObservableObject {
                 createdAt: (r["created_at"] as? String) ?? "",
                 htmlUrl: (r["html_url"] as? String) ?? "",
                 runStartedAt: (r["run_started_at"] as? String) ?? "",
-                updatedAt: (r["updated_at"] as? String) ?? ""
+                updatedAt: (r["updated_at"] as? String) ?? "",
+                repoFullName: repo
             )
+        }
+    }
+
+    func listAllReposWorkflowRuns(_ pat: String, repos: [String], page: Int = 1, perRepo: Int = 8) async -> [WorkflowRunInfo] {
+        var seen = Set<String>()
+        let targets = repos.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+        guard !targets.isEmpty else { return [] }
+        var merged: [WorkflowRunInfo] = []
+        await withTaskGroup(of: [WorkflowRunInfo].self) { group in
+            for r in targets {
+                group.addTask {
+                    (try? await self.listWorkflowRuns(pat, repo: r, page: page, perPage: perRepo)) ?? []
+                }
+            }
+            for await list in group {
+                merged.append(contentsOf: list)
+            }
+        }
+        var seenIds = Set<Int64>()
+        let unique = merged.filter { seenIds.insert($0.id).inserted }
+        return unique.sorted { a, b in
+            let aAct = a.status != "completed"
+            let bAct = b.status != "completed"
+            if aAct != bAct { return aAct }
+            return a.createdAt > b.createdAt
         }
     }
 
@@ -356,7 +383,8 @@ final class PushGitEngine: ObservableObject {
             createdAt: (r["created_at"] as? String) ?? "",
             htmlUrl: (r["html_url"] as? String) ?? "",
             runStartedAt: (r["run_started_at"] as? String) ?? "",
-            updatedAt: (r["updated_at"] as? String) ?? ""
+            updatedAt: (r["updated_at"] as? String) ?? "",
+            repoFullName: repo
         )
     }
 

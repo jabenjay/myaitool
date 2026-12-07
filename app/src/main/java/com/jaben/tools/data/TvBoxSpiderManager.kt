@@ -3,7 +3,7 @@ package com.jaben.tools.data
 import android.content.Context
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
-import com.dokar.quickjs.quickJs
+import app.cash.quickjs.QuickJs
 import dalvik.system.DexClassLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -173,27 +173,34 @@ class TvBoxSpiderManager(
         }
     }
 
-    private suspend fun runJsSpider(site: TvBoxSite, method: String, a1: String = "", a2: String = ""): String {
-        val rawScript = downloadJsScript(site) ?: return ""
-        val sanitized = rawScript
-            .replace(Regex("^\\s*import\\s+.*?;?\\s*$", RegexOption.MULTILINE), "")
-            .replace(Regex("\\bexport\\s+default\\s+"), "var __JS_SPIDER__ = ")
-        return runCatching {
-            quickJs(Dispatchers.IO) {
-                function("__jools_req") { args ->
-                    val reqUrl = args.getOrNull(0)?.toString().orEmpty()
-                    val optJson = args.getOrNull(1)?.toString().orEmpty()
-                    performJsHttpRequest(reqUrl, optJson)
-                }
-                evaluate<Any?>(jsRunnerScript)
-                evaluate<Any?>(sanitized)
-                evaluate<Any?>("__jools_run('init', ${JSONObject.quote(site.ext)}, '', '', '')")
-                evaluate<String>("__jools_run(${JSONObject.quote(method)}, ${JSONObject.quote(a1)}, ${JSONObject.quote(a2)}, '', '')")
-            }
-        }.onFailure { err ->
-            onLog?.invoke("[ERR-JS-$method] ${site.name}: ${err.message}")
-        }.getOrDefault("")
+    @androidx.annotation.Keep
+    private interface JoolsJsBridge {
+        fun req(url: String, optionsJson: String): String
     }
+
+    private suspend fun runJsSpider(site: TvBoxSite, method: String, a1: String = "", a2: String = ""): String =
+        withContext(Dispatchers.IO) {
+            val rawScript = downloadJsScript(site) ?: return@withContext ""
+            val sanitized = rawScript
+                .replace(Regex("^\\s*import\\s+.*?;?\\s*$", RegexOption.MULTILINE), "")
+                .replace(Regex("\\bexport\\s+default\\s+"), "var __JS_SPIDER__ = ")
+            runCatching {
+                QuickJs.create().use { qjs ->
+                    qjs.set("__joolsBridge", JoolsJsBridge::class.java, object : JoolsJsBridge {
+                        override fun req(url: String, optionsJson: String): String =
+                            performJsHttpRequest(url, optionsJson)
+                    })
+                    qjs.evaluate("var __jools_req = function(u, o) { return __joolsBridge.req(String(u), String(o || '{}')); };")
+                    qjs.evaluate(jsRunnerScript)
+                    qjs.evaluate(sanitized)
+                    qjs.evaluate("__jools_run('init', ${JSONObject.quote(site.ext)}, '', '', '')")
+                    qjs.evaluate("__jools_run(${JSONObject.quote(method)}, ${JSONObject.quote(a1)}, ${JSONObject.quote(a2)}, '', '')")
+                        ?.toString().orEmpty()
+                }
+            }.onFailure { err ->
+                onLog?.invoke("[ERR-JS-$method] ${site.name}: ${err.message}")
+            }.getOrDefault("")
+        }
 
     private suspend fun downloadPyScript(site: TvBoxSite): File? = withContext(Dispatchers.IO) {
         val rawUrl = when {

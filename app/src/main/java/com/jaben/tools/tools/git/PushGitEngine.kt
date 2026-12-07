@@ -107,7 +107,8 @@ data class WorkflowRunInfo(
     val createdAt: String,
     val htmlUrl: String,
     val runStartedAt: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    val repoFullName: String = ""
 )
 
 class PushGitEngine(private val context: Context) {
@@ -752,11 +753,36 @@ class PushGitEngine(private val context: Context) {
                             createdAt = obj.optString("created_at"),
                             htmlUrl = obj.optString("html_url"),
                             runStartedAt = obj.optString("run_started_at"),
-                            updatedAt = obj.optString("updated_at")
+                            updatedAt = obj.optString("updated_at"),
+                            repoFullName = repo
                         )
                     )
                 }
             }
+        }
+    }
+
+    suspend fun listAllReposWorkflowRuns(
+        pat: String,
+        repos: List<String>,
+        page: Int = 1,
+        perRepo: Int = 8
+    ): Result<List<WorkflowRunInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targets = repos.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            if (targets.isEmpty()) return@runCatching emptyList()
+            val lists = kotlinx.coroutines.coroutineScope {
+                val deferreds = targets.map { r ->
+                    kotlinx.coroutines.async {
+                        listWorkflowRuns(pat, r, page = page, perPage = perRepo).getOrDefault(emptyList())
+                    }
+                }
+                deferreds.map { it.await() }
+            }
+            lists.flatten().distinctBy { it.id }.sortedWith(
+                compareByDescending<WorkflowRunInfo> { it.status != "completed" }
+                    .thenByDescending { it.createdAt }
+            )
         }
     }
 
@@ -784,7 +810,8 @@ class PushGitEngine(private val context: Context) {
                 createdAt = obj.optString("created_at"),
                 htmlUrl = obj.optString("html_url"),
                 runStartedAt = obj.optString("run_started_at"),
-                updatedAt = obj.optString("updated_at")
+                updatedAt = obj.optString("updated_at"),
+                repoFullName = repo
             )
         }
     }

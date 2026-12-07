@@ -25,7 +25,7 @@ struct TvBoxSite: Identifiable, Equatable {
     var ext: String = ""
     let playUrl: String
 
-    private var extHttpUrl: String {
+    var extHttpUrl: String {
         let t = ext.trimmingCharacters(in: .whitespacesAndNewlines)
         let tl = t.lowercased()
         if tl.hasPrefix("http://") || tl.hasPrefix("https://") { return t }
@@ -2163,7 +2163,7 @@ final class TvBoxRepository: ObservableObject {
         return out
     }
 
-    private func performJsHttpSync(urlStr: String, optionsJson: String) -> String {
+    nonisolated private static func performJsHttpSync(urlStr: String, optionsJson: String) -> String {
         guard let url = URL(string: urlStr) else { return "{\"code\":0,\"headers\":{},\"content\":\"\"}" }
         var req = URLRequest(url: url, timeoutInterval: 12)
         var method = "GET"
@@ -2210,8 +2210,8 @@ final class TvBoxRepository: ObservableObject {
         let sanitized = sanitizeJsSpider(rawScript)
         return await Task.detached(priority: .userInitiated) {
             guard let ctx = JSContext() else { return "" }
-            let reqBlock: @convention(block) (String, String) -> String = { [weak self] u, opt in
-                return self?.performJsHttpSync(urlStr: u, optionsJson: opt) ?? "{\"code\":0,\"headers\":{},\"content\":\"\"}"
+            let reqBlock: @convention(block) (String, String) -> String = { u, opt in
+                return TvBoxRepository.performJsHttpSync(urlStr: u, optionsJson: opt)
             }
             ctx.setObject(unsafeBitCast(reqBlock, to: AnyObject.self), forKeyedSubscript: "__jools_req" as NSString)
             ctx.evaluateScript(Self.drpyRunnerJs)

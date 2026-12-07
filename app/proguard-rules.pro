@@ -26,5 +26,5 @@
 -dontwarn com.chaquo.python.**
 -dontwarn org.jetbrains.annotations.NotNull
 
--keep class com.dokar.quickjs.** { *; }
--dontwarn com.dokar.quickjs.**
+-keep class app.cash.quickjs.** { *; }
+-dontwarn app.cash.quickjs.**

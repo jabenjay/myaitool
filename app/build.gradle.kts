@@ -129,7 +129,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.gson)
     implementation(libs.jsoup)
-    implementation(libs.quickjs.kt)
+    implementation(libs.quickjs.android)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

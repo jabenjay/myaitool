@@ -1111,11 +1111,11 @@ fun PushGitScreen(
                     onClick = {
                         scope.launch {
                             isFetchingRuns = true
-                            engine.listWorkflowRuns(pat, targetRepo, page = 1, perPage = 15).onSuccess { runs ->
-                                workflowRuns = runs
+                            val allTargets = repos.ifEmpty { listOf(targetRepo) }
+                            engine.listAllReposWorkflowRuns(pat, allTargets, page = 1, perRepo = 8).onSuccess { runs ->
                                 historyRuns = runs
                                 historyPage = 1
-                                hasMoreHistory = runs.size >= 15
+                                hasMoreHistory = runs.isNotEmpty()
                             }
                             isFetchingRuns = false
                             pendingFocusRunId = null
@@ -1548,11 +1548,11 @@ fun PushGitScreen(
                 delay(1000L)
                 tick++
                 if (tick % 8 == 0 && pat.isNotBlank() && targetRepo.isNotBlank()) {
-                    engine.listWorkflowRuns(pat, targetRepo, page = 1, perPage = 15).onSuccess { runs ->
-                        workflowRuns = runs
+                    val allTargets = repos.ifEmpty { listOf(targetRepo) }
+                    engine.listAllReposWorkflowRuns(pat, allTargets, page = 1, perRepo = 8).onSuccess { runs ->
                         historyRuns = runs
                         historyPage = 1
-                        hasMoreHistory = runs.size >= 15
+                        hasMoreHistory = runs.isNotEmpty()
                     }
                 }
             }
@@ -1727,7 +1727,8 @@ fun PushGitScreen(
                                     val cleanV = if (rawVer.startsWith("v", ignoreCase = true)) rawVer else "v$rawVer"
                                     " · $cleanV"
                                 } else ""
-                                val metaSubtitle = "${run.branch}$verPart"
+                                val runRepo = run.repoFullName.ifBlank { targetRepo }
+                                val metaSubtitle = if (runRepo.isNotBlank()) "$runRepo · ${run.branch}$verPart" else "${run.branch}$verPart"
                                 val fixedTimeLine = if (isActiveRun) {
                                     val elapsedSec = if (startMs != null) ((nowMs - startMs) / 1000L).coerceAtLeast(0L) else 0L
                                     "开始: $startLocalStr · 已运行 ${elapsedSec}秒"
@@ -1862,7 +1863,7 @@ fun PushGitScreen(
                                                                     if (pat.isNotBlank()) {
                                                                         refreshingRunId = run.id
                                                                         scope.launch {
-                                                                            engine.getWorkflowRun(pat, targetRepo, run.id)
+                                                                            engine.getWorkflowRun(pat, runRepo, run.id)
                                                                                 .onSuccess { updated ->
                                                                                     historyRuns = historyRuns.map { if (it.id == updated.id) updated else it }
                                                                                 }
@@ -1888,7 +1889,7 @@ fun PushGitScreen(
                                                                     if (pat.isNotBlank()) {
                                                                         fetchingArtifactsRunId = run.id
                                                                         scope.launch {
-                                                                            engine.listRunArtifacts(pat, targetRepo, run.id)
+                                                                            engine.listRunArtifacts(pat, runRepo, run.id)
                                                                                 .onSuccess { list ->
                                                                                     if (list.isEmpty()) {
                                                                                         noArtifactsAlertRun = run
@@ -1923,7 +1924,7 @@ fun PushGitScreen(
                                                                     openWorkflowInputDialog(matchedWf)
                                                                 } else if (pat.isNotBlank()) {
                                                                     scope.launch {
-                                                                        val wfList = engine.listWorkflows(pat, targetRepo).getOrDefault(emptyList())
+                                                                        val wfList = engine.listWorkflows(pat, runRepo).getOrDefault(emptyList())
                                                                         if (wfList.isNotEmpty()) {
                                                                             workflows = wfList
                                                                             val targetWf = wfList.firstOrNull { it.name == run.name } ?: wfList.first()
@@ -1949,7 +1950,7 @@ fun PushGitScreen(
                                                                 if (pat.isNotBlank()) {
                                                                     loadingLogRunId = run.id
                                                                     scope.launch {
-                                                                        engine.downloadRunLogsZip(pat, targetRepo, run.id)
+                                                                        engine.downloadRunLogsZip(pat, runRepo, run.id)
                                                                             .onSuccess { zipBytes ->
                                                                                 pendingSaveZipRun = run to zipBytes
                                                                             }
@@ -1977,14 +1978,15 @@ fun PushGitScreen(
                                                 isLoadingMoreHistory = true
                                                 val nextPage = historyPage + 1
                                                 scope.launch {
-                                                    engine.listWorkflowRuns(pat, targetRepo, page = nextPage, perPage = 15)
+                                                    val allTargets = repos.ifEmpty { listOf(targetRepo) }
+                                                    engine.listAllReposWorkflowRuns(pat, allTargets, page = nextPage, perRepo = 8)
                                                         .onSuccess { more ->
                                                             if (more.isEmpty()) {
                                                                 hasMoreHistory = false
                                                             } else {
                                                                 historyRuns = (historyRuns + more).distinctBy { it.id }
                                                                 historyPage = nextPage
-                                                                hasMoreHistory = more.size >= 15
+                                                                hasMoreHistory = more.isNotEmpty()
                                                             }
                                                         }
                                                         .onFailure {
@@ -2051,10 +2053,11 @@ fun PushGitScreen(
                             pendingCancelHistoryRun = null
                             cancellingRunId = run.id
                             scope.launch {
-                                engine.cancelWorkflowRun(pat, targetRepo, run.id)
+                                val cancelRepo = run.repoFullName.ifBlank { targetRepo }
+                                engine.cancelWorkflowRun(pat, cancelRepo, run.id)
                                     .onSuccess {
                                         Toast.makeText(context, "已请求取消工作流", Toast.LENGTH_SHORT).show()
-                                        engine.getWorkflowRun(pat, targetRepo, run.id).onSuccess { updated ->
+                                        engine.getWorkflowRun(pat, cancelRepo, run.id).onSuccess { updated ->
                                             historyRuns = historyRuns.map { if (it.id == updated.id) updated else it }
                                         }
                                     }

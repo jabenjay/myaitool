@@ -503,6 +503,7 @@ struct PushGitView: View {
                 pat: pat,
                 repo: targetRepo,
                 initialRuns: workflowRuns,
+                allRepos: repos.isEmpty ? [targetRepo] : repos,
                 targetRunId: focusHistoryRunId,
                 focusTrigger: focusHistoryTrigger,
                 onOpenDownloader: {
@@ -864,7 +865,9 @@ struct PushGitView: View {
 
                 Button {
                     Task {
-                        if let runs = try? await engine.listWorkflowRuns(pat, repo: targetRepo, page: 1, perPage: 15) {
+                        let allTargets = repos.isEmpty ? [targetRepo] : repos
+                        let runs = await engine.listAllReposWorkflowRuns(pat, repos: allTargets, page: 1, perRepo: 8)
+                        if !runs.isEmpty {
                             workflowRuns = runs
                         }
                         focusHistoryRunId = nil
@@ -1798,6 +1801,7 @@ struct BuildHistorySheet: View {
     let pat: String
     let repo: String
     let initialRuns: [WorkflowRunInfo]
+    var allRepos: [String] = []
     let targetRunId: Int64?
     let focusTrigger: UUID
     var onOpenDownloader: (() -> Void)? = nil
@@ -1890,7 +1894,8 @@ struct BuildHistorySheet: View {
                                 let cleanV = extractedVer.lowercased().hasPrefix("v") ? extractedVer : "v\(extractedVer)"
                                 return (cleaned, " · \(cleanV)")
                             }()
-                            let metaLine = "\(run.branch)\(verPart)"
+                            let runRepo = run.repoFullName.isEmpty ? repo : run.repoFullName
+                            let metaLine = runRepo.isEmpty ? "\(run.branch)\(verPart)" : "\(runRepo) · \(run.branch)\(verPart)"
                             let fixedTimeLine = isActiveRun
                                 ? "开始: \(startStr) · 已运行 \(elapsedSec)秒"
                                 : "开始: \(startStr) · 结束: \(endStr)"
@@ -2012,15 +2017,15 @@ struct BuildHistorySheet: View {
                         isLoadingMore = true
                         let next = page + 1
                         Task {
-                            if let more = try? await engine.listWorkflowRuns(pat, repo: repo, page: next, perPage: 15) {
-                                if more.isEmpty {
-                                    hasMore = false
-                                } else {
-                                    let existing = Set(runs.map { $0.id })
-                                    runs.append(contentsOf: more.filter { !existing.contains($0.id) })
-                                    page = next
-                                    hasMore = more.count >= 15
-                                }
+                            let targets = allRepos.isEmpty ? [repo] : allRepos
+                            let more = await engine.listAllReposWorkflowRuns(pat, repos: targets, page: next, perRepo: 8)
+                            if more.isEmpty {
+                                hasMore = false
+                            } else {
+                                let existing = Set(runs.map { $0.id })
+                                runs.append(contentsOf: more.filter { !existing.contains($0.id) })
+                                page = next
+                                hasMore = !more.isEmpty
                             }
                             isLoadingMore = false
                         }
@@ -2046,9 +2051,11 @@ struct BuildHistorySheet: View {
                 let needsTargetFetch = targetRunId.map { tid in !runs.contains(where: { $0.id == tid }) } ?? false
                 if (runs.isEmpty || needsTargetFetch) && !pat.isEmpty {
                     Task {
-                        if let fresh = try? await engine.listWorkflowRuns(pat, repo: repo, page: 1, perPage: 15) {
+                        let targets = allRepos.isEmpty ? [repo] : allRepos
+                        let fresh = await engine.listAllReposWorkflowRuns(pat, repos: targets, page: 1, perRepo: 8)
+                        if !fresh.isEmpty {
                             runs = fresh
-                            hasMore = fresh.count >= 15
+                            hasMore = true
                             triggerFocusIfNeeded(proxy: proxy)
                         }
                     }
@@ -2069,9 +2076,11 @@ struct BuildHistorySheet: View {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     tick += 1
                     if tick % 8 == 0 && !pat.isEmpty {
-                        if let fresh = try? await engine.listWorkflowRuns(pat, repo: repo, page: 1, perPage: 15) {
+                        let targets = allRepos.isEmpty ? [repo] : allRepos
+                        let fresh = await engine.listAllReposWorkflowRuns(pat, repos: targets, page: 1, perRepo: 8)
+                        if !fresh.isEmpty {
                             runs = fresh
-                            hasMore = fresh.count >= 15
+                            hasMore = true
                         }
                     }
                 }
@@ -2260,7 +2269,8 @@ struct BuildHistorySheet: View {
         fetchingArtifactsRunId = run.id
         Task {
             do {
-                let list = try await engine.listRunArtifacts(pat, repo: repo, runId: run.id)
+                let runRepo = run.repoFullName.isEmpty ? repo : run.repoFullName
+                let list = try await engine.listRunArtifacts(pat, repo: runRepo, runId: run.id)
                 if list.isEmpty {
                     showNoArtifactsAlert = true
                 } else {
@@ -2306,7 +2316,8 @@ struct BuildHistorySheet: View {
         cancellingRunId = run.id
         Task {
             do {
-                try await engine.cancelWorkflowRun(pat, repo: repo, runId: run.id)
+                let runRepo = run.repoFullName.isEmpty ? repo : run.repoFullName
+                try await engine.cancelWorkflowRun(pat, repo: runRepo, runId: run.id)
                 saveToastMessage = "已请求取消工作流"
                 if let updated = try? await engine.getWorkflowRun(pat, repo: repo, runId: run.id),
                    let idx = runs.firstIndex(where: { $0.id == updated.id }) {
@@ -2324,7 +2335,8 @@ struct BuildHistorySheet: View {
         refreshingRunId = run.id
         Task {
             do {
-                let updated = try await engine.getWorkflowRun(pat, repo: repo, runId: run.id)
+                let runRepo = run.repoFullName.isEmpty ? repo : run.repoFullName
+                let updated = try await engine.getWorkflowRun(pat, repo: runRepo, runId: run.id)
                 if let idx = runs.firstIndex(where: { $0.id == updated.id }) {
                     runs[idx] = updated
                 }
@@ -2340,7 +2352,8 @@ struct BuildHistorySheet: View {
         fetchingLogRunId = run.id
         Task {
             do {
-                let data = try await engine.downloadRunLogsZip(pat, repo: repo, runId: run.id)
+                let runRepo = run.repoFullName.isEmpty ? repo : run.repoFullName
+                let data = try await engine.downloadRunLogsZip(pat, repo: runRepo, runId: run.id)
                 pendingSaveZip = (run, data)
             } catch {
                 saveToastMessage = error.localizedDescription

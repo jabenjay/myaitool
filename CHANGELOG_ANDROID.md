@@ -1,2 +1,2 @@
-- Android 端影视模块新增 QuickJS（`quickjs-kt`）本地 JS 引擎与 `drpy2` / `__JS_SPIDER__` 运行时桥接，支持直接解析运行 `.js` / `drpy` 结尾站点（首页、分类、搜索、详情与播放解析）
-- 同时保留已集成的 Chaquopy Python 3.11 引擎（支持 `.py` 结尾站点）
+- PushGit「构建历史」改为并发汇总所有已授权仓库的构建记录与进行中状态（构建中置顶、卡片展示所属仓库名），无需切换仓库即可查看与操作（刷新/取消/下载成果/获取日志/再次构建）
+- 修复 `quickjs-kt` 触发 Kotlin 元数据版本冲突的编译错误，改用纯 Java/JNI 版 `app.cash.quickjs:quickjs-android`（0.9.2）

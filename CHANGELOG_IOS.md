@@ -1,1 +1,2 @@
-- iOS 端影视模块新增基于系统 `JavaScriptCore` 的本地 JS 引擎与 `drpy2` / `__JS_SPIDER__` 运行时桥接，支持直接解析运行 `.js` / `drpy` 结尾站点（首页、分类、搜索与详情解析）
+- PushGit「构建历史」改为并发汇总所有已授权仓库的构建记录与进行中状态（构建中置顶、卡片展示所属仓库名），无需切换仓库即可查看与操作
+- 修复 `TvBoxRepository.swift` 中 `extHttpUrl` 访问权限及 `JavaScriptCore` 同步桥接的 Swift 6 并发隔离编译报错
