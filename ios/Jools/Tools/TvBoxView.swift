@@ -100,6 +100,7 @@ struct TvBoxView: View {
     @State private var tvHistoryExpanded = false
     @State private var searchResultItems: [VodItem] = []
     @State private var activeSearchKeyword: String = ""
+    @State private var activeSearchTask: Task<Void, Never>? = nil
     @State private var searchSelectedSiteKey: String = ""
     @State private var isSearchingVod: Bool = false
     @State private var isProbingMetrics: Bool = false
@@ -2880,9 +2881,10 @@ struct TvBoxView: View {
         selectedDetail = nil
         homeTab = 0
         searchSelectedSiteKey = ""
+        activeSearchTask?.cancel()
         isShowingSearchResults = true
         searchResultItems = []
-        Task {
+        activeSearchTask = Task {
             isSearchingVod = true
             let cachedSites = repo.collectCachedHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
             for s in cachedSites { knownSitesByKey[s.key] = s; knownSitesByApi[s.effectiveApi] = s }
@@ -2895,9 +2897,10 @@ struct TvBoxView: View {
 
             async let extraSitesTask = repo.collectHttpDirectSites(currentSites: parsedConfig?.sites ?? [])
 
-            var results = await repo.searchSitesConcurrently(sites: orderedCached, keyword: q, threads: 48) { partial in
+            var results = await repo.searchSitesConcurrently(sites: orderedCached, keyword: q, threads: 24) { partial in
                 if activeSearchKeyword == q && !partial.isEmpty {
                     searchResultItems = partial
+                    isSearchingVod = false
                 }
             }
 
@@ -2906,7 +2909,7 @@ struct TvBoxView: View {
             let cachedApis = Set(orderedCached.map { $0.effectiveApi })
             let extraSites = allSites.filter { !cachedApis.contains($0.effectiveApi) }
             if !extraSites.isEmpty && activeSearchKeyword == q {
-                let extraResults = await repo.searchSitesConcurrently(sites: extraSites, keyword: q, threads: 48) { partial in
+                let extraResults = await repo.searchSitesConcurrently(sites: extraSites, keyword: q, threads: 24) { partial in
                     if activeSearchKeyword == q && !partial.isEmpty {
                         let merged = results + partial
                         var seen = Set<String>()
@@ -4541,7 +4544,27 @@ struct TvBoxDanmakuSearchSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
-            .onAppear {
+            .task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            let merged = await repo.syncMergedSitePoolInBackground(currentSites: parsedConfig?.sites ?? [])
+            for st in merged {
+                knownSitesByKey[st.key] = st
+                knownSitesByApi[st.effectiveApi] = st
+            }
+        }
+        .onChange(of: searchResultItems.count) { _ in
+            guard showFullscreenSourcePicker, let curD = selectedDetail else { return }
+            let cleanTitle = curD.item.vodName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let liveMatches = searchResultItems.filter {
+                $0.vodName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanTitle) == .orderedSame && $0.siteKey != "__douban_hot__"
+            }
+            if !liveMatches.isEmpty {
+                var seen = Set<String>()
+                let combined = (fullscreenSourceCandidates + liveMatches).filter { seen.insert("\($0.siteKey)_\($0.vodId)").inserted }
+                fullscreenSourceCandidates = sortSourceCandidatesBySpeed(combined)
+            }
+        }
+        .onAppear {
                 keyword = initialKeyword
                 if !keyword.isEmpty { runSearch() }
             }

@@ -255,7 +255,7 @@ class TvBoxSpiderManager(
         }
     }
     private val spiderInstances = ConcurrentHashMap<String, Any>()
-    private val spiderSearchSem = Semaphore(2)
+    private val spiderSearchSem = Semaphore(6)
 
     private val sslFactory by lazy {
         runCatching {

@@ -1260,6 +1260,9 @@ fun TvBoxScreen(
             }
         }
         loadSubscription(activeSub)
+        kotlinx.coroutines.delay(1500L)
+        val merged = repo.syncMergedSitePoolInBackground(parsedConfig?.sites.orEmpty())
+        merged.forEach { knownSitesByKey[it.key] = it; knownSitesByApi[it.effectiveApi] = it }
     }
 
     fun isDirectMediaUrl(url: String): Boolean {
@@ -1703,9 +1706,12 @@ fun TvBoxScreen(
         }
     }
 
+    var activeSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
     fun performSearch(query: String) {
         val q = query.trim()
         if (q.isEmpty()) return
+        activeSearchJob?.cancel()
         triggerDailyWallBackgroundRefreshIfNeeded()
         showTvSearchHistory = false
         tvHistoryExpanded = false
@@ -1716,7 +1722,7 @@ fun TvBoxScreen(
         homeTab = 0
         isShowingSearchResults = true
         searchResultItems = emptyList()
-        scope.launch {
+        activeSearchJob = scope.launch {
             isSearching = true
             repo.clearSearchLogs()
             repo.appendSearchLog("UI发起搜索: \"$q\", activeSub=${activeSubId}, parsedSites=${parsedConfig?.sites?.size ?: 0}")
@@ -1731,11 +1737,12 @@ fun TvBoxScreen(
             val results = repo.searchSitesConcurrently(
                 sites = orderedSites,
                 keyword = q,
-                threads = tvSearchThreads,
+                threads = tvSearchThreads.coerceIn(16, 32),
                 onPartialResults = { partial ->
                     withContext(Dispatchers.Main) {
                         if (activeSearchKeyword == q && partial.isNotEmpty()) {
                             searchResultItems = partial
+                            isSearching = false
                         }
                     }
                 }
@@ -2194,6 +2201,24 @@ fun TvBoxScreen(
             }
             fullscreenSourceCandidates = sortSourceCandidatesBySpeed(finalList)
             isLoadingFullscreenSources = false
+        }
+    }
+
+    LaunchedEffect(searchResultItems, showFullscreenSourcePicker, selectedDetail) {
+        val curD = selectedDetail ?: return@LaunchedEffect
+        if (!showFullscreenSourcePicker) return@LaunchedEffect
+        val cleanTitle = curD.item.vodName.trim()
+        val liveMatches = searchResultItems.filter {
+            it.vodName.trim().equals(cleanTitle, ignoreCase = true) && it.siteKey != "__douban_hot__"
+        }
+        if (liveMatches.isNotEmpty()) {
+            val merged = (fullscreenSourceCandidates + liveMatches)
+                .distinctBy { "${it.siteKey}_${it.vodId}" }
+                .sortedWith(
+                    compareByDescending<VodItem> { if (it.speedKbps > 0.0) it.speedKbps else -1.0 }
+                        .thenBy { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }
+                )
+            fullscreenSourceCandidates = merged
         }
     }
 

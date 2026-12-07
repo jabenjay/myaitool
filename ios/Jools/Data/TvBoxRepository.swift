@@ -15,7 +15,7 @@ struct TvBoxRepoEntry: Identifiable, Equatable {
     let url: String
 }
 
-struct TvBoxSite: Identifiable, Equatable {
+struct TvBoxSite: Identifiable, Equatable, Codable {
     var id: String { key }
     let key: String
     let name: String
@@ -329,11 +329,97 @@ final class TvBoxRepository: ObservableObject {
         reload()
     }
 
+    private var mergedPoolURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("tvbox_merged_sites_v1.json")
+    }
+
+    private func siteDedupKey(_ site: TvBoxSite) -> String {
+        if site.isHttpDirectSupported {
+            return "http|\(site.effectiveApi.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
+        }
+        return "plugin|\(site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(site.ext.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    func loadMergedSitePool() -> [TvBoxSite] {
+        guard let data = try? Data(contentsOf: mergedPoolURL),
+              let decoded = try? JSONDecoder().decode([TvBoxSite].self, from: data) else {
+            return []
+        }
+        return decoded.filter { $0.isAnySupported && $0.searchable }
+    }
+
+    private func saveMergedSitePool(_ sites: [TvBoxSite]) {
+        if let data = try? JSONEncoder().encode(sites) {
+            try? data.write(to: mergedPoolURL, options: .atomic)
+        }
+    }
+
+    func syncMergedSitePoolInBackground(currentSites: [TvBoxSite] = []) async -> [TvBoxSite] {
+        var result: [TvBoxSite] = []
+        var seen = Set<String>()
+        func addSite(_ s: TvBoxSite) {
+            if s.isAnySupported && s.searchable && seen.insert(siteDedupKey(s)).inserted {
+                result.append(s)
+            }
+        }
+        currentSites.forEach { addSite($0) }
+        loadMergedSitePool().forEach { addSite($0) }
+        Self.builtinDirectCmsSites.forEach { addSite($0) }
+
+        var multiRepoTargets: [(TvBoxSubscription, TvBoxRepoEntry)] = []
+        for sub in subscriptions {
+            let cfg: TvBoxParsedConfig?
+            if let c = cachedConfig(for: sub.id) {
+                cfg = c
+            } else if sub.id == Self.builtinCmsDirectId || sub.url == "builtin://cms_direct" {
+                cfg = TvBoxParsedConfig(repos: [], sites: Self.builtinDirectCmsSites, parses: [])
+            } else {
+                cfg = try? await loadConfig(sub: sub)
+            }
+            if let cfg {
+                cfg.sites.forEach { addSite($0) }
+                for r in cfg.repos { multiRepoTargets.append((sub, r)) }
+            }
+        }
+        if !multiRepoTargets.isEmpty {
+            var seenRepoUrl = Set<String>()
+            let uniqueRepos = Array(multiRepoTargets.filter { seenRepoUrl.insert($0.1.url).inserted }.prefix(30))
+            let innerConfigs = await withTaskGroup(of: TvBoxParsedConfig?.self) { group in
+                for (sub, repoEntry) in uniqueRepos {
+                    group.addTask {
+                        try? await self.loadConfig(sub: sub, overrideURL: repoEntry.url)
+                    }
+                }
+                var out: [TvBoxParsedConfig] = []
+                for await c in group {
+                    if let c { out.append(c) }
+                }
+                return out
+            }
+            for cfg in innerConfigs {
+                cfg.sites.forEach { addSite($0) }
+            }
+        }
+        if !result.isEmpty {
+            saveMergedSitePool(result)
+        }
+        return result
+    }
+
     func collectCachedHttpDirectSites(currentSites: [TvBoxSite]) -> [TvBoxSite] {
-        var result = currentSites.filter { $0.isAnySupported && $0.searchable }
-        var seen = Set(result.map { $0.effectiveApi })
+        var result: [TvBoxSite] = []
+        var seen = Set<String>()
+        for s in currentSites where s.isAnySupported && s.searchable {
+            if seen.insert(siteDedupKey(s)).inserted { result.append(s) }
+        }
+        for s in loadMergedSitePool() where s.isAnySupported && s.searchable {
+            if seen.insert(siteDedupKey(s)).inserted { result.append(s) }
+        }
         for s in Self.builtinDirectCmsSites {
-            if seen.insert(s.effectiveApi).inserted {
+            if seen.insert(siteDedupKey(s)).inserted {
                 result.append(s)
             }
         }
@@ -348,21 +434,27 @@ final class TvBoxRepository: ObservableObject {
             }
             if let sites = cfg?.sites {
                 for s in sites where s.isAnySupported && s.searchable {
-                    if seen.insert(s.effectiveApi).inserted {
+                    if seen.insert(siteDedupKey(s)).inserted {
                         result.append(s)
                     }
                 }
             }
-            if result.count >= 240 { break }
+            if result.count >= 500 { break }
         }
-        return Array(result.prefix(240))
+        return Array(result.prefix(500))
     }
 
     func collectHttpDirectSites(currentSites: [TvBoxSite]) async -> [TvBoxSite] {
-        var result = currentSites.filter { $0.isAnySupported && $0.searchable }
-        var seen = Set(result.map { $0.effectiveApi })
+        var result: [TvBoxSite] = []
+        var seen = Set<String>()
+        for s in currentSites where s.isAnySupported && s.searchable {
+            if seen.insert(siteDedupKey(s)).inserted { result.append(s) }
+        }
+        for s in loadMergedSitePool() where s.isAnySupported && s.searchable {
+            if seen.insert(siteDedupKey(s)).inserted { result.append(s) }
+        }
         for s in Self.builtinDirectCmsSites {
-            if seen.insert(s.effectiveApi).inserted {
+            if seen.insert(siteDedupKey(s)).inserted {
                 result.append(s)
             }
         }
@@ -377,12 +469,12 @@ final class TvBoxRepository: ObservableObject {
             }
             if let sites = cfg?.sites {
                 for s in sites where s.isAnySupported && s.searchable {
-                    if seen.insert(s.effectiveApi).inserted {
+                    if seen.insert(siteDedupKey(s)).inserted {
                         result.append(s)
                     }
                 }
             }
-            if result.count >= 200 { break }
+            if result.count >= 500 { break }
         }
         var multiRepoTargets: [(TvBoxSubscription, TvBoxRepoEntry)] = []
         for sub in subscriptions {
@@ -393,7 +485,7 @@ final class TvBoxRepository: ObservableObject {
         let uncachedSubs = subscriptions.filter { sub in
             sub.id != Self.builtinCmsDirectId && sub.url != "builtin://cms_direct" && cachedConfig(for: sub.id) == nil
         }
-        if !uncachedSubs.isEmpty && result.count < 240 {
+        if !uncachedSubs.isEmpty && result.count < 500 {
             let loadedPairs = await withTaskGroup(of: (TvBoxSubscription, TvBoxParsedConfig?)?.self) { group in
                 for sub in uncachedSubs {
                     group.addTask {
@@ -411,13 +503,13 @@ final class TvBoxRepository: ObservableObject {
             }
             for (sub, cfg) in loadedPairs {
                 for s in cfg.sites where s.isAnySupported && s.searchable {
-                    if seen.insert(s.effectiveApi).inserted { result.append(s) }
+                    if seen.insert(siteDedupKey(s)).inserted { result.append(s) }
                 }
                 for r in cfg.repos.prefix(6) { multiRepoTargets.append((sub, r)) }
-                if result.count >= 240 { break }
+                if result.count >= 500 { break }
             }
         }
-        if !multiRepoTargets.isEmpty && result.count < 240 {
+        if !multiRepoTargets.isEmpty && result.count < 500 {
             var seenRepoUrl = Set<String>()
             let uniqueRepos = multiRepoTargets.filter { seenRepoUrl.insert($0.1.url).inserted }.prefix(12)
             let innerConfigs = await withTaskGroup(of: TvBoxParsedConfig?.self) { group in
@@ -436,12 +528,12 @@ final class TvBoxRepository: ObservableObject {
             }
             for cfg in innerConfigs {
                 for s in cfg.sites where s.isAnySupported && s.searchable {
-                    if seen.insert(s.effectiveApi).inserted { result.append(s) }
+                    if seen.insert(siteDedupKey(s)).inserted { result.append(s) }
                 }
-                if result.count >= 240 { break }
+                if result.count >= 500 { break }
             }
         }
-        return Array(result.prefix(240))
+        return Array(result.prefix(500))
     }
 
     func setSearchThreads(_ value: Int) {
@@ -462,11 +554,11 @@ final class TvBoxRepository: ObservableObject {
         threads: Int? = nil,
         onPartial: (@MainActor @Sendable ([VodItem]) -> Void)? = nil
     ) async -> [VodItem] {
-        let targets = Array(sites.filter { $0.isAnySupported && $0.searchable }.prefix(240))
+        let targets = Array(sites.filter { $0.isAnySupported && $0.searchable }.prefix(500))
         guard !targets.isEmpty else { return [] }
-        let limit = max(32, min(64, threads ?? searchThreads))
+        let limit = max(16, min(32, threads ?? searchThreads))
         let normKw = normalizeSearchText(keyword)
-        let deadline = Date().addingTimeInterval(10.0)
+        let deadline = Date().addingTimeInterval(45.0)
 
         return await withTaskGroup(of: [VodItem].self) { group in
             var idx = 0
