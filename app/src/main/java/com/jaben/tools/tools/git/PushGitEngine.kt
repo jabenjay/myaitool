@@ -771,13 +771,12 @@ class PushGitEngine(private val context: Context) {
         runCatching {
             val targets = repos.map { it.trim() }.filter { it.isNotBlank() }.distinct()
             if (targets.isEmpty()) return@runCatching emptyList()
-            val lists = kotlinx.coroutines.coroutineScope {
-                val deferreds = targets.map { r ->
-                    kotlinx.coroutines.async {
+            val lists = coroutineScope {
+                targets.map { r ->
+                    async {
                         listWorkflowRuns(pat, r, page = page, perPage = perRepo).getOrDefault(emptyList())
                     }
-                }
-                deferreds.map { it.await() }
+                }.awaitAll()
             }
             lists.flatten().distinctBy { it.id }.sortedWith(
                 compareByDescending<WorkflowRunInfo> { it.status != "completed" }

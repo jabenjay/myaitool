@@ -85,7 +85,7 @@ class TvBoxSpiderManager(
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
                 if (this is HttpsURLConnection) {
                     sslFactory?.let { sslSocketFactory = it }
-                    hostnameVerifier = trustAllVerifier
+                    hostnameVerifier = trustAllHosts
                 }
                 if (hdrObj != null) {
                     val keys = hdrObj.keys()
@@ -130,7 +130,7 @@ class TvBoxSpiderManager(
             return@withContext null
         }
         if (failedJsUrls.contains(rawUrl)) return@withContext null
-        val key = md5(rawUrl)
+        val key = md5Hex(rawUrl)
         val cached = File(jsCacheDir, "$key.js")
         if (cached.exists() && cached.length() > 32L) {
             return@withContext runCatching { cached.readText(Charsets.UTF_8) }.getOrNull()
@@ -149,7 +149,7 @@ class TvBoxSpiderManager(
                         setRequestProperty("User-Agent", "okhttp/4.12.0")
                         if (this is HttpsURLConnection) {
                             sslFactory?.let { sslSocketFactory = it }
-                            hostnameVerifier = trustAllVerifier
+                            hostnameVerifier = trustAllHosts
                         }
                     }
                     try {
@@ -212,7 +212,7 @@ class TvBoxSpiderManager(
             return@withContext null
         }
         if (failedPyUrls.contains(rawUrl)) return@withContext null
-        val key = md5(rawUrl)
+        val key = md5Hex(rawUrl)
         val cached = File(pyCacheDir, "$key.py")
         if (cached.exists() && cached.length() > 64L) return@withContext cached
 
@@ -228,7 +228,7 @@ class TvBoxSpiderManager(
                         setRequestProperty("User-Agent", "okhttp/4.12.0")
                         if (this is HttpsURLConnection) {
                             sslFactory?.let { sslSocketFactory = it }
-                            hostnameVerifier = trustAllVerifier
+                            hostnameVerifier = trustAllHosts
                         }
                     }
                     try {

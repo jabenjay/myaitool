@@ -28,7 +28,7 @@ data class TvBoxSite(
     val categories: List<String> = emptyList(),
     val jar: String = ""
 ) {
-    private val extHttpUrl: String
+    val extHttpUrl: String
         get() {
             val t = ext.trim()
             if (t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true)) {
