@@ -1,3 +1,3 @@
-# iOS 更新日志 (v364)
+# iOS 更新日志 (v365)
 
-- 修复 `TvBoxRepository.swift` 中 `TvBoxSubscription` 属性名引用错误（`isBuiltIn` 修正为 `isPreset`），解决 iOS IPA 编译失败问题。
+- 修复 `TvBoxRepository.swift` 中 `syncMergedSitePoolInBackground` 并发任务闭包内调用 `@MainActor` 方法 `cachedConfig(for:)` 及在 `??` 操作符内使用 `await` 导致的 Swift 编译报错。

@@ -373,8 +373,16 @@ final class TvBoxRepository: ObservableObject {
                     if sub.id == Self.builtinCmsDirectId || sub.url == "builtin://cms_direct" {
                         return (sub, TvBoxParsedConfig(repos: [], sites: Self.builtinDirectCmsSites, parses: []))
                     }
-                    let fresh: TvBoxParsedConfig? = forceRefreshSubs ? (try? await self.loadConfig(sub: sub)) : nil
-                    let cfg = fresh ?? self.cachedConfig(for: sub.id) ?? (try? await self.loadConfig(sub: sub))
+                    var cfg: TvBoxParsedConfig? = nil
+                    if forceRefreshSubs {
+                        cfg = try? await self.loadConfig(sub: sub)
+                    }
+                    if cfg == nil {
+                        cfg = await self.cachedConfig(for: sub.id)
+                    }
+                    if cfg == nil {
+                        cfg = try? await self.loadConfig(sub: sub)
+                    }
                     return (sub, cfg)
                 }
             }
