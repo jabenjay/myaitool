@@ -16,7 +16,7 @@ okhttp = "4.12.0"
 gson = "2.11.0"
 jsoup = "1.18.3"
 chaquopy = "17.2.0"
-quickjsKt = "1.0.18"
+quickjsKt = "1.0.3"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

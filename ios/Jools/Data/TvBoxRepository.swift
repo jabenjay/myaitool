@@ -1720,7 +1720,7 @@ final class TvBoxRepository: ObservableObject {
 
     private static var jsScriptCache: [String: String] = [:]
     private static let jsScriptLock = NSLock()
-    private static let drpyRunnerJs: String = """
+    private static let drpyRunnerJs: String = #"""
 // Jools TVBox JS / drpy2 Runtime Bridge (ES5/ES6 compatible for QuickJS & JavaScriptCore)
 (function(global) {
     if (global.__JOOLS_DRPY_READY__) return;
@@ -2118,7 +2118,7 @@ final class TvBoxRepository: ObservableObject {
     };
 })(this);
 
-"""
+"""#
 
     private func downloadJsScript(site: TvBoxSite) async -> String? {
         let cleanExt = site.extHttpUrl.trimmingCharacters(in: .whitespacesAndNewlines)
