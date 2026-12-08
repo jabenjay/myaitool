@@ -1,3 +1,3 @@
-# Android 更新日志 (v375)
+# Android 更新日志 (v376)
 
-- 为全屏播放器（影视与内置播放器）新增**双指捏合缩放画面**功能（支持 `50% ~ 300%` 实时缩放与百分比提示，松手靠近 `100%` 自动吸附还原，退出全屏自动复位，不干扰单指进度/亮度/音量/长按倍速手势）。
+- 修复 `LegadoReaderScreen.kt` 中拖动排序结束保存顺序时误写为 `onReorder` 导致的编译报错（修正为 `LegadoBookSourceManager.saveSubscriptionOrder`）。

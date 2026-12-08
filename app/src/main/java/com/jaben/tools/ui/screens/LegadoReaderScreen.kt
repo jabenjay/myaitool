@@ -1828,14 +1828,14 @@ fun LegadoReaderScreen(
                                     if (draggingKey != null) {
                                         draggingKey = null
                                         dragOffsetY = 0f
-                                        onReorder(orderedSubscriptions.map { it.name })
+                                        LegadoBookSourceManager.saveSubscriptionOrder(context, orderedSubscriptions.map { it.key })
                                     }
                                 },
                                 onDragCancel = {
                                     if (draggingKey != null) {
                                         draggingKey = null
                                         dragOffsetY = 0f
-                                        onReorder(orderedSubscriptions.map { it.name })
+                                        LegadoBookSourceManager.saveSubscriptionOrder(context, orderedSubscriptions.map { it.key })
                                     }
                                 }
                             )
