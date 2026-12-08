@@ -1,3 +1,3 @@
-# Android 更新日志 (v371)
+# Android 更新日志 (v372)
 
-- 将 **「整理 / 整理中」** 按钮从影视主界面移除，统一移至「影视源与弹幕源管理 → 影视源」列表顶部的 **「全部更新」** 按钮左侧，主界面更简洁。
+- 修复 `TvBoxRepository.kt` 中 `startOrganizeAllSubscriptions` 漏声明局部变量 `dupSkipped` 导致的 Release APK 编译错误。

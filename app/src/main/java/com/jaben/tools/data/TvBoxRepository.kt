@@ -645,11 +645,16 @@ class TvBoxRepository(context: Context) {
             val seenKeys = mutableSetOf<String>()
             val multiRepoTargets = mutableListOf<Pair<TvBoxSubscription, TvBoxRepoEntry>>()
             val stateMutex = Mutex()
+            var dupSkipped = 0
 
             fun addSite(s: TvBoxSite) {
-                if (s.isAnySupported && s.searchable && seenKeys.add(siteDedupKey(s))) {
-                    val jarVal = s.jar.ifBlank { siteSpiderJarMap[s.key].orEmpty() }
-                    result.add(if (s.jar.isBlank() && jarVal.isNotBlank()) s.copy(jar = jarVal) else s)
+                if (s.isAnySupported && s.searchable) {
+                    if (seenKeys.add(siteDedupKey(s))) {
+                        val jarVal = s.jar.ifBlank { siteSpiderJarMap[s.key].orEmpty() }
+                        result.add(if (s.jar.isBlank() && jarVal.isNotBlank()) s.copy(jar = jarVal) else s)
+                    } else {
+                        dupSkipped++
+                    }
                 }
             }
 
