@@ -1,3 +1,3 @@
-# Android 更新日志 (v372)
+# Android 更新日志 (v373)
 
-- 修复 `TvBoxRepository.kt` 中 `startOrganizeAllSubscriptions` 漏声明局部变量 `dupSkipped` 导致的 Release APK 编译错误。
+- 修复搜索一直转圈、出结果极慢且站点不全的问题：将 HTTP 直连 CMS 站点（24~36 并发、内置直连优先、4.5 秒超时）与 Jar/Python/JS/XBPQ 爬虫站点（独立 10 并发通道、8 秒超时）彻底拆分为两条互不阻塞的并行通道，秒出大批搜索结果同时网盘与插件源并行补全。

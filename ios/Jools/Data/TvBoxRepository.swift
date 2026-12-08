@@ -831,50 +831,68 @@ final class TvBoxRepository: ObservableObject {
         threads: Int? = nil,
         onPartial: (@MainActor @Sendable ([VodItem]) -> Void)? = nil
     ) async -> [VodItem] {
-        let targets = Array(sites.filter { $0.isAnySupported && $0.searchable }.prefix(2000))
-        guard !targets.isEmpty else { return [] }
-        let limit = max(16, min(32, threads ?? searchThreads))
+        let builtinKeys = Set(Self.builtinDirectCmsSites.map { $0.key })
+        let rawHttp = sites.filter { $0.isHttpDirectSupported && $0.searchable }
+        let httpTargets = Array((rawHttp.filter { builtinKeys.contains($0.key) } + rawHttp.filter { !builtinKeys.contains($0.key) }).prefix(1500))
+        let ruleTargets = Array(sites.filter { !$0.isHttpDirectSupported && $0.isAnySupported && $0.searchable }.prefix(300))
+        guard !httpTargets.isEmpty || !ruleTargets.isEmpty else { return [] }
+        let httpLimit = max(24, min(36, threads ?? searchThreads))
+        let ruleLimit = 8
         let normKw = normalizeSearchText(keyword)
-        let deadline = Date().addingTimeInterval(90.0)
+        let deadline = Date().addingTimeInterval(75.0)
 
-        return await withTaskGroup(of: [VodItem].self) { group in
-            var idx = 0
-            while idx < min(limit, targets.count) {
-                let site = targets[idx]
-                group.addTask {
-                    await self.searchSite(site: site, keyword: keyword)
-                }
-                idx += 1
-            }
+        @MainActor
+        final class SearchLaneState {
             var combined: [VodItem] = []
             var lastEmit = Date.distantPast
-            while let part = await group.next() {
-                if !part.isEmpty {
-                    combined.append(contentsOf: part)
-                    if let onPartial, Date().timeIntervalSince(lastEmit) >= 0.15 {
-                        lastEmit = Date()
-                        let ranked = self.rankSearchResults(combined, normKw: normKw)
-                        await onPartial(ranked)
-                    }
-                }
-                if Date() >= deadline {
-                    group.cancelAll()
-                    break
-                }
-                if idx < targets.count {
-                    let nextSite = targets[idx]
+        }
+        let acc = SearchLaneState()
+
+        @MainActor
+        func runLane(targets: [TvBoxSite], limit: Int) async {
+            guard !targets.isEmpty else { return }
+            await withTaskGroup(of: [VodItem].self) { group in
+                var idx = 0
+                while idx < min(limit, targets.count) {
+                    let site = targets[idx]
                     group.addTask {
-                        await self.searchSite(site: nextSite, keyword: keyword)
+                        await self.searchSite(site: site, keyword: keyword)
                     }
                     idx += 1
                 }
+                while let part = await group.next() {
+                    if !part.isEmpty {
+                        acc.combined.append(contentsOf: part)
+                        if let onPartial, Date().timeIntervalSince(acc.lastEmit) >= 0.15 {
+                            acc.lastEmit = Date()
+                            let ranked = self.rankSearchResults(acc.combined, normKw: normKw)
+                            await onPartial(ranked)
+                        }
+                    }
+                    if Date() >= deadline {
+                        group.cancelAll()
+                        break
+                    }
+                    if idx < targets.count {
+                        let nextSite = targets[idx]
+                        group.addTask {
+                            await self.searchSite(site: nextSite, keyword: keyword)
+                        }
+                        idx += 1
+                    }
+                }
             }
-            let finalRanked = self.rankSearchResults(combined, normKw: normKw)
-            if let onPartial {
-                await onPartial(finalRanked)
-            }
-            return finalRanked
         }
+
+        async let httpTask: Void = runLane(targets: httpTargets, limit: httpLimit)
+        async let ruleTask: Void = runLane(targets: ruleTargets, limit: ruleLimit)
+        _ = await (httpTask, ruleTask)
+
+        let finalRanked = self.rankSearchResults(acc.combined, normKw: normKw)
+        if let onPartial {
+            await onPartial(finalRanked)
+        }
+        return finalRanked
     }
 
     private func rankSearchResults(_ rawItems: [VodItem], normKw: String) -> [VodItem] {

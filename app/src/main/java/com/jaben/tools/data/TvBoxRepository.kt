@@ -1440,7 +1440,10 @@ class TvBoxRepository(context: Context) {
         onPartialResults: (suspend (List<VodItem>) -> Unit)? = null
     ): List<VodItem> = withContext(Dispatchers.IO) {
         val allowJar = getEnableJarSpider()
-        val httpAndRuleTargets = sites.filter { (it.isHttpDirectSupported || it.isXbpqOrXyq || it.isPythonSpider || it.isJsSpider) && it.searchable }
+        val builtinKeys = BUILTIN_DIRECT_CMS_SITES.map { it.key }.toSet()
+        val rawHttp = sites.filter { it.isHttpDirectSupported && it.searchable }
+        val httpTargets = (rawHttp.filter { it.key in builtinKeys } + rawHttp.filterNot { it.key in builtinKeys }).take(1500)
+        val ruleTargets = sites.filter { !it.isHttpDirectSupported && (it.isXbpqOrXyq || it.isPythonSpider || it.isJsSpider) && it.searchable }
         val cloudHints = listOf("玩偶", "4盘", "四盘", "橙", "木偶", "至臻", "二小", "多多", "闪电", "欧哥", "夸克", "阿里", "优汐", "云盘", "wogg", "mogg", "pan", "quark", "ali", "uc")
         val jarTargets = if (allowJar) {
             sites.filter { !it.isHttpDirectSupported && !it.isXbpqOrXyq && !it.isPythonSpider && !it.isJsSpider && it.isSpiderPlugin && it.searchable }
@@ -1448,24 +1451,37 @@ class TvBoxRepository(context: Context) {
                     val hay = "${st.name} ${st.api}".lowercase(Locale.ROOT)
                     if (cloudHints.any { hay.contains(it) }) 1 else 0
                 }
-                .take(250)
+                .take(80)
         } else emptyList()
-        val headHttp = httpAndRuleTargets.take(40)
-        val tailHttp = httpAndRuleTargets.drop(40)
-        val targets = (headHttp + jarTargets + tailHttp).take(2000)
-        val effectiveThreads = threads.coerceIn(16, 32)
-        appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, targets=${targets.size}, threads=$effectiveThreads")
-        if (targets.isEmpty()) return@withContext emptyList()
+        val spiderTargets = (ruleTargets + jarTargets).take(400)
+        val totalTargets = httpTargets.size + spiderTargets.size
+        val effectiveHttpThreads = threads.coerceIn(24, 36)
+        appendSearchLog("searchStart: kw=\"$keyword\", totalSites=${sites.size}, http=${httpTargets.size}, spider=${spiderTargets.size}, threads=$effectiveHttpThreads")
+        if (totalTargets == 0) return@withContext emptyList()
         val normKw = normalizeSearchText(keyword)
-        val sem = Semaphore(effectiveThreads)
+        val httpSem = Semaphore(effectiveHttpThreads)
+        val spiderSem = Semaphore(10)
         val channel = Channel<List<VodItem>>(Channel.UNLIMITED)
         val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
         val bgScope = kotlinx.coroutines.CoroutineScope(searchDispatcher + kotlinx.coroutines.SupervisorJob() + errHandler)
-        val jobs = targets.map { site ->
+
+        val httpJobs = httpTargets.map { site ->
             bgScope.launch {
                 val part = runCatching {
-                    sem.withPermit {
-                        withTimeoutOrNull(if (site.isHttpDirectSupported) 5_000L else 12_000L) {
+                    httpSem.withPermit {
+                        withTimeoutOrNull(4_500L) {
+                            searchSite(site, keyword)
+                        }.orEmpty()
+                    }
+                }.getOrDefault(emptyList())
+                channel.trySend(part)
+            }
+        }
+        val spiderJobs = spiderTargets.map { site ->
+            bgScope.launch {
+                val part = runCatching {
+                    spiderSem.withPermit {
+                        withTimeoutOrNull(8_000L) {
                             searchSite(site, keyword)
                         }.orEmpty()
                     }
@@ -1477,25 +1493,26 @@ class TvBoxRepository(context: Context) {
         val collected = mutableListOf<VodItem>()
         var lastEmitAt = 0L
         var receivedCount = 0
-        withTimeoutOrNull(90_000L) {
-            while (receivedCount < targets.size) {
+        withTimeoutOrNull(75_000L) {
+            while (receivedCount < totalTargets) {
                 val part = channel.receive()
                 receivedCount++
                 if (part.isNotEmpty()) {
                     collected.addAll(part)
                     val now = System.currentTimeMillis()
-                    if (onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 200L)) {
+                    if (onPartialResults != null && (lastEmitAt == 0L || now - lastEmitAt >= 180L)) {
                         lastEmitAt = now
                         onPartialResults.invoke(rankSearchResults(collected, normKw))
                     }
                 }
             }
         }
-        jobs.forEach { it.cancel() }
+        httpJobs.forEach { it.cancel() }
+        spiderJobs.forEach { it.cancel() }
         channel.close()
 
         val finalRanked = rankSearchResults(collected, normKw)
-        appendSearchLog("searchDone: received=$receivedCount/${targets.size}, raw=${collected.size}, ranked=${finalRanked.size}")
+        appendSearchLog("searchDone: received=$receivedCount/$totalTargets, raw=${collected.size}, ranked=${finalRanked.size}")
         onPartialResults?.invoke(finalRanked)
         finalRanked
     }
