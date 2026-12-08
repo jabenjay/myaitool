@@ -131,6 +131,8 @@ struct BuiltInVideoPlayerView: View {
     @State private var dragStartOffset: CGSize = .zero
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
+    @State private var fullscreenVideoScale: CGFloat = 1.0
+    @State private var fullscreenLastScale: CGFloat = 1.0
     @State private var lastTapTime: Date = .distantPast
     @State private var lastTapSide: Int = 0
     @State private var singleTapWorkItem: DispatchWorkItem?
@@ -169,7 +171,9 @@ struct BuiltInVideoPlayerView: View {
                                 .clipped()
                         }
                     }
+                    .scaleEffect(isFullscreen ? fullscreenVideoScale : 1.0)
                     .frame(width: w, height: h)
+                    .clipped()
                     .contentShape(Rectangle())
                     .overlay {
                         if isFullscreen {
@@ -189,6 +193,27 @@ struct BuiltInVideoPlayerView: View {
                                 handleVideoTap(tapX: value.location.x, width: max(1, w))
                             }
                     )
+                    .simultaneousGesture(
+                        MagnificationGesture()
+                            .onChanged { m in
+                                guard isFullscreen else { return }
+                                let next = min(max(0.5, fullscreenLastScale * m), 3.0)
+                                fullscreenVideoScale = next
+                            }
+                            .onEnded { _ in
+                                guard isFullscreen else { return }
+                                if fullscreenVideoScale >= 0.96 && fullscreenVideoScale <= 1.04 {
+                                    fullscreenVideoScale = 1.0
+                                }
+                                fullscreenLastScale = fullscreenVideoScale
+                            }
+                    )
+                    .onChange(of: isFullscreen) { fs in
+                        if !fs {
+                            fullscreenVideoScale = 1.0
+                            fullscreenLastScale = 1.0
+                        }
+                    }
                 } else {
                     Color.black.frame(width: w, height: h)
                     ProgressView().tint(.white)

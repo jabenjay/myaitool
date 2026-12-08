@@ -118,6 +118,7 @@ struct TvBoxView: View {
     @State private var dragSeekStartSec: Double = 0
     @State private var dragSeekTargetSec: Double = 0
     @State private var isBarSeeking: Bool = false
+    @State private var fullscreenVideoScale: CGFloat = 1.0
     @State private var barSliderRatio: Double = 0
     @State private var pendingSeekTargetSec: Double? = nil
     @State private var pendingSeekDeadline: Date = .distantPast
@@ -773,6 +774,7 @@ struct TvBoxView: View {
             OrientationManager.shared.apply(mask: .landscape, preferred: .landscapeRight)
         } else {
             stopLongPressSeek()
+            fullscreenVideoScale = 1.0
             OrientationManager.shared.restoreDefault()
         }
         if wasPlaying {
@@ -1734,6 +1736,7 @@ struct TvBoxView: View {
                 .ignoresSafeArea(edges: fullscreenMode ? .all : [])
             TvBoxAVPlayerSurface(player: player, videoGravity: fillZoomMode ? .resizeAspectFill : .resizeAspect)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .scaleEffect(fullscreenMode ? fullscreenVideoScale : 1.0)
                 .clipped()
                 .ignoresSafeArea(edges: fullscreenMode ? .all : [])
 
@@ -1828,7 +1831,17 @@ struct TvBoxView: View {
                 },
                 onVerticalDragEnded: {
                     isVerticalDragging = false
-                }
+                },
+                onPinchChanged: fullscreenMode ? { delta in
+                    let next = min(max(0.5, fullscreenVideoScale * delta), 3.0)
+                    fullscreenVideoScale = next
+                    showCenterToast("画面 \(Int((next * 100.0).rounded()))%")
+                } : nil,
+                onPinchEnded: fullscreenMode ? {
+                    if fullscreenVideoScale >= 0.96 && fullscreenVideoScale <= 1.04 {
+                        fullscreenVideoScale = 1.0
+                    }
+                } : nil
             )
 
             if sniffingURL != nil || resolvedStreamURL.isEmpty {
@@ -4884,6 +4897,8 @@ private struct TvBoxPlayerGestureOverlay: UIViewRepresentable {
     let onHorizontalDragEnded: () -> Void
     var onVerticalDragChanged: ((Bool, CGFloat) -> Void)? = nil
     var onVerticalDragEnded: (() -> Void)? = nil
+    var onPinchChanged: ((CGFloat) -> Void)? = nil
+    var onPinchEnded: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -4904,12 +4919,17 @@ private struct TvBoxPlayerGestureOverlay: UIViewRepresentable {
         longPress.minimumPressDuration = 0.35
 
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
         pan.delegate = context.coordinator
+
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
+        pinch.delegate = context.coordinator
 
         v.addGestureRecognizer(doubleTap)
         v.addGestureRecognizer(singleTap)
         v.addGestureRecognizer(longPress)
         v.addGestureRecognizer(pan)
+        v.addGestureRecognizer(pinch)
         return v
     }
 
@@ -4951,6 +4971,19 @@ private struct TvBoxPlayerGestureOverlay: UIViewRepresentable {
                 parent.onLongPressBegin(x >= view.bounds.width / 2.0)
             case .ended, .cancelled, .failed:
                 parent.onLongPressEnd()
+            default:
+                break
+            }
+        }
+
+        @objc func handlePinch(_ gr: UIPinchGestureRecognizer) {
+            switch gr.state {
+            case .changed:
+                let delta = gr.scale
+                gr.scale = 1.0
+                parent.onPinchChanged?(delta)
+            case .ended, .cancelled, .failed:
+                parent.onPinchEnded?()
             default:
                 break
             }

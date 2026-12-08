@@ -142,6 +142,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.Modifier
@@ -4908,6 +4909,11 @@ private fun TvBoxPlayerSection(
         }
     }
 
+    var fullscreenVideoScale by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(isFullscreen) {
+        if (!isFullscreen) fullscreenVideoScale = 1f
+    }
+
     LaunchedEffect(showControls, isPlaying, isBarSeeking, isHorizontalDragging, controlTick) {
         if (showControls && isPlaying && !isBarSeeking && !isHorizontalDragging) {
             delay(4_500L)
@@ -4972,7 +4978,11 @@ private fun TvBoxPlayerSection(
                             runCatching { mp.setDisplay(sv.holder) }
                         }
                     },
-                    modifier = videoModifier
+                    modifier = videoModifier.graphicsLayer {
+                        val s = if (isFullscreen) fullscreenVideoScale else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
                 )
             }
         } else {
@@ -4996,7 +5006,11 @@ private fun TvBoxPlayerSection(
                         pv.requestLayout()
                     }
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    val s = if (isFullscreen) fullscreenVideoScale else 1f
+                    scaleX = s
+                    scaleY = s
+                }
             )
         }
 
@@ -5130,6 +5144,7 @@ private fun TvBoxPlayerSection(
                         var longPressed = false
                         var movedHorizontally = false
                         var movedVertically = false
+                        var isPinching = false
                         var totalDx = 0f
                         var totalDy = 0f
                         val startPosMs = latestCurrentPlaybackPosMs().coerceAtLeast(0L)
@@ -5163,6 +5178,25 @@ private fun TvBoxPlayerSection(
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (isFullscreen && (pressedCount >= 2 || isPinching)) {
+                                    if (!isPinching) {
+                                        isPinching = true
+                                        lpJob.cancel()
+                                        isHorizontalDragging = false
+                                    }
+                                    if (pressedCount == 0) {
+                                        adjustOverlayText = null
+                                        break
+                                    }
+                                    val zoom = event.calculateZoom()
+                                    if (kotlin.math.abs(zoom - 1f) > 0.002f) {
+                                        fullscreenVideoScale = (fullscreenVideoScale * zoom).coerceIn(0.5f, 3.0f)
+                                        adjustOverlayText = "画面 ${(fullscreenVideoScale * 100f).toInt()}%"
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                    continue
+                                }
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                                 if (change == null || !change.pressed) {
                                     gestureEndedNormally = true
@@ -5219,6 +5253,11 @@ private fun TvBoxPlayerSection(
                                 latestDoSeekTo(dragSeekTargetMs)
                                 currentPosMs = dragSeekTargetMs
                                 isHorizontalDragging = false
+                            } else if (isPinching) {
+                                adjustOverlayText = null
+                                if (fullscreenVideoScale in 0.96f..1.04f) {
+                                    fullscreenVideoScale = 1f
+                                }
                             } else if (gestureEndedNormally && !movedVertically) {
                                 latestHandleTapGesture(down.position.x, boxW)
                             }
@@ -6380,8 +6419,8 @@ private fun TvBoxSettingsDialog(
                                                 mutable.add(curIdx - 1, moved)
                                                 orderedSubs = mutable
                                                 dragSubOffsetY += step
-                                                if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
-                                                    subListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                if (curIdx - 1 <= firstVisIdx) {
+                                                    subListState.requestScrollToItem((curIdx - 1).coerceAtLeast(0), 0)
                                                 }
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
@@ -6467,6 +6506,83 @@ private fun TvBoxSettingsDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(if (draggingSubId == null) Modifier.isolatedVerticalBounce() else Modifier)
+                            .pointerInput(Unit) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { offset ->
+                                        val hit = subListState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                            offset.y >= info.offset && offset.y <= info.offset + info.size
+                                        }
+                                        val key = hit?.key as? String ?: return@detectDragGesturesAfterLongPress
+                                        draggingSubId = key
+                                        dragSubOffsetY = 0f
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        val activeKey = draggingSubId ?: return@detectDragGesturesAfterLongPress
+                                        change.consume()
+                                        val curIdx = orderedSubs.indexOfFirst { it.id == activeKey }
+                                        if (curIdx >= 0) {
+                                            val minOff = if (curIdx == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY
+                                            val maxOff = if (curIdx == orderedSubs.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
+                                            dragSubOffsetY = (dragSubOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
+                                            val layoutInfo = subListState.layoutInfo
+                                            val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }
+                                            val itemH = (curInfo?.size ?: 140).toFloat()
+                                            if (curInfo != null) {
+                                                val vpMin = layoutInfo.viewportStartOffset.toFloat() - curInfo.offset.toFloat()
+                                                val vpMax = (layoutInfo.viewportEndOffset.toFloat() - itemH) - curInfo.offset.toFloat()
+                                                if (vpMin <= vpMax) {
+                                                    dragSubOffsetY = dragSubOffsetY.coerceIn(vpMin, vpMax)
+                                                }
+                                            }
+                                            val step = itemH + layoutInfo.mainAxisItemSpacing.toFloat()
+                                            val firstVisIdx = subListState.firstVisibleItemIndex
+                                            val firstVisOff = subListState.firstVisibleItemScrollOffset
+                                            if (dragSubOffsetY > step * 0.55f && curIdx < orderedSubs.lastIndex) {
+                                                val mutable = orderedSubs.toMutableList()
+                                                val moved = mutable.removeAt(curIdx)
+                                                mutable.add(curIdx + 1, moved)
+                                                orderedSubs = mutable
+                                                dragSubOffsetY = (dragSubOffsetY - step).coerceIn(
+                                                    if (curIdx + 1 == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
+                                                    if (curIdx + 1 == mutable.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
+                                                )
+                                                if (curIdx == 0 && firstVisIdx == 0 && firstVisOff == 0) {
+                                                    subListState.requestScrollToItem(0, 0)
+                                                }
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else if (dragSubOffsetY < -step * 0.55f && curIdx > 0) {
+                                                val mutable = orderedSubs.toMutableList()
+                                                val moved = mutable.removeAt(curIdx)
+                                                mutable.add(curIdx - 1, moved)
+                                                orderedSubs = mutable
+                                                dragSubOffsetY = (dragSubOffsetY + step).coerceIn(
+                                                    if (curIdx - 1 == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
+                                                    if (curIdx - 1 == mutable.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
+                                                )
+                                                if (curIdx - 1 <= firstVisIdx) {
+                                                    subListState.requestScrollToItem((curIdx - 1).coerceAtLeast(0), 0)
+                                                }
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (draggingSubId != null) {
+                                            draggingSubId = null
+                                            dragSubOffsetY = 0f
+                                            onReorderSubs(orderedSubs.map { it.id })
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        if (draggingSubId != null) {
+                                            draggingSubId = null
+                                            dragSubOffsetY = 0f
+                                            onReorderSubs(orderedSubs.map { it.id })
+                                        }
+                                    }
+                                )
+                            }
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -6490,73 +6606,6 @@ private fun TvBoxSettingsDialog(
                                             scaleY = 1.02f
                                             alpha = 0.96f
                                         }
-                                    }
-                                    .pointerInput(sub.id) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = {
-                                                draggingSubId = sub.id
-                                                dragSubOffsetY = 0f
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                val curIdx = orderedSubs.indexOfFirst { it.id == sub.id }
-                                                if (curIdx >= 0) {
-                                                    val minOff = if (curIdx == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY
-                                                    val maxOff = if (curIdx == orderedSubs.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                    dragSubOffsetY = (dragSubOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
-                                                    val layoutInfo = subListState.layoutInfo
-                                                    val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == sub.id }
-                                                    val itemH = (curInfo?.size ?: 140).toFloat()
-                                                    if (curInfo != null) {
-                                                        val vpMin = layoutInfo.viewportStartOffset.toFloat() - curInfo.offset.toFloat()
-                                                        val vpMax = (layoutInfo.viewportEndOffset.toFloat() - itemH) - curInfo.offset.toFloat()
-                                                        if (vpMin <= vpMax) {
-                                                            dragSubOffsetY = dragSubOffsetY.coerceIn(vpMin, vpMax)
-                                                        }
-                                                    }
-                                                    val step = itemH + layoutInfo.mainAxisItemSpacing.toFloat()
-                                                    val firstVisIdx = subListState.firstVisibleItemIndex
-                                                    val firstVisOff = subListState.firstVisibleItemScrollOffset
-                                                    if (dragSubOffsetY > step * 0.55f && curIdx < orderedSubs.lastIndex) {
-                                                        val mutable = orderedSubs.toMutableList()
-                                                        val moved = mutable.removeAt(curIdx)
-                                                        mutable.add(curIdx + 1, moved)
-                                                        orderedSubs = mutable
-                                                        dragSubOffsetY = (dragSubOffsetY - step).coerceIn(
-                                                            if (curIdx + 1 == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx + 1 == mutable.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                        )
-                                                        if (curIdx == 0 && firstVisIdx == 0 && firstVisOff == 0) {
-                                                            subListState.requestScrollToItem(0, 0)
-                                                        }
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    } else if (dragSubOffsetY < -step * 0.55f && curIdx > 0) {
-                                                        val mutable = orderedSubs.toMutableList()
-                                                        val moved = mutable.removeAt(curIdx)
-                                                        mutable.add(curIdx - 1, moved)
-                                                        orderedSubs = mutable
-                                                        dragSubOffsetY = (dragSubOffsetY + step).coerceIn(
-                                                            if (curIdx - 1 == 0 && !subListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx - 1 == mutable.lastIndex && !subListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                        )
-                                                        if (curIdx - 1 == 0 && firstVisIdx == 0 && firstVisOff == 0) {
-                                                            subListState.requestScrollToItem(0, 0)
-                                                        }
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                }
-                                            },
-                                            onDragEnd = {
-                                                draggingSubId = null
-                                                dragSubOffsetY = 0f
-                                                onReorderSubs(orderedSubs.map { it.id })
-                                            },
-                                            onDragCancel = {
-                                                draggingSubId = null
-                                                dragSubOffsetY = 0f
-                                            }
-                                        )
                                     }
                             ) {
                                 Row(
@@ -6678,8 +6727,8 @@ private fun TvBoxSettingsDialog(
                                                 mutable.add(curIdx - 1, moved)
                                                 orderedDm = mutable
                                                 dragDmOffsetY += step
-                                                if (curIdx - 1 == 0 || curIdx == firstVisIdx) {
-                                                    dmListState.requestScrollToItem(firstVisIdx, firstVisOff)
+                                                if (curIdx - 1 <= firstVisIdx) {
+                                                    dmListState.requestScrollToItem((curIdx - 1).coerceAtLeast(0), 0)
                                                 }
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
@@ -6701,6 +6750,83 @@ private fun TvBoxSettingsDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(if (draggingDmId == null) Modifier.isolatedVerticalBounce() else Modifier)
+                            .pointerInput(Unit) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { offset ->
+                                        val hit = dmListState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                            offset.y >= info.offset && offset.y <= info.offset + info.size
+                                        }
+                                        val key = hit?.key as? String ?: return@detectDragGesturesAfterLongPress
+                                        draggingDmId = key
+                                        dragDmOffsetY = 0f
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        val activeKey = draggingDmId ?: return@detectDragGesturesAfterLongPress
+                                        change.consume()
+                                        val curIdx = orderedDm.indexOfFirst { it.id == activeKey }
+                                        if (curIdx >= 0) {
+                                            val minOff = if (curIdx == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY
+                                            val maxOff = if (curIdx == orderedDm.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
+                                            dragDmOffsetY = (dragDmOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
+                                            val layoutInfo = dmListState.layoutInfo
+                                            val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeKey }
+                                            val itemH = (curInfo?.size ?: 140).toFloat()
+                                            if (curInfo != null) {
+                                                val vpMin = layoutInfo.viewportStartOffset.toFloat() - curInfo.offset.toFloat()
+                                                val vpMax = (layoutInfo.viewportEndOffset.toFloat() - itemH) - curInfo.offset.toFloat()
+                                                if (vpMin <= vpMax) {
+                                                    dragDmOffsetY = dragDmOffsetY.coerceIn(vpMin, vpMax)
+                                                }
+                                            }
+                                            val step = itemH + layoutInfo.mainAxisItemSpacing.toFloat()
+                                            val firstVisIdx = dmListState.firstVisibleItemIndex
+                                            val firstVisOff = dmListState.firstVisibleItemScrollOffset
+                                            if (dragDmOffsetY > step * 0.55f && curIdx < orderedDm.lastIndex) {
+                                                val mutable = orderedDm.toMutableList()
+                                                val moved = mutable.removeAt(curIdx)
+                                                mutable.add(curIdx + 1, moved)
+                                                orderedDm = mutable
+                                                dragDmOffsetY = (dragDmOffsetY - step).coerceIn(
+                                                    if (curIdx + 1 == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
+                                                    if (curIdx + 1 == mutable.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
+                                                )
+                                                if (curIdx == 0 && firstVisIdx == 0 && firstVisOff == 0) {
+                                                    dmListState.requestScrollToItem(0, 0)
+                                                }
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else if (dragDmOffsetY < -step * 0.55f && curIdx > 0) {
+                                                val mutable = orderedDm.toMutableList()
+                                                val moved = mutable.removeAt(curIdx)
+                                                mutable.add(curIdx - 1, moved)
+                                                orderedDm = mutable
+                                                dragDmOffsetY = (dragDmOffsetY + step).coerceIn(
+                                                    if (curIdx - 1 == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
+                                                    if (curIdx - 1 == mutable.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
+                                                )
+                                                if (curIdx - 1 <= firstVisIdx) {
+                                                    dmListState.requestScrollToItem((curIdx - 1).coerceAtLeast(0), 0)
+                                                }
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (draggingDmId != null) {
+                                            draggingDmId = null
+                                            dragDmOffsetY = 0f
+                                            onReorderDanmaku(orderedDm.map { it.id })
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        if (draggingDmId != null) {
+                                            draggingDmId = null
+                                            dragDmOffsetY = 0f
+                                            onReorderDanmaku(orderedDm.map { it.id })
+                                        }
+                                    }
+                                )
+                            }
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -6724,73 +6850,6 @@ private fun TvBoxSettingsDialog(
                                             scaleY = 1.02f
                                             alpha = 0.96f
                                         }
-                                    }
-                                    .pointerInput(src.id) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = {
-                                                draggingDmId = src.id
-                                                dragDmOffsetY = 0f
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                val curIdx = orderedDm.indexOfFirst { it.id == src.id }
-                                                if (curIdx >= 0) {
-                                                    val minOff = if (curIdx == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY
-                                                    val maxOff = if (curIdx == orderedDm.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                    dragDmOffsetY = (dragDmOffsetY + dragAmount.y).coerceIn(minOff, maxOff)
-                                                    val layoutInfo = dmListState.layoutInfo
-                                                    val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == src.id }
-                                                    val itemH = (curInfo?.size ?: 140).toFloat()
-                                                    if (curInfo != null) {
-                                                        val vpMin = layoutInfo.viewportStartOffset.toFloat() - curInfo.offset.toFloat()
-                                                        val vpMax = (layoutInfo.viewportEndOffset.toFloat() - itemH) - curInfo.offset.toFloat()
-                                                        if (vpMin <= vpMax) {
-                                                            dragDmOffsetY = dragDmOffsetY.coerceIn(vpMin, vpMax)
-                                                        }
-                                                    }
-                                                    val step = itemH + layoutInfo.mainAxisItemSpacing.toFloat()
-                                                    val firstVisIdx = dmListState.firstVisibleItemIndex
-                                                    val firstVisOff = dmListState.firstVisibleItemScrollOffset
-                                                    if (dragDmOffsetY > step * 0.55f && curIdx < orderedDm.lastIndex) {
-                                                        val mutable = orderedDm.toMutableList()
-                                                        val moved = mutable.removeAt(curIdx)
-                                                        mutable.add(curIdx + 1, moved)
-                                                        orderedDm = mutable
-                                                        dragDmOffsetY = (dragDmOffsetY - step).coerceIn(
-                                                            if (curIdx + 1 == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx + 1 == mutable.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                        )
-                                                        if (curIdx == 0 && firstVisIdx == 0 && firstVisOff == 0) {
-                                                            dmListState.requestScrollToItem(0, 0)
-                                                        }
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    } else if (dragDmOffsetY < -step * 0.55f && curIdx > 0) {
-                                                        val mutable = orderedDm.toMutableList()
-                                                        val moved = mutable.removeAt(curIdx)
-                                                        mutable.add(curIdx - 1, moved)
-                                                        orderedDm = mutable
-                                                        dragDmOffsetY = (dragDmOffsetY + step).coerceIn(
-                                                            if (curIdx - 1 == 0 && !dmListState.canScrollBackward) 0f else Float.NEGATIVE_INFINITY,
-                                                            if (curIdx - 1 == mutable.lastIndex && !dmListState.canScrollForward) 0f else Float.POSITIVE_INFINITY
-                                                        )
-                                                        if (curIdx - 1 == 0 && firstVisIdx == 0 && firstVisOff == 0) {
-                                                            dmListState.requestScrollToItem(0, 0)
-                                                        }
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                }
-                                            },
-                                            onDragEnd = {
-                                                draggingDmId = null
-                                                dragDmOffsetY = 0f
-                                                onReorderDanmaku(orderedDm.map { it.id })
-                                            },
-                                            onDragCancel = {
-                                                draggingDmId = null
-                                                dragDmOffsetY = 0f
-                                            }
-                                        )
                                     }
                             ) {
                                 Row(

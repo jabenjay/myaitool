@@ -182,6 +182,14 @@ fun BuiltInVideoPlayerOverlay(
     val activity = remember(context) { context.findHostActivity() }
 
     var isFullscreen by remember { mutableStateOf(initialFullscreen) }
+    var fullscreenVideoScale by remember { mutableFloatStateOf(1f) }
+    var fullscreenZoomOverlay by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(isFullscreen) {
+        if (!isFullscreen) {
+            fullscreenVideoScale = 1f
+            fullscreenZoomOverlay = null
+        }
+    }
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
     var isFullscreenLandscape by remember { mutableStateOf(true) }
@@ -535,7 +543,11 @@ fun BuiltInVideoPlayerOverlay(
                                 view.resizeMode = targetResize
                             }
                         },
-                        modifier = videoRatioModifier
+                        modifier = videoRatioModifier.graphicsLayer {
+                            val s = if (isFullscreen) fullscreenVideoScale else 1f
+                            scaleX = s
+                            scaleY = s
+                        }
                     )
                 }
 
@@ -800,21 +812,37 @@ fun BuiltInVideoPlayerOverlay(
                                     val boxW = size.width.toFloat().coerceAtLeast(1f)
                                     val side = if (down.position.x < boxW / 2f) -1 else 1
                                     var longPressed = false
+                                    var isPinching = false
                                     val lpJob = scope.launch {
                                         delay(350L)
-                                        longPressed = true
-                                        val c = mediaController
-                                        wasPlayingBeforeLongPress = c?.isPlaying == true
-                                        longPressSeekMode = side
-                                        if (side > 0 && c != null) {
-                                            c.play()
-                                            c.setPlaybackSpeed(3.0f)
-                                        } else if (side < 0) {
-                                            c?.pause()
+                                        if (!isPinching) {
+                                            longPressed = true
+                                            val c = mediaController
+                                            wasPlayingBeforeLongPress = c?.isPlaying == true
+                                            longPressSeekMode = side
+                                            if (side > 0 && c != null) {
+                                                c.play()
+                                                c.setPlaybackSpeed(3.0f)
+                                            } else if (side < 0) {
+                                                c?.pause()
+                                            }
                                         }
                                     }
                                     do {
                                         val event = awaitPointerEvent()
+                                        val pressedCount = event.changes.count { it.pressed }
+                                        if (pressedCount >= 2 || isPinching) {
+                                            if (!isPinching) {
+                                                isPinching = true
+                                                lpJob.cancel()
+                                            }
+                                            val zoom = event.calculateZoom()
+                                            if (kotlin.math.abs(zoom - 1f) > 0.002f) {
+                                                fullscreenVideoScale = (fullscreenVideoScale * zoom).coerceIn(0.5f, 3.0f)
+                                                fullscreenZoomOverlay = "画面 ${(fullscreenVideoScale * 100f).toInt()}%"
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                        }
                                     } while (event.changes.any { it.pressed })
                                     lpJob.cancel()
                                     if (longPressed) {
@@ -824,12 +852,33 @@ fun BuiltInVideoPlayerOverlay(
                                             c.setPlaybackSpeed(playbackSpeed)
                                             if (wasPlayingBeforeLongPress) c.play() else c.pause()
                                         }
+                                    } else if (isPinching) {
+                                        fullscreenZoomOverlay = null
+                                        if (fullscreenVideoScale in 0.96f..1.04f) {
+                                            fullscreenVideoScale = 1f
+                                        }
                                     } else {
                                         handleVideoTap(down.position.x, boxW)
                                     }
                                 }
                             }
                     )
+                }
+
+                fullscreenZoomOverlay?.let { tip ->
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        Text(
+                            text = tip,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
                 }
 
                 if (seekOverlaySide != 0) {
