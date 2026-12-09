@@ -4331,11 +4331,25 @@ private struct TvBoxSettingsSheet: View {
                                             .foregroundColor(.secondary)
                                     }
                                     .buttonStyle(.plain)
+
+                                    Button {
+                                        repo.deleteSubscription(sub.id)
+                                        Task { _ = await repo.syncMergedSitePoolInBackground(forceRefreshSubs: true) }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 14))
+                                            .foregroundColor(.red.opacity(0.85))
+                                            .padding(.leading, 2)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                             .swipeActions(edge: .trailing) {
                                 if !sub.isPreset {
-                                    Button("删除", role: .destructive) { repo.deleteSubscription(sub.id) }
+                                    Button("删除", role: .destructive) {
+                                        repo.deleteSubscription(sub.id)
+                                        Task { _ = await repo.syncMergedSitePoolInBackground(forceRefreshSubs: true) }
+                                    }
                                     Button("编辑") {
                                         editingId = sub.id
                                         draftName = sub.name
