@@ -646,7 +646,9 @@ struct BrowserView: View {
         : UserDefaults.standard.bool(forKey: "adblock_enabled")
     @State private var activeNovelBookTitle: String = "小说阅读"
     @State private var activeNovelChapter: NovelChapterData? = nil
+    @State private var activeNovelToc: [LegadoTocChapter] = []
     @State private var detectedNovelChapter: NovelChapterData? = nil
+    @State private var detectedNovelToc: [LegadoTocChapter] = []
     @State private var detectedNovelBookTitle: String = ""
     @State private var showNovelBookshelf = false
     @State private var showBlockedAdsSheet = false
@@ -815,7 +817,156 @@ struct BrowserView: View {
             NovelReaderView(
                 initialBookTitle: activeNovelBookTitle,
                 initialChapter: ch,
-                onOpenWebPage: { _ in activeNovelChapter = nil },
+                initialToc: activeNovelToc,
+                onOpenWebPage: { target in
+                    activeNovelChapter = nil
+                    if let u = URL(string: target), target.hasPrefix("http") {
+                        webViewMap[activeTabId]?.load(URLRequest(url: u))
+                    }
+                },
+                onWebViewLoadChapter: { targetUrl, direction, onResult in
+                    guard let wv = webViewMap[activeTabId] else {
+                        onResult(nil, [])
+                        return
+                    }
+                    let prevUrl = wv.url?.absoluteString ?? ""
+                    if let t = targetUrl, let u = URL(string: t) {
+                        wv.load(URLRequest(url: u))
+                    } else {
+                        let dirKey = (direction == "prev") ? "prev" : "next"
+                        let clickJs = """
+                        (function() {
+                            var dir = '\(dirKey)';
+                            var re = dir === 'prev'
+                                ? /(上一章|上一页|上章|上一节|prev|previous)/i
+                                : /(下一章|下一页|下章|下一节|next)/i;
+                            var opp = dir === 'prev' ? /下一/ : /上一/;
+                            var els = document.querySelectorAll('a, button, [role="button"], span, div');
+                            for (var i = 0; i < els.length; i++) {
+                                var el = els[i];
+                                if (el.children.length > 3) continue;
+                                var t = (el.innerText || el.textContent || '').trim();
+                                if (t.length > 0 && t.length <= 16 && re.test(t) && !opp.test(t)) {
+                                    el.click();
+                                    return 'clicked';
+                                }
+                            }
+                            return 'none';
+                        })();
+                        """
+                        wv.evaluateJavaScript(clickJs, completionHandler: nil)
+                    }
+                    Task { @MainActor in
+                        var extractedCh: NovelChapterData? = nil
+                        var extractedToc: [LegadoTocChapter] = []
+                        for attempt in 0..<12 {
+                            try? await Task.sleep(nanoseconds: attempt == 0 ? 700_000_000 : 450_000_000)
+                            let curUrl = wv.url?.absoluteString ?? ""
+                            if targetUrl != nil || curUrl != prevUrl || attempt >= 3 {
+                                let raw: String? = await withCheckedContinuation { cont in
+                                    wv.evaluateJavaScript(NovelReaderManager.shared.extractNovelJS) { res, _ in
+                                        cont.resume(returning: res as? String)
+                                    }
+                                }
+                                if let raw = raw,
+                                   let parsed = NovelReaderManager.shared.parseExtracted(jsonString: raw),
+                                   (parsed.chapter.url != ch.url || parsed.chapter.paragraphs.first != ch.paragraphs.first) {
+                                    extractedCh = parsed.chapter
+                                    extractedToc = NovelReaderManager.shared.parseInlineToc(jsonString: raw)
+                                    break
+                                }
+                            }
+                        }
+                        onResult(extractedCh, extractedToc)
+                    }
+                },
+                onWebViewLoadToc: { tocUrl, onResult in
+                    guard let wv = webViewMap[activeTabId] else {
+                        onResult([])
+                        return
+                    }
+                    let savedUrl = wv.url?.absoluteString ?? ""
+                    if let t = tocUrl, !t.isEmpty, t != savedUrl, let u = URL(string: t) {
+                        wv.load(URLRequest(url: u))
+                    } else {
+                        let clickTocJs = """
+                        (function() {
+                            var re = /(^目录$|章节目录|章节列表|返回目录|全部章节|查看目录|回目录)/;
+                            var els = document.querySelectorAll('a, button, [role="button"], span, div');
+                            for (var i = 0; i < els.length; i++) {
+                                var el = els[i];
+                                if (el.children.length > 3) continue;
+                                var t = (el.innerText || el.textContent || '').trim();
+                                if (t.length > 0 && t.length <= 14 && re.test(t)) {
+                                    el.click();
+                                    return 'clicked';
+                                }
+                            }
+                            return 'none';
+                        })();
+                        """
+                        wv.evaluateJavaScript(clickTocJs, completionHandler: nil)
+                    }
+                    Task { @MainActor in
+                        let extractTocJs = """
+                        (function() {
+                            var out = [];
+                            var seen = {};
+                            try {
+                                var st = window.__INITIAL_STATE__ || null;
+                                if (st && st.reader && Array.isArray(st.reader.chapterListWithVolume)) {
+                                    st.reader.chapterListWithVolume.forEach(function(vol) {
+                                        if (Array.isArray(vol)) vol.forEach(function(it) {
+                                            if (it && it.itemId && it.title) {
+                                                var u = location.origin + '/reader/' + it.itemId;
+                                                if (!seen[u]) { seen[u] = true; out.push({ title: String(it.title), url: u }); }
+                                            }
+                                        });
+                                    });
+                                }
+                            } catch (e) {}
+                            if (out.length < 3) {
+                                var links = document.querySelectorAll('a[href]');
+                                for (var i = 0; i < links.length && out.length < 5000; i++) {
+                                    var a = links[i];
+                                    var href = a.href || '';
+                                    var t = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
+                                    if (!href || href.indexOf('javascript:') === 0 || !t || t.length > 60) continue;
+                                    if (/(第[\s\d零一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\s+\d+|\/reader\/|\/chapter)/i.test(t + ' ' + href)) {
+                                        if (!seen[href]) { seen[href] = true; out.push({ title: t, url: href }); }
+                                    }
+                                }
+                            }
+                            return JSON.stringify(out);
+                        })();
+                        """
+                        var found: [LegadoTocChapter] = []
+                        for attempt in 0..<8 {
+                            try? await Task.sleep(nanoseconds: attempt == 0 ? 700_000_000 : 500_000_000)
+                            let raw: String? = await withCheckedContinuation { cont in
+                                wv.evaluateJavaScript(extractTocJs) { res, _ in
+                                    cont.resume(returning: res as? String)
+                                }
+                            }
+                            if let raw = raw,
+                               let data = raw.data(using: .utf8),
+                               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                                let parsed: [LegadoTocChapter] = arr.compactMap { o in
+                                    let t = NovelReaderManager.shared.decodeObfuscatedText((o["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let u = ((o["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !t.isEmpty, u.hasPrefix("http") else { return nil }
+                                    return LegadoTocChapter(title: t, url: u)
+                                }
+                                if parsed.count >= 3 {
+                                    found = parsed
+                                    break
+                                }
+                            }
+                        }
+                        if !found.isEmpty { activeNovelToc = found }
+                        onResult(found)
+                    }
+                },
                 onClose: { activeNovelChapter = nil },
                 onOpenBookshelf: { activeNovelChapter = nil; onOpenNovelBookshelf?() }
             )
@@ -1903,6 +2054,7 @@ struct BrowserView: View {
                                 if let raw = res as? String,
                                    let parsed = NovelReaderManager.shared.parseExtracted(jsonString: raw) {
                                     activeNovelBookTitle = parsed.bookTitle
+                                    activeNovelToc = NovelReaderManager.shared.parseInlineToc(jsonString: raw)
                                     activeNovelChapter = parsed.chapter
                                 } else {
                                     toastMsg = "当前页面未检测到小说正文（长按可打开书架）"
@@ -2351,6 +2503,7 @@ struct BrowserView: View {
                                             DispatchQueue.main.async {
                                                 if tid == activeTabId && isNovelSite {
                                                     detectedNovelBookTitle = parsed.bookTitle
+                                                    detectedNovelToc = NovelReaderManager.shared.parseInlineToc(jsonString: raw)
                                                     detectedNovelChapter = ch
                                                 } else if tid == activeTabId {
                                                     detectedNovelChapter = nil

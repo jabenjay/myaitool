@@ -7,6 +7,8 @@ struct NovelReaderView: View {
     let initialToc: [LegadoTocChapter]
     let initialSource: LegadoBookSource?
     let onOpenWebPage: ((String) -> Void)?
+    let onWebViewLoadChapter: ((String?, String?, @escaping (NovelChapterData?, [LegadoTocChapter]) -> Void) -> Void)?
+    let onWebViewLoadToc: ((String?, @escaping ([LegadoTocChapter]) -> Void) -> Void)?
     let onClose: () -> Void
     let onOpenBookshelf: () -> Void
 
@@ -44,6 +46,8 @@ struct NovelReaderView: View {
         initialToc: [LegadoTocChapter] = [],
         initialSource: LegadoBookSource? = nil,
         onOpenWebPage: ((String) -> Void)? = nil,
+        onWebViewLoadChapter: ((String?, String?, @escaping (NovelChapterData?, [LegadoTocChapter]) -> Void) -> Void)? = nil,
+        onWebViewLoadToc: ((String?, @escaping ([LegadoTocChapter]) -> Void) -> Void)? = nil,
         onClose: @escaping () -> Void,
         onOpenBookshelf: @escaping () -> Void
     ) {
@@ -52,6 +56,8 @@ struct NovelReaderView: View {
         self.initialToc = initialToc
         self.initialSource = initialSource
         self.onOpenWebPage = onOpenWebPage
+        self.onWebViewLoadChapter = onWebViewLoadChapter
+        self.onWebViewLoadToc = onWebViewLoadToc
         self.onClose = onClose
         self.onOpenBookshelf = onOpenBookshelf
         _bookTitle = State(initialValue: initialBookTitle)
@@ -112,6 +118,11 @@ struct NovelReaderView: View {
             isFavorite = NovelReaderManager.shared.isFavorite(bookId: id)
             NovelReaderManager.shared.updateReadingProgress(bookTitle: bookTitle, chapter: chapter)
         }
+        .onAppear {
+            if tocList.isEmpty && initialSource == nil && chapter.url.hasPrefix("http") {
+                ensureTocLoaded()
+            }
+        }
         .onChange(of: chapter.url) { _ in
             currentPage = 0
             let id = NovelReaderManager.shared.makeBookId(bookTitle: bookTitle, url: chapter.url)
@@ -149,11 +160,11 @@ struct NovelReaderView: View {
                             .foregroundColor(readerTheme.fgColor)
                     }
                     HStack {
-                        Button("上一章") { loadChapter(url: chapter.prevUrl) }
-                            .disabled(chapter.prevUrl == nil)
+                        Button("上一章") { loadChapter(url: chapter.prevUrl, direction: "prev") }
+                            .disabled(chapter.prevUrl == nil && onWebViewLoadChapter == nil)
                         Spacer()
-                        Button("下一章") { loadChapter(url: chapter.nextUrl) }
-                            .disabled(chapter.nextUrl == nil)
+                        Button("下一章") { loadChapter(url: chapter.nextUrl, direction: "next") }
+                            .disabled(chapter.nextUrl == nil && onWebViewLoadChapter == nil)
                     }
                     .padding(.vertical, 20)
                 }
@@ -167,9 +178,9 @@ struct NovelReaderView: View {
                 DragGesture(minimumDistance: 30)
                     .onEnded { value in
                         if value.translation.width < -70 && abs(value.translation.width) > abs(value.translation.height) {
-                            loadChapter(url: chapter.nextUrl)
+                            loadChapter(url: chapter.nextUrl, direction: "next")
                         } else if value.translation.width > 70 && abs(value.translation.width) > abs(value.translation.height) {
-                            loadChapter(url: chapter.prevUrl)
+                            loadChapter(url: chapter.prevUrl, direction: "prev")
                         }
                     }
             )
@@ -187,10 +198,10 @@ struct NovelReaderView: View {
                             .onTapGesture { location in
                                 if location.x < width * 0.28 {
                                     if currentPage > 0 { withAnimation { currentPage -= 1 } }
-                                    else { loadChapter(url: chapter.prevUrl) }
+                                    else { loadChapter(url: chapter.prevUrl, direction: "prev") }
                                 } else if location.x > width * 0.72 {
                                     if currentPage < pages.count - 1 { withAnimation { currentPage += 1 } }
-                                    else { loadChapter(url: chapter.nextUrl) }
+                                    else { loadChapter(url: chapter.nextUrl, direction: "next") }
                                 } else {
                                     withAnimation(.easeInOut(duration: 0.18)) { showControls.toggle() }
                                 }
@@ -204,9 +215,9 @@ struct NovelReaderView: View {
                         .onEnded { value in
                             if abs(value.translation.width) > abs(value.translation.height) {
                                 if currentPage >= max(0, pages.count - 1) && value.translation.width < -55 {
-                                    loadChapter(url: chapter.nextUrl)
+                                    loadChapter(url: chapter.nextUrl, direction: "next")
                                 } else if currentPage <= 0 && value.translation.width > 55 {
-                                    loadChapter(url: chapter.prevUrl)
+                                    loadChapter(url: chapter.prevUrl, direction: "prev")
                                 }
                             }
                         }
@@ -300,7 +311,7 @@ struct NovelReaderView: View {
             }
         } else {
             withAnimation(.easeOut(duration: 0.15)) { dragX = 0 }
-            loadChapter(url: chapter.nextUrl)
+            loadChapter(url: chapter.nextUrl, direction: "next")
         }
     }
 
@@ -311,36 +322,102 @@ struct NovelReaderView: View {
                 dragX = 0
             }
         } else {
-            loadChapter(url: chapter.prevUrl)
+            loadChapter(url: chapter.prevUrl, direction: "prev")
         }
     }
 
-    private func ensureTocLoaded() {
-        guard tocList.isEmpty, !isLoadingToc, let tocUrl = chapter.tocUrl, !tocUrl.isEmpty else { return }
+    private func normalizeChapterUrl(_ u: String?) -> String {
+        guard let u = u, !u.isEmpty else { return "" }
+        let noHash = u.components(separatedBy: "#").first ?? u
+        let noQuery = noHash.components(separatedBy: "?").first ?? noHash
+        return noQuery.hasSuffix("/") ? String(noQuery.dropLast()) : noQuery
+    }
+
+    private func findTocIndex(in list: [LegadoTocChapter], url: String) -> Int? {
+        if let exact = list.firstIndex(where: { $0.url == url }) { return exact }
+        let norm = normalizeChapterUrl(url)
+        guard !norm.isEmpty else { return nil }
+        return list.firstIndex(where: { normalizeChapterUrl($0.url) == norm })
+    }
+
+    private func applyTocNeighbors(_ ch: NovelChapterData, list: [LegadoTocChapter]) -> NovelChapterData {
+        guard !list.isEmpty, let idx = findTocIndex(in: list, url: ch.url) else { return ch }
+        let p = (ch.prevUrl?.isEmpty == false) ? ch.prevUrl : (idx > 0 ? list[idx - 1].url : nil)
+        let n = (ch.nextUrl?.isEmpty == false) ? ch.nextUrl : (idx + 1 < list.count ? list[idx + 1].url : nil)
+        if p != ch.prevUrl || n != ch.nextUrl {
+            return NovelChapterData(url: ch.url, title: ch.title, paragraphs: ch.paragraphs, prevUrl: p, nextUrl: n, tocUrl: ch.tocUrl)
+        }
+        return ch
+    }
+
+    private func ensureTocLoaded(force: Bool = false) {
+        guard (force || tocList.isEmpty), !isLoadingToc else { return }
+        var candidates: [String] = []
+        if let t = chapter.tocUrl, !t.isEmpty { candidates.append(t) }
+        if let p = NovelReaderManager.shared.deriveParentTocUrl(chapterUrl: chapter.url), !candidates.contains(p) { candidates.append(p) }
+        if chapter.url.hasPrefix("http"), !candidates.contains(chapter.url) { candidates.append(chapter.url) }
+        guard !candidates.isEmpty || onWebViewLoadToc != nil else { return }
         isLoadingToc = true
         Task {
-            let loaded: [LegadoTocChapter]
-            if let source = initialSource {
-                loaded = await LegadoBookSourceManager.shared.fetchToc(source: source, bookUrl: tocUrl)
-            } else {
-                loaded = await LegadoBookSourceManager.shared.fetchTocFallback(tocUrl: tocUrl)
+            var loaded: [LegadoTocChapter] = []
+            for u in candidates {
+                if let source = initialSource {
+                    loaded = await LegadoBookSourceManager.shared.fetchToc(source: source, bookUrl: u)
+                } else {
+                    let firstTry = await NovelReaderManager.shared.fetchToc(tocUrl: u, currentChapterUrl: chapter.url)
+                    loaded = firstTry.isEmpty ? await LegadoBookSourceManager.shared.fetchTocFallback(tocUrl: u) : firstTry
+                }
+                if loaded.count >= 2 { break }
+            }
+            if loaded.isEmpty, let wvTocLoader = onWebViewLoadToc {
+                wvTocLoader(candidates.first) { wvToc in
+                    if !wvToc.isEmpty {
+                        tocList = wvToc
+                        chapter = applyTocNeighbors(chapter, list: wvToc)
+                    }
+                    isLoadingToc = false
+                }
+                return
             }
             if !loaded.isEmpty {
                 tocList = loaded
+                chapter = applyTocNeighbors(chapter, list: loaded)
             }
             isLoadingToc = false
         }
     }
 
-    private func loadChapter(url: String?, titleHint: String = "") {
-        guard let target = url, !target.isEmpty, !isLoadingChapter else { return }
+    private func loadChapter(url: String?, titleHint: String = "", direction: String? = nil) {
+        guard !isLoadingChapter else { return }
+        var resolvedTarget = (url?.isEmpty == false) ? url : nil
+        if resolvedTarget == nil, !tocList.isEmpty, let dir = direction, let idx = findTocIndex(in: tocList, url: chapter.url) {
+            if dir == "next", idx + 1 < tocList.count { resolvedTarget = tocList[idx + 1].url }
+            else if dir == "prev", idx > 0 { resolvedTarget = tocList[idx - 1].url }
+        }
+        guard let target = resolvedTarget else {
+            if let dir = direction, let wvLoader = onWebViewLoadChapter {
+                isLoadingChapter = true
+                wvLoader(nil, dir) { wvCh, wvToc in
+                    isLoadingChapter = false
+                    if !wvToc.isEmpty && tocList.isEmpty { tocList = wvToc }
+                    if let ch = wvCh, ch.url != chapter.url {
+                        chapter = applyTocNeighbors(ch, list: tocList)
+                    } else {
+                        toastText = dir == "next" ? "已到最后一章或未找到下一章" : "已是第一章或未找到上一章"
+                    }
+                }
+            } else {
+                toastText = direction == "prev" ? "已是第一章" : "已到最后一章"
+            }
+            return
+        }
         if let cached = NovelReaderManager.shared.getCachedChapter(url: target) {
-            chapter = cached
+            chapter = applyTocNeighbors(cached, list: tocList)
             return
         }
         isLoadingChapter = true
         Task {
-            let idx = tocList.firstIndex(where: { $0.url == target })
+            let idx = findTocIndex(in: tocList, url: target)
             let resolvedTitle = titleHint.isEmpty ? (idx.map { tocList[$0].title } ?? "") : titleHint
             let prevFromToc = idx.flatMap { $0 > 0 ? tocList[$0 - 1].url : nil }
             let nextFromToc = idx.flatMap { $0 + 1 < tocList.count ? tocList[$0 + 1].url : nil }
@@ -366,10 +443,29 @@ struct NovelReaderView: View {
             } else {
                 fetched = nil
             }
-            isLoadingChapter = false
             if let ch = fetched {
-                chapter = ch
+                isLoadingChapter = false
+                chapter = applyTocNeighbors(ch, list: tocList)
+            } else if let wvLoader = onWebViewLoadChapter {
+                wvLoader(target, direction) { wvCh, wvToc in
+                    isLoadingChapter = false
+                    if !wvToc.isEmpty && tocList.isEmpty { tocList = wvToc }
+                    if let ch = wvCh {
+                        let merged = NovelChapterData(
+                            url: ch.url,
+                            title: resolvedTitle.isEmpty ? ch.title : resolvedTitle,
+                            paragraphs: ch.paragraphs,
+                            prevUrl: prevFromToc ?? ch.prevUrl,
+                            nextUrl: nextFromToc ?? ch.nextUrl,
+                            tocUrl: chapter.tocUrl ?? ch.tocUrl
+                        )
+                        chapter = applyTocNeighbors(merged, list: tocList)
+                    } else {
+                        toastText = "加载章节失败，请检查网络或返回原网页"
+                    }
+                }
             } else {
+                isLoadingChapter = false
                 toastText = "加载章节失败，请检查网络或返回原网页"
             }
         }
@@ -456,8 +552,8 @@ struct NovelReaderView: View {
 
             VStack(spacing: 12) {
                 HStack {
-                    Button("上一章") { loadChapter(url: chapter.prevUrl) }
-                        .disabled(chapter.prevUrl == nil)
+                    Button("上一章") { loadChapter(url: chapter.prevUrl, direction: "prev") }
+                        .disabled(chapter.prevUrl == nil && onWebViewLoadChapter == nil)
                     Spacer()
                     Button {
                         showControls = false
@@ -491,8 +587,8 @@ struct NovelReaderView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                     Spacer()
-                    Button("下一章") { loadChapter(url: chapter.nextUrl) }
-                        .disabled(chapter.nextUrl == nil)
+                    Button("下一章") { loadChapter(url: chapter.nextUrl, direction: "next") }
+                        .disabled(chapter.nextUrl == nil && onWebViewLoadChapter == nil)
                 }
 
                 HStack(spacing: 8) {
@@ -578,9 +674,20 @@ struct NovelReaderView: View {
                 if isLoadingToc {
                     ProgressView("正在加载目录...")
                 } else if tocList.isEmpty {
-                    Text("暂无章节目录")
-                        .font(.system(size: 14))
-                        .foregroundColor(.secondary)
+                    VStack(spacing: 12) {
+                        Text("暂未识别到章节目录")
+                            .font(.system(size: 14))
+                            .foregroundColor(.secondary)
+                        HStack(spacing: 16) {
+                            Button("刷新目录") { ensureTocLoaded(force: true) }
+                            if let openWeb = onOpenWebPage {
+                                Button("原网页查看") {
+                                    showTocSheet = false
+                                    openWeb(chapter.tocUrl ?? chapter.url)
+                                }
+                            }
+                        }
+                    }
                 } else {
                     let groupCount = (tocList.count + 99) / 100
                     List {

@@ -114,11 +114,12 @@ final class NovelReaderManager {
             function extractParagraphs(el) {
                 if (!el) return [];
                 var clone = el.cloneNode(true);
-                clone.querySelectorAll('script, style, ins, iframe, button, input, .ad, .ads, .advert, [class*="advert"], [id*="ad"]').forEach(function(n) { n.remove(); });
+                clone.querySelectorAll('script, style, ins, iframe, button, input, h1, .muye-reader-title, .chapter-title, .ad, .ads, .advert, [class*="advert"], [id*="ad"]').forEach(function(n) { n.remove(); });
                 var html = clone.innerHTML
                     .replace(/<br\s*\/?>/gi, '\n')
                     .replace(/<\/p>/gi, '\n')
                     .replace(/<\/div>/gi, '\n')
+                    .replace(/<\/h[1-6]>/gi, '\n')
                     .replace(/<[^>]+>/g, '');
                 var txt = document.createElement('textarea');
                 txt.innerHTML = html;
@@ -126,7 +127,7 @@ final class NovelReaderManager {
                     return line.length >= 2 && !adNoise.test(line);
                 });
             }
-            var selectors = ['#content', '#chaptercontent', '.read-content', '#BookText', '.chapter-content', '#nr1', '.nr_nr', '.txt', '.content', 'article', '.article-content', '#article'];
+            var selectors = ['.muye-reader-content', '#content', '#chaptercontent', '.read-content', '#BookText', '.chapter-content', '#nr1', '.nr_nr', '.txt', '.content', 'article', '.article-content', '#article'];
             var bestParas = [];
             var bestLen = 0;
             for (var s = 0; s < selectors.length; s++) {
@@ -188,18 +189,98 @@ final class NovelReaderManager {
             if (!bookTitle) bookTitle = chapterTitle;
             if (bookTitle.length > 36) bookTitle = bookTitle.slice(0, 36);
             var prevUrl = null, nextUrl = null, tocUrl = null;
-            var links = document.querySelectorAll('a[href]');
+            var inlineToc = [];
+            function resolveCandidateUrl(el) {
+                if (!el) return '';
+                var h = el.href || el.getAttribute('data-href') || el.getAttribute('data-url') || '';
+                if (h && h.indexOf('javascript:') !== 0 && h !== '#') {
+                    try { return new URL(h, location.href).href; } catch (e) { return h; }
+                }
+                var oc = el.getAttribute('onclick') || '';
+                var m = oc.match(/['"]((?:https?:\/\/|\/)[^'"]+)['"]/);
+                if (m && m[1]) {
+                    try { return new URL(m[1], location.href).href; } catch (e) { return m[1]; }
+                }
+                return '';
+            }
+            var relPrev = document.querySelector('link[rel="prev"], a[rel="prev"]');
+            if (relPrev) { var rp = resolveCandidateUrl(relPrev); if (rp) prevUrl = rp; }
+            var relNext = document.querySelector('link[rel="next"], a[rel="next"]');
+            if (relNext) { var rn = resolveCandidateUrl(relNext); if (rn) nextUrl = rn; }
+            var links = document.querySelectorAll('a[href], [data-href], [data-url], [onclick]');
             for (var k = 0; k < links.length; k++) {
                 var a = links[k];
-                var t = cleanText(a.innerText);
-                var href = a.href || '';
-                if (!href || href.indexOf('javascript:') === 0 || href === '#') continue;
-                if (!prevUrl && (/^(上一章|上一页|上章|prev|previous)$/i.test(t) || (/(上一章|上一页)/.test(t) && t.length <= 8))) {
+                var t = cleanText(a.innerText || a.textContent || a.getAttribute('title') || a.getAttribute('aria-label') || '');
+                var idCls = ((a.id || '') + ' ' + (a.className || '')).toLowerCase();
+                var href = resolveCandidateUrl(a);
+                if (!href) continue;
+                if (!prevUrl && (/^(上一章|上一页|上章|上一节|prev|previous|‹|«|<)$/i.test(t) || (/(上一章|上一页|上一节)/.test(t) && t.length <= 16) || (/(prev|pre_page|prev_page)/.test(idCls) && t.length <= 16 && !/下一/.test(t)))) {
                     prevUrl = href;
-                } else if (!nextUrl && (/^(下一章|下一页|下章|next)$/i.test(t) || (/(下一章|下一页)/.test(t) && t.length <= 8))) {
+                } else if (!nextUrl && (/^(下一章|下一页|下章|下一节|next|›|»|>)$/i.test(t) || (/(下一章|下一页|下一节)/.test(t) && t.length <= 16) || (/(next|next_page)/.test(idCls) && t.length <= 16 && !/上一/.test(t)))) {
                     nextUrl = href;
-                } else if (!tocUrl && /(目录|章节列表|返回目录)/.test(t) && t.length <= 8) {
+                } else if (!tocUrl && ((/(^目录$|章节目录|章节列表|返回目录|全部章节|查看目录|回目录|^catalog$|^contents$)/i.test(t) && t.length <= 16) || (/(mulu|catalog|chapterlist)/.test(idCls) && t.length <= 16))) {
                     tocUrl = href;
+                }
+            }
+            if (!tocUrl) {
+                var bookLinks = document.querySelectorAll('.breadcrumb a[href], .path a[href], .con_top a[href], .crumbs a[href], .bookname a[href], a[href*="/page/"], a[href*="/book/"], a[href*="/info/"]');
+                for (var bi = bookLinks.length - 1; bi >= 0; bi--) {
+                    var bh = resolveCandidateUrl(bookLinks[bi]);
+                    var bt = cleanText(bookLinks[bi].innerText);
+                    if (bh && bh !== location.href && bt && !/^(首页|主页|书架|登录|注册)/.test(bt)) {
+                        tocUrl = bh;
+                        break;
+                    }
+                }
+            }
+            try {
+                var st = window.__INITIAL_STATE__ || window.__NUXT__ || null;
+                if (st && st.reader) {
+                    var rd = st.reader;
+                    var cd = rd.chapterData || {};
+                    var nid = cd.nextItemId || rd.nextItemId;
+                    var pid = cd.preItemId || rd.preItemId;
+                    var bid = cd.bookId || rd.bookId;
+                    if (!nextUrl && nid && String(nid) !== '0') nextUrl = location.origin + '/reader/' + nid;
+                    if (!prevUrl && pid && String(pid) !== '0') prevUrl = location.origin + '/reader/' + pid;
+                    if (!tocUrl && bid && String(bid) !== '0') tocUrl = location.origin + '/page/' + bid;
+                    var vols = rd.chapterListWithVolume || rd.itemDataList || [];
+                    if (Array.isArray(vols)) {
+                        for (var vi = 0; vi < vols.length; vi++) {
+                            var v = vols[vi];
+                            if (Array.isArray(v)) {
+                                for (var ci = 0; ci < v.length; ci++) {
+                                    var it = v[ci];
+                                    if (it && it.itemId && it.title) {
+                                        inlineToc.push({ title: String(it.title), url: location.origin + '/reader/' + it.itemId });
+                                    }
+                                }
+                            } else if (v && v.itemId && v.title) {
+                                inlineToc.push({ title: String(v.title), url: location.origin + '/reader/' + v.itemId });
+                            }
+                        }
+                    }
+                }
+            } catch (e2) {}
+            if (inlineToc.length === 0) {
+                var tocDomLinks = document.querySelectorAll('#chapter-list a[href], .chapter-list a[href], #list a[href], .listmain a[href], .catalog-list a[href], .mulu a[href], ul.chapters a[href], .chapter_list a[href]');
+                if (tocDomLinks.length >= 5) {
+                    var seenToc = {};
+                    for (var ti = 0; ti < tocDomLinks.length && inlineToc.length < 5000; ti++) {
+                        var ta = tocDomLinks[ti];
+                        var tu = resolveCandidateUrl(ta);
+                        var tt = cleanText(ta.innerText || ta.textContent || '');
+                        if (tu && tt && tt.length <= 60 && !seenToc[tu]) {
+                            seenToc[tu] = true;
+                            inlineToc.push({ title: tt, url: tu });
+                        }
+                    }
+                }
+            }
+            if (!tocUrl) {
+                var pSegs = location.pathname.split('/').filter(Boolean);
+                if (pSegs.length >= 2) {
+                    tocUrl = location.origin + '/' + pSegs.slice(0, pSegs.length - 1).join('/') + '/';
                 }
             }
             return JSON.stringify({
@@ -210,6 +291,7 @@ final class NovelReaderManager {
                 prevUrl: prevUrl,
                 nextUrl: nextUrl,
                 tocUrl: tocUrl,
+                inlineToc: inlineToc,
                 currentUrl: location.href
             });
         } catch (e) {
@@ -262,6 +344,35 @@ final class NovelReaderManager {
         UserDefaults.standard.set(mode.rawValue, forKey: turnModeKey)
     }
 
+    private let fanqiePuaStart: UInt32 = 0xE3E8
+    private let fanqiePuaEnd: UInt32 = 0xE55B
+    private let fanqiePuaCharset: [Character] = Array("D在主特家军然表场4要只v和?6别还g现儿岁??此象月3出战工相o男直失世F都平文什VO将真T那当?会立些u是十张学气大爱两命全后东性通被1它乐接而感车山公了常以何可话先pi叫轻M士w着变尔快l个说少色里安花远7难师放t报认面道S?克地度I好机U民写把万同水新没书电吃像斯5为y白几日教看但第加候作上拉住有法r事应位利你声身国问马女他Y比父xAHNsX边美对所金活回意到z从j知又内因点Q三定8Rb正或夫向德听更?得告并本q过记L让打f人就者去原满体做经K走如孩cG给使物?最笑部?员等受k行一条果动光门头见往自解成处天能于名其发总母的死手入路进心来h时力多开已许d至由很界n小与Z想代么分生口再妈望次西风种带J?实情才这?E我神格长觉间年眼无不亲关结0友信下却重己老2音字m呢明之前高PB目太e9起稜她也W用方子英每理便四数期中C外样a海们任")
+
+    func decodeObfuscatedText(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        var hasPua = false
+        for scalar in text.unicodeScalars {
+            if scalar.value >= fanqiePuaStart && scalar.value <= fanqiePuaEnd {
+                hasPua = true
+                break
+            }
+        }
+        guard hasPua else { return text }
+        var out = ""
+        out.reserveCapacity(text.count)
+        for ch in text {
+            if let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1,
+               scalar.value >= fanqiePuaStart && scalar.value <= fanqiePuaEnd {
+                let idx = Int(scalar.value - fanqiePuaStart)
+                let mapped = fanqiePuaCharset[idx]
+                out.append(mapped == "?" ? ch : mapped)
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
     func parseExtracted(jsonString: String) -> (bookTitle: String, chapter: NovelChapterData)? {
         guard let data = jsonString.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -270,20 +381,38 @@ final class NovelReaderManager {
               let currentUrl = obj["currentUrl"] as? String else {
             return nil
         }
-        let chapterTitle = (obj["chapterTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let bookTitle = (obj["bookTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chapterTitle = decodeObfuscatedText((obj["chapterTitle"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let bookTitle = decodeObfuscatedText((obj["bookTitle"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var decodedParas = paras.map { decodeObfuscatedText($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if let first = decodedParas.first, (first == bookTitle || first == chapterTitle), decodedParas.count > 1 {
+            decodedParas.removeFirst()
+        }
         let prevUrl = (obj["prevUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextUrl = (obj["nextUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let tocUrl = (obj["tocUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let chapter = NovelChapterData(
             url: currentUrl,
-            title: (chapterTitle?.isEmpty == false) ? chapterTitle! : "正文",
-            paragraphs: paras,
+            title: !chapterTitle.isEmpty ? chapterTitle : "正文",
+            paragraphs: decodedParas,
             prevUrl: (prevUrl?.isEmpty == false) ? prevUrl : nil,
             nextUrl: (nextUrl?.isEmpty == false) ? nextUrl : nil,
             tocUrl: (tocUrl?.isEmpty == false) ? tocUrl : nil
         )
-        return ((bookTitle?.isEmpty == false) ? bookTitle! : "未命名小说", chapter)
+        return (!bookTitle.isEmpty ? bookTitle : "未命名小说", chapter)
+    }
+
+    func parseInlineToc(jsonString: String) -> [LegadoTocChapter] {
+        guard let data = jsonString.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let arr = obj["inlineToc"] as? [[String: Any]] else {
+            return []
+        }
+        return arr.compactMap { item in
+            let title = decodeObfuscatedText((item["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let url = ((item["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty, url.hasPrefix("http") else { return nil }
+            return LegadoTocChapter(title: title, url: url)
+        }
     }
 
     func makeBookId(bookTitle: String, url: String) -> String {
@@ -589,27 +718,69 @@ final class NovelReaderManager {
         return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
     }
 
-    private func parseChapterFromHTML(baseUrl: String, html: String) -> NovelChapterData? {
-        let title = firstCapture(in: html, pattern: "<h1[^>]*>(.*?)</h1>")?.strippingHTMLTags
-            ?? firstCapture(in: html, pattern: "<title[^>]*>(.*?)</title>")?.strippingHTMLTags
-            ?? "正文"
-
-        let bodyPatterns = [
-            "<div[^>]+id=[\"']?(?:content|chaptercontent|BookText|nr1|article)[\"']?[^>]*>([\\s\\S]*?)</div>",
-            "<div[^>]+class=[\"'][^\"']*(?:read-content|chapter-content|nr_nr|content)[^\"']*[\"'][^>]*>([\\s\\S]*?)</div>",
-            "<article[^>]*>([\\s\\S]*?)</article>"
-        ]
-        var bestBody = ""
-        for pat in bodyPatterns {
-            if let m = firstCapture(in: html, pattern: pat), m.count > bestBody.count {
-                bestBody = m
+    private func extractBalancedDivBody(in html: String, openPattern: String) -> String? {
+        guard let openRegex = try? NSRegularExpression(pattern: openPattern, options: [.caseInsensitive]),
+              let divOpenRegex = try? NSRegularExpression(pattern: "<div\\b", options: [.caseInsensitive]),
+              let divCloseRegex = try? NSRegularExpression(pattern: "</div>", options: [.caseInsensitive]) else {
+            return nil
+        }
+        let nsRange = NSRange(html.startIndex..., in: html)
+        let matches = openRegex.matches(in: html, range: nsRange)
+        var best: String? = nil
+        for m in matches {
+            let startLoc = m.range.location + m.range.length
+            var depth = 1
+            var cursor = startLoc
+            while depth > 0 && cursor < nsRange.length {
+                let searchRange = NSRange(location: cursor, length: nsRange.length - cursor)
+                let nextOpen = divOpenRegex.firstMatch(in: html, range: searchRange)?.range.location ?? Int.max
+                let nextClose = divCloseRegex.firstMatch(in: html, range: searchRange)?.range.location ?? Int.max
+                if nextClose == Int.max { break }
+                if nextOpen < nextClose {
+                    depth += 1
+                    cursor = nextOpen + 4
+                } else {
+                    depth -= 1
+                    if depth == 0 {
+                        if let r = Range(NSRange(location: startLoc, length: nextClose - startLoc), in: html) {
+                            let cand = String(html[r])
+                            if cand.count > (best?.count ?? 0) { best = cand }
+                        }
+                        break
+                    }
+                    cursor = nextClose + 6
+                }
             }
         }
-        guard bestBody.count >= 100 else { return nil }
+        return best
+    }
+
+    private func parseChapterFromHTML(baseUrl: String, html: String) -> NovelChapterData? {
+        let title = decodeObfuscatedText(
+            firstCapture(in: html, pattern: "<h1[^>]*>([\\s\\S]*?)</h1>")?.strippingHTMLTags
+                ?? firstCapture(in: html, pattern: "<title[^>]*>([\\s\\S]*?)</title>")?.strippingHTMLTags
+                ?? "正文"
+        )
+
+        let openDivPatterns = [
+            "<div[^>]+id=[\"']?(?:content|chaptercontent|BookText|nr1|article|txt|chapterContent|novelcontent|text|booktext|readcon|htmlContent)[\"']?[^>]*>",
+            "<div[^>]+class=[\"'][^\"']*(?:muye-reader-content|read-content|chapter-content|nr_nr|txtnav|read-box|chapter-body|novel-content|book-content|article-content|content-body|\\bcontent\\b)[^\"']*[\"'][^>]*>"
+        ]
+        var bestBody = ""
+        for pat in openDivPatterns {
+            if let body = extractBalancedDivBody(in: html, openPattern: pat), body.count > bestBody.count {
+                bestBody = body
+            }
+        }
+        if bestBody.count < 100, let art = firstCapture(in: html, pattern: "<article[^>]*>([\\s\\S]*?)</article>"), art.count > bestBody.count {
+            bestBody = art
+        }
+        guard bestBody.count >= 80 else { return nil }
 
         let stripped = bestBody
             .replacingOccurrences(of: "<script[^>]*>[\\s\\S]*?</script>", with: "", options: .regularExpression)
             .replacingOccurrences(of: "<style[^>]*>[\\s\\S]*?</style>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "<h[1-6][^>]*>[\\s\\S]*?</h[1-6]>", with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: "</p>", with: "\n", options: .caseInsensitive)
             .replacingOccurrences(of: "</div>", with: "\n", options: .caseInsensitive)
@@ -623,7 +794,7 @@ final class NovelReaderManager {
         let adNoise = ["天才一秒记住", "笔趣阁", "请记住本书域名", "手机用户请浏览", "最新章节", "顶点小说", "恋上你看书", "无弹窗", "记住网址", "本章未完", "点击下一页继续阅读", "请收藏本站"]
         let paras = stripped
             .components(separatedBy: "\n")
-            .map { $0.replacingOccurrences(of: "[ \\t\\r]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map { decodeObfuscatedText($0).replacingOccurrences(of: "[ \\t\\r]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { line in
                 line.count >= 2 && !adNoise.contains(where: { line.contains($0) })
             }
@@ -634,26 +805,120 @@ final class NovelReaderManager {
         var nextUrl: String? = nil
         var tocUrl: String? = nil
 
+        if let rp = firstCapture(in: html, pattern: "<(?:link|a)[^>]+rel=[\"']prev[\"'][^>]+href=[\"']([^\"']+)[\"']") {
+            prevUrl = URL(string: rp, relativeTo: base)?.absoluteString ?? rp
+        }
+        if let rn = firstCapture(in: html, pattern: "<(?:link|a)[^>]+rel=[\"']next[\"'][^>]+href=[\"']([^\"']+)[\"']") {
+            nextUrl = URL(string: rn, relativeTo: base)?.absoluteString ?? rn
+        }
+
         if let regex = try? NSRegularExpression(pattern: "<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>", options: [.caseInsensitive]) {
             let matches = regex.matches(in: html, range: NSRange(html.startIndex..., in: html))
             for m in matches {
                 guard let r1 = Range(m.range(at: 1), in: html),
                       let r2 = Range(m.range(at: 2), in: html) else { continue }
                 let href = String(html[r1]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let text = String(html[r2]).strippingHTMLTags
+                let text = decodeObfuscatedText(String(html[r2]).strippingHTMLTags).trimmingCharacters(in: .whitespacesAndNewlines)
                 if href.isEmpty || href.hasPrefix("javascript:") || href == "#" { continue }
                 let resolved = URL(string: href, relativeTo: base)?.absoluteString ?? href
-                if prevUrl == nil && ["上一章", "上一页", "上章"].contains(text) {
+                if prevUrl == nil && (["上一章", "上一页", "上章", "上一节"].contains(text) || ((text.contains("上一章") || text.contains("上一页")) && text.count <= 16)) {
                     prevUrl = resolved
-                } else if nextUrl == nil && ["下一章", "下一页", "下章"].contains(text) {
+                } else if nextUrl == nil && (["下一章", "下一页", "下章", "下一节"].contains(text) || ((text.contains("下一章") || text.contains("下一页")) && text.count <= 16)) {
                     nextUrl = resolved
-                } else if tocUrl == nil && (text.contains("目录") || text.contains("章节列表")) && text.count <= 8 {
+                } else if tocUrl == nil && (text.contains("目录") || text.contains("章节列表")) && text.count <= 16 {
                     tocUrl = resolved
                 }
             }
         }
 
-        return NovelChapterData(url: baseUrl, title: title, paragraphs: paras, prevUrl: prevUrl, nextUrl: nextUrl, tocUrl: tocUrl)
+        if nextUrl == nil, let nid = firstCapture(in: html, pattern: "\"nextItemId\"\\s*:\\s*\"?(\\d+)\"?"), nid != "0", let h = base?.host, let sch = base?.scheme {
+            nextUrl = "\(sch)://\(h)/reader/\(nid)"
+        }
+        if prevUrl == nil, let pid = firstCapture(in: html, pattern: "\"preItemId\"\\s*:\\s*\"?(\\d+)\"?"), pid != "0", let h = base?.host, let sch = base?.scheme {
+            prevUrl = "\(sch)://\(h)/reader/\(pid)"
+        }
+        if tocUrl == nil, let bid = firstCapture(in: html, pattern: "\"bookId\"\\s*:\\s*\"?(\\d+)\"?"), bid != "0", let h = base?.host, h.contains("fanqienovel.com"), let sch = base?.scheme {
+            tocUrl = "\(sch)://\(h)/page/\(bid)"
+        }
+
+        return NovelChapterData(url: baseUrl, title: decodeObfuscatedText(title), paragraphs: paras, prevUrl: prevUrl, nextUrl: nextUrl, tocUrl: tocUrl)
+    }
+
+    func deriveParentTocUrl(chapterUrl: String) -> String? {
+        guard let url = URL(string: chapterUrl), let scheme = url.scheme, let host = url.host else { return nil }
+        let segs = url.path.split(separator: "/").map(String.init)
+        guard segs.count >= 2 else { return nil }
+        return "\(scheme)://\(host)/\(segs.dropLast().joined(separator: "/"))/"
+    }
+
+    func fetchToc(tocUrl: String, currentChapterUrl: String = "") async -> [LegadoTocChapter] {
+        guard let url = URL(string: tocUrl) else { return [] }
+        var req = URLRequest(url: url, timeoutInterval: 12)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            return []
+        }
+        let html = decodeHTML(data: data, response: resp)
+        let base = URL(string: tocUrl)
+
+        if let jsonRe = try? NSRegularExpression(pattern: "\"itemId\"\\s*:\\s*\"?(\\d+)\"?[^}]*?\"title\"\\s*:\\s*\"([^\"]+)\""),
+           let sch = base?.scheme, let h = base?.host {
+            var items: [LegadoTocChapter] = []
+            var seen = Set<String>()
+            for m in jsonRe.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+                guard let r1 = Range(m.range(at: 1), in: html),
+                      let r2 = Range(m.range(at: 2), in: html) else { continue }
+                let id = String(html[r1])
+                let t = decodeObfuscatedText(String(html[r2])).trimmingCharacters(in: .whitespacesAndNewlines)
+                let u = "\(sch)://\(h)/reader/\(id)"
+                if !id.isEmpty && !t.isEmpty && seen.insert(u).inserted {
+                    items.append(LegadoTocChapter(title: t, url: u))
+                }
+            }
+            if items.count >= 3 { return items }
+        }
+
+        let tocPats = [
+            "<div[^>]+id=[\"']?(?:list|chapterlist|chapters|mulu|catalog)[\"']?[^>]*>",
+            "<div[^>]+class=[\"'][^\"']*(?:listmain|chapter-list|chapter_list|catalog|mulu|volume|page-directory-content)[^\"']*[\"'][^>]*>"
+        ]
+        var scopeHtml = ""
+        for p in tocPats {
+            if let b = extractBalancedDivBody(in: html, openPattern: p), b.count > scopeHtml.count {
+                scopeHtml = b
+            }
+        }
+        let targetHtml = scopeHtml.count >= 200 ? scopeHtml : html
+        guard let linkRe = try? NSRegularExpression(pattern: "<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>", options: [.caseInsensitive]) else {
+            return []
+        }
+        let excludeTitles: Set<String> = ["首页", "主页", "书架", "登录", "注册", "返回", "上一页", "下一页", "开始阅读", "最新章节"]
+        var allLinks: [LegadoTocChapter] = []
+        var seen = Set<String>()
+        for m in linkRe.matches(in: targetHtml, range: NSRange(targetHtml.startIndex..., in: targetHtml)) {
+            guard let r1 = Range(m.range(at: 1), in: targetHtml),
+                  let r2 = Range(m.range(at: 2), in: targetHtml) else { continue }
+            let href = String(targetHtml[r1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if href.isEmpty || href.hasPrefix("javascript:") || href == "#" { continue }
+            let title = decodeObfuscatedText(String(targetHtml[r2]).strippingHTMLTags).trimmingCharacters(in: .whitespacesAndNewlines)
+            if title.isEmpty || title.count > 60 || excludeTitles.contains(title) { continue }
+            let resolved = URL(string: href, relativeTo: base)?.absoluteString ?? href
+            if resolved.hasPrefix("http") && seen.insert(resolved).inserted {
+                allLinks.append(LegadoTocChapter(title: title, url: resolved))
+            }
+        }
+        if scopeHtml.count >= 200 && allLinks.count >= 3 { return allLinks }
+        let chapPrefix: String = {
+            guard let cu = URL(string: currentChapterUrl) else { return "" }
+            let segs = cu.path.split(separator: "/").map(String.init)
+            return segs.count >= 2 ? "/\(segs.dropLast().joined(separator: "/"))/" : ""
+        }()
+        let filtered = allLinks.filter { item in
+            item.title.contains("章") || item.title.contains("节") || item.title.contains("回") ||
+            (!chapPrefix.isEmpty && item.url.contains(chapPrefix) && item.url != tocUrl)
+        }
+        return filtered.count >= 3 ? filtered : allLinks
     }
 
     private func firstCapture(in text: String, pattern: String) -> String? {

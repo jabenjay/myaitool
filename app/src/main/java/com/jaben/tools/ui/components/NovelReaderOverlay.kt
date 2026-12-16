@@ -121,6 +121,8 @@ fun NovelReaderOverlay(
     initialToc: List<LegadoTocChapter> = emptyList(),
     initialSource: LegadoBookSource? = null,
     onOpenWebPage: ((String) -> Unit)? = null,
+    onWebViewLoadChapter: ((targetUrl: String?, direction: String?, onResult: (NovelChapterData?, List<LegadoTocChapter>) -> Unit) -> Unit)? = null,
+    onWebViewLoadToc: ((tocUrl: String?, onResult: (List<LegadoTocChapter>) -> Unit) -> Unit)? = null,
     onClose: () -> Unit,
     onOpenBookshelf: () -> Unit
 ) {
@@ -155,8 +157,34 @@ fun NovelReaderOverlay(
     var isCaching by remember { mutableStateOf(false) }
     var cacheProgressText by remember { mutableStateOf("") }
 
-    LaunchedEffect(chapter.url) {
+    fun normalizeChapterUrl(u: String?): String {
+        if (u.isNullOrBlank()) return ""
+        return u.substringBefore('#').substringBefore('?').trimEnd('/')
+    }
+
+    fun findTocIndex(list: List<LegadoTocChapter>, url: String): Int {
+        val exact = list.indexOfFirst { it.url == url }
+        if (exact >= 0) return exact
+        val norm = normalizeChapterUrl(url)
+        if (norm.isEmpty()) return -1
+        return list.indexOfFirst { normalizeChapterUrl(it.url) == norm }
+    }
+
+    fun applyTocNeighbors(ch: NovelChapterData, list: List<LegadoTocChapter>): NovelChapterData {
+        if (list.isEmpty()) return ch
+        val idx = findTocIndex(list, ch.url)
+        if (idx < 0) return ch
+        val p = ch.prevUrl?.takeIf { it.isNotBlank() } ?: list.getOrNull(idx - 1)?.url
+        val n = ch.nextUrl?.takeIf { it.isNotBlank() } ?: list.getOrNull(idx + 1)?.url
+        return if (p != ch.prevUrl || n != ch.nextUrl) ch.copy(prevUrl = p, nextUrl = n) else ch
+    }
+
+    LaunchedEffect(chapter.url, tocList.size) {
         NovelReaderManager.updateReadingProgress(context, bookTitle, chapter)
+        if (tocList.isNotEmpty()) {
+            val synced = applyTocNeighbors(chapter, tocList)
+            if (synced != chapter) chapter = synced
+        }
     }
 
     fun enrichFromIntroPageIfNeeded(currentBookId: String) {
@@ -175,47 +203,111 @@ fun NovelReaderOverlay(
         }
     }
 
-    fun ensureTocLoaded() {
-        if (tocList.isNotEmpty() || isLoadingToc) return
-        val tocUrl = chapter.tocUrl ?: return
+    fun ensureTocLoaded(force: Boolean = false) {
+        if ((!force && tocList.isNotEmpty()) || isLoadingToc) return
+        val candidateTocUrls = buildList {
+            chapter.tocUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            NovelReaderManager.deriveParentTocUrl(chapter.url)?.let { if (!contains(it)) add(it) }
+            if (chapter.url.startsWith("http") && !contains(chapter.url)) add(chapter.url)
+        }
+        if (candidateTocUrls.isEmpty() && onWebViewLoadToc == null) return
         isLoadingToc = true
         scope.launch {
-            val loaded = if (initialSource != null) {
-                LegadoBookSourceManager.fetchToc(initialSource, tocUrl)
-            } else {
-                LegadoBookSourceManager.fetchTocFallback(tocUrl)
+            var loaded: List<LegadoTocChapter> = emptyList()
+            for (u in candidateTocUrls) {
+                loaded = if (initialSource != null) {
+                    LegadoBookSourceManager.fetchToc(initialSource, u)
+                } else {
+                    NovelReaderManager.fetchToc(u, chapter.url).ifEmpty {
+                        LegadoBookSourceManager.fetchTocFallback(u)
+                    }
+                }
+                if (loaded.size >= 2) break
+            }
+            if (loaded.isEmpty() && onWebViewLoadToc != null) {
+                onWebViewLoadToc.invoke(candidateTocUrls.firstOrNull()) { wvToc ->
+                    if (wvToc.isNotEmpty()) {
+                        tocList = wvToc
+                        chapter = applyTocNeighbors(chapter, wvToc)
+                    }
+                    isLoadingToc = false
+                }
+                return@launch
             }
             if (loaded.isNotEmpty()) {
                 tocList = loaded
+                chapter = applyTocNeighbors(chapter, loaded)
             }
             isLoadingToc = false
         }
     }
 
-    fun loadChapterByUrl(targetUrl: String?, titleHint: String = "") {
-        if (targetUrl.isNullOrBlank() || isLoadingChapter) return
-        val cached = NovelReaderManager.getCachedChapter(context, targetUrl)
+    LaunchedEffect(chapter.url) {
+        if (tocList.isEmpty() && initialSource == null && chapter.url.startsWith("http")) {
+            ensureTocLoaded()
+        }
+    }
+
+    fun loadChapterByUrl(targetUrl: String?, titleHint: String = "", direction: String? = null) {
+        if (isLoadingChapter) return
+        var resolvedTarget = targetUrl?.takeIf { it.isNotBlank() }
+        if (resolvedTarget == null && tocList.isNotEmpty() && direction != null) {
+            val curIdx = findTocIndex(tocList, chapter.url)
+            if (curIdx >= 0) {
+                resolvedTarget = when (direction) {
+                    "next" -> tocList.getOrNull(curIdx + 1)?.url
+                    "prev" -> tocList.getOrNull(curIdx - 1)?.url
+                    else -> null
+                }
+            }
+        }
+        if (resolvedTarget == null) {
+            if (direction != null && onWebViewLoadChapter != null) {
+                isLoadingChapter = true
+                onWebViewLoadChapter.invoke(null, direction) { wvCh, wvToc ->
+                    isLoadingChapter = false
+                    if (wvToc.isNotEmpty() && tocList.isEmpty()) tocList = wvToc
+                    if (wvCh != null && wvCh.url != chapter.url) {
+                        chapter = applyTocNeighbors(wvCh, tocList)
+                    } else {
+                        Toast.makeText(
+                            context,
+                            if (direction == "next") "已到最后一章或未找到下一章" else "已是第一章或未找到上一章",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            } else {
+                Toast.makeText(
+                    context,
+                    if (direction == "prev") "已是第一章" else "已到最后一章",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+        val cached = NovelReaderManager.getCachedChapter(context, resolvedTarget)
         if (cached != null) {
-            chapter = cached
+            chapter = applyTocNeighbors(cached, tocList)
             return
         }
         isLoadingChapter = true
         scope.launch {
-            val idx = tocList.indexOfFirst { it.url == targetUrl }
+            val idx = findTocIndex(tocList, resolvedTarget)
             val resolvedTitle = titleHint.ifBlank { tocList.getOrNull(idx)?.title.orEmpty() }
             val prevFromToc = if (idx > 0) tocList[idx - 1].url else null
             val nextFromToc = if (idx >= 0 && idx + 1 < tocList.size) tocList[idx + 1].url else null
             val fetched = if (initialSource != null) {
                 LegadoBookSourceManager.fetchChapter(
                     source = initialSource,
-                    chapterUrl = targetUrl,
+                    chapterUrl = resolvedTarget,
                     chapterTitleHint = resolvedTitle,
                     prevUrl = prevFromToc,
                     nextUrl = nextFromToc,
                     tocUrl = chapter.tocUrl
                 )
             } else {
-                NovelReaderManager.fetchChapter(targetUrl)?.let { ch ->
+                NovelReaderManager.fetchChapter(resolvedTarget)?.let { ch ->
                     ch.copy(
                         title = resolvedTitle.ifBlank { ch.title },
                         prevUrl = prevFromToc ?: ch.prevUrl,
@@ -224,10 +316,29 @@ fun NovelReaderOverlay(
                     )
                 }
             }
-            isLoadingChapter = false
             if (fetched != null) {
-                chapter = fetched
+                isLoadingChapter = false
+                chapter = applyTocNeighbors(fetched, tocList)
+            } else if (onWebViewLoadChapter != null) {
+                onWebViewLoadChapter.invoke(resolvedTarget, direction) { wvCh, wvToc ->
+                    isLoadingChapter = false
+                    if (wvToc.isNotEmpty() && tocList.isEmpty()) tocList = wvToc
+                    if (wvCh != null) {
+                        chapter = applyTocNeighbors(
+                            wvCh.copy(
+                                title = resolvedTitle.ifBlank { wvCh.title },
+                                prevUrl = prevFromToc ?: wvCh.prevUrl,
+                                nextUrl = nextFromToc ?: wvCh.nextUrl,
+                                tocUrl = chapter.tocUrl ?: wvCh.tocUrl
+                            ),
+                            tocList
+                        )
+                    } else {
+                        Toast.makeText(context, "加载章节失败，请检查网络或返回原网页", Toast.LENGTH_SHORT).show()
+                    }
+                }
             } else {
+                isLoadingChapter = false
                 Toast.makeText(context, "加载章节失败，请检查网络或返回原网页", Toast.LENGTH_SHORT).show()
             }
         }
@@ -318,9 +429,9 @@ fun NovelReaderOverlay(
                                 override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                                     if (!listState.canScrollForward && available.y < 0f && source == NestedScrollSource.UserInput) {
                                         bottomOverscroll += -available.y
-                                        if (bottomOverscroll > 110f && !chapter.nextUrl.isNullOrBlank()) {
+                                        if (bottomOverscroll > 110f && (!chapter.nextUrl.isNullOrBlank() || onWebViewLoadChapter != null)) {
                                             bottomOverscroll = 0f
-                                            loadChapterByUrl(chapter.nextUrl)
+                                            loadChapterByUrl(chapter.nextUrl, direction = "next")
                                         }
                                     } else {
                                         bottomOverscroll = 0f
@@ -339,10 +450,10 @@ fun NovelReaderOverlay(
                                     detectHorizontalDragGestures(
                                         onDragStart = { totalDragX = 0f },
                                         onDragEnd = {
-                                            if (totalDragX < -90f && !chapter.nextUrl.isNullOrBlank()) {
-                                                loadChapterByUrl(chapter.nextUrl)
-                                            } else if (totalDragX > 90f && !chapter.prevUrl.isNullOrBlank()) {
-                                                loadChapterByUrl(chapter.prevUrl)
+                                            if (totalDragX < -90f && (!chapter.nextUrl.isNullOrBlank() || onWebViewLoadChapter != null)) {
+                                                loadChapterByUrl(chapter.nextUrl, direction = "next")
+                                            } else if (totalDragX > 90f && (!chapter.prevUrl.isNullOrBlank() || onWebViewLoadChapter != null)) {
+                                                loadChapterByUrl(chapter.prevUrl, direction = "prev")
                                             }
                                             totalDragX = 0f
                                         },
@@ -380,14 +491,14 @@ fun NovelReaderOverlay(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     TextButton(
-                                        onClick = { loadChapterByUrl(chapter.prevUrl) },
-                                        enabled = !chapter.prevUrl.isNullOrBlank()
+                                        onClick = { loadChapterByUrl(chapter.prevUrl, direction = "prev") },
+                                        enabled = !chapter.prevUrl.isNullOrBlank() || onWebViewLoadChapter != null
                                     ) {
                                         Text("上一章", color = fgColor)
                                     }
                                     TextButton(
-                                        onClick = { loadChapterByUrl(chapter.nextUrl) },
-                                        enabled = !chapter.nextUrl.isNullOrBlank()
+                                        onClick = { loadChapterByUrl(chapter.nextUrl, direction = "next") },
+                                        enabled = !chapter.nextUrl.isNullOrBlank() || onWebViewLoadChapter != null
                                     ) {
                                         Text("下一章", color = fgColor)
                                     }
@@ -411,15 +522,15 @@ fun NovelReaderOverlay(
                                     if (source == NestedScrollSource.UserInput) {
                                         if (pagerState.currentPage >= pages.lastIndex && available.x < 0f) {
                                             edgeDragSum += available.x
-                                            if (edgeDragSum < -95f && !chapter.nextUrl.isNullOrBlank()) {
+                                            if (edgeDragSum < -95f && (!chapter.nextUrl.isNullOrBlank() || onWebViewLoadChapter != null)) {
                                                 edgeDragSum = 0f
-                                                loadChapterByUrl(chapter.nextUrl)
+                                                loadChapterByUrl(chapter.nextUrl, direction = "next")
                                             }
                                         } else if (pagerState.currentPage == 0 && available.x > 0f) {
                                             edgeDragSum += available.x
-                                            if (edgeDragSum > 95f && !chapter.prevUrl.isNullOrBlank()) {
+                                            if (edgeDragSum > 95f && (!chapter.prevUrl.isNullOrBlank() || onWebViewLoadChapter != null)) {
                                                 edgeDragSum = 0f
-                                                loadChapterByUrl(chapter.prevUrl)
+                                                loadChapterByUrl(chapter.prevUrl, direction = "prev")
                                             }
                                         } else {
                                             edgeDragSum = 0f
@@ -448,14 +559,14 @@ fun NovelReaderOverlay(
                                                         if (pageIdx > 0) {
                                                             scope.launch { pagerState.animateScrollToPage(pageIdx - 1) }
                                                         } else {
-                                                            loadChapterByUrl(chapter.prevUrl)
+                                                            loadChapterByUrl(chapter.prevUrl, direction = "prev")
                                                         }
                                                     }
                                                     offset.x > w * 0.7f -> {
                                                         if (pageIdx < pages.lastIndex) {
                                                             scope.launch { pagerState.animateScrollToPage(pageIdx + 1) }
                                                         } else {
-                                                            loadChapterByUrl(chapter.nextUrl)
+                                                            loadChapterByUrl(chapter.nextUrl, direction = "next")
                                                         }
                                                     }
                                                     else -> showControls = !showControls
@@ -494,7 +605,7 @@ fun NovelReaderOverlay(
                                     dragOffset.snapTo(0f)
                                 }
                             } else {
-                                loadChapterByUrl(chapter.nextUrl)
+                                loadChapterByUrl(chapter.nextUrl, direction = "next")
                             }
                         }
 
@@ -506,7 +617,7 @@ fun NovelReaderOverlay(
                                     dragOffset.animateTo(0f, tween(220))
                                 }
                             } else {
-                                loadChapterByUrl(chapter.prevUrl)
+                                loadChapterByUrl(chapter.prevUrl, direction = "prev")
                             }
                         }
 
@@ -741,8 +852,8 @@ fun NovelReaderOverlay(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         TextButton(
-                            onClick = { loadChapterByUrl(chapter.prevUrl) },
-                            enabled = !chapter.prevUrl.isNullOrBlank()
+                            onClick = { loadChapterByUrl(chapter.prevUrl, direction = "prev") },
+                            enabled = !chapter.prevUrl.isNullOrBlank() || onWebViewLoadChapter != null
                         ) {
                             Text("上一章")
                         }
@@ -794,8 +905,8 @@ fun NovelReaderOverlay(
                             }
                         }
                         TextButton(
-                            onClick = { loadChapterByUrl(chapter.nextUrl) },
-                            enabled = !chapter.nextUrl.isNullOrBlank()
+                            onClick = { loadChapterByUrl(chapter.nextUrl, direction = "next") },
+                            enabled = !chapter.nextUrl.isNullOrBlank() || onWebViewLoadChapter != null
                         ) {
                             Text("下一章")
                         }
@@ -947,16 +1058,31 @@ fun NovelReaderOverlay(
                         CircularProgressIndicator()
                     }
                 } else if (tocList.isEmpty()) {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(180.dp),
-                        contentAlignment = Alignment.Center
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Text("暂无章节目录", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("暂未识别到章节目录", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TextButton(onClick = { ensureTocLoaded(force = true) }) {
+                                Text("刷新目录", maxLines = 1)
+                            }
+                            if (onOpenWebPage != null) {
+                                TextButton(onClick = {
+                                    showTocSheet = false
+                                    onOpenWebPage.invoke(chapter.tocUrl ?: chapter.url)
+                                }) {
+                                    Text("原网页查看", maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 } else {
-                    val curIdx = tocList.indexOfFirst { it.url == chapter.url }.coerceAtLeast(0)
+                    val curIdx = findTocIndex(tocList, chapter.url).coerceAtLeast(0)
                     val curGroup = curIdx / 100
                     var expandedGroups by remember(chapter.url, tocList.size) {
                         mutableStateOf(setOf(curGroup))
@@ -1004,7 +1130,7 @@ fun NovelReaderOverlay(
                                 items(end - start, key = { offset -> "reader_toc_ch_${start + offset}" }) { offset ->
                                     val idx = start + offset
                                     val item = tocList[idx]
-                                    val isCur = item.url == chapter.url
+                                    val isCur = item.url == chapter.url || normalizeChapterUrl(item.url) == normalizeChapterUrl(chapter.url)
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = if (isCur) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,

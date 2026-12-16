@@ -1,3 +1,8 @@
-# Android 更新日志 (v376)
+# Android Changelog
 
-- 修复 `LegadoReaderScreen.kt` 中拖动排序结束保存顺序时误写为 `onReorder` 导致的编译报错（修正为 `LegadoBookSourceManager.saveSubscriptionOrder`）。
+## v379
+- **全面修复浏览器阅读模式目录空白与无法上下章切换的问题**：
+  - 扩展 `EXTRACT_NOVEL_JS` 的通用链接/按钮识别（支持 `rel="prev/next"`、`data-href`、`data-url`、`onclick`、面包屑书名链接、SPA 内嵌状态、DOM 内嵌目录及父级目录路径推导）。
+  - 重写后台 HTML 正文与目录解析，采用平衡 `<div>` 标签提取与密度兜底，解决嵌套 `<div>` 截断导致切章失败的问题。
+  - 打通目录与当前章节的上下章双向同步，并接入 WebView 兜底切章与目录提取（支持无直链的 JS 按钮翻章与动态渲染站点）。
+  - 目录空状态新增「刷新目录」与「原网页查看」按钮。

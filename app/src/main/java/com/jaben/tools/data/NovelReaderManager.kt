@@ -81,11 +81,12 @@ object NovelReaderManager {
                 function extractParagraphs(el) {
                     if (!el) return [];
                     var clone = el.cloneNode(true);
-                    clone.querySelectorAll('script, style, ins, iframe, button, input, .ad, .ads, .advert, [class*="advert"], [id*="ad"]').forEach(function(n) { n.remove(); });
+                    clone.querySelectorAll('script, style, ins, iframe, button, input, h1, .muye-reader-title, .chapter-title, .ad, .ads, .advert, [class*="advert"], [id*="ad"]').forEach(function(n) { n.remove(); });
                     var html = clone.innerHTML
                         .replace(/<br\s*\/?>/gi, '\n')
                         .replace(/<\/p>/gi, '\n')
                         .replace(/<\/div>/gi, '\n')
+                        .replace(/<\/h[1-6]>/gi, '\n')
                         .replace(/<[^>]+>/g, '');
                     var txt = document.createElement('textarea');
                     txt.innerHTML = html;
@@ -95,7 +96,7 @@ object NovelReaderManager {
                     return lines;
                 }
 
-                var selectors = ['#content', '#chaptercontent', '.read-content', '#BookText', '.chapter-content', '#nr1', '.nr_nr', '.txt', '.content', 'article', '.article-content', '#article'];
+                var selectors = ['.muye-reader-content', '#content', '#chaptercontent', '.read-content', '#BookText', '.chapter-content', '#nr1', '.nr_nr', '.txt', '.content', 'article', '.article-content', '#article'];
                 var bestEl = null;
                 var bestParas = [];
                 var bestLen = 0;
@@ -170,18 +171,105 @@ object NovelReaderManager {
                 if (bookTitle.length > 36) bookTitle = bookTitle.slice(0, 36);
 
                 var prevUrl = null, nextUrl = null, tocUrl = null;
-                var links = document.querySelectorAll('a[href]');
+                var inlineToc = [];
+
+                function resolveCandidateUrl(el) {
+                    if (!el) return '';
+                    var h = el.href || el.getAttribute('data-href') || el.getAttribute('data-url') || '';
+                    if (h && h.indexOf('javascript:') !== 0 && h !== '#') {
+                        try { return new URL(h, location.href).href; } catch (e) { return h; }
+                    }
+                    var oc = el.getAttribute('onclick') || '';
+                    var m = oc.match(/['"]((?:https?:\/\/|\/)[^'"]+)['"]/);
+                    if (m && m[1]) {
+                        try { return new URL(m[1], location.href).href; } catch (e) { return m[1]; }
+                    }
+                    return '';
+                }
+
+                var relPrev = document.querySelector('link[rel="prev"], a[rel="prev"]');
+                if (relPrev) { var rp = resolveCandidateUrl(relPrev); if (rp) prevUrl = rp; }
+                var relNext = document.querySelector('link[rel="next"], a[rel="next"]');
+                if (relNext) { var rn = resolveCandidateUrl(relNext); if (rn) nextUrl = rn; }
+
+                var links = document.querySelectorAll('a[href], [data-href], [data-url], [onclick]');
                 for (var k = 0; k < links.length; k++) {
                     var a = links[k];
-                    var t = cleanText(a.innerText);
-                    var href = a.href || '';
-                    if (!href || href.indexOf('javascript:') === 0 || href === '#') continue;
-                    if (!prevUrl && /^(上一章|上一页|上章|prev|previous)$/i.test(t) || (!prevUrl && /(上一章|上一页)/.test(t) && t.length <= 8)) {
+                    var t = cleanText(a.innerText || a.textContent || a.getAttribute('title') || a.getAttribute('aria-label') || '');
+                    var idCls = ((a.id || '') + ' ' + (a.className || '')).toLowerCase();
+                    var href = resolveCandidateUrl(a);
+                    if (!href) continue;
+                    if (!prevUrl && (/^(上一章|上一页|上章|上一节|prev|previous|‹|«|<)$/i.test(t) || (/(上一章|上一页|上一节)/.test(t) && t.length <= 16) || (/(prev|pre_page|prev_page)/.test(idCls) && t.length <= 16 && !/下一/.test(t)))) {
                         prevUrl = href;
-                    } else if (!nextUrl && /^(下一章|下一页|下章|next)$/i.test(t) || (!nextUrl && /(下一章|下一页)/.test(t) && t.length <= 8)) {
+                    } else if (!nextUrl && (/^(下一章|下一页|下章|下一节|next|›|»|>)$/i.test(t) || (/(下一章|下一页|下一节)/.test(t) && t.length <= 16) || (/(next|next_page)/.test(idCls) && t.length <= 16 && !/上一/.test(t)))) {
                         nextUrl = href;
-                    } else if (!tocUrl && /(目录|章节列表|返回目录)/.test(t) && t.length <= 8) {
+                    } else if (!tocUrl && (/(^目录$|章节目录|章节列表|返回目录|全部章节|查看目录|回目录|^catalog$|^contents$)/i.test(t) && t.length <= 16 || (/(mulu|catalog|chapterlist)/.test(idCls) && t.length <= 16))) {
                         tocUrl = href;
+                    }
+                }
+
+                if (!tocUrl) {
+                    var bookLinks = document.querySelectorAll('.breadcrumb a[href], .path a[href], .con_top a[href], .crumbs a[href], .bookname a[href], a[href*="/page/"], a[href*="/book/"], a[href*="/info/"]');
+                    for (var bi = bookLinks.length - 1; bi >= 0; bi--) {
+                        var bh = resolveCandidateUrl(bookLinks[bi]);
+                        var bt = cleanText(bookLinks[bi].innerText);
+                        if (bh && bh !== location.href && bt && !/^(首页|主页|书架|登录|注册)/.test(bt)) {
+                            tocUrl = bh;
+                            break;
+                        }
+                    }
+                }
+
+                try {
+                    var st = window.__INITIAL_STATE__ || window.__NUXT__ || null;
+                    if (st && st.reader) {
+                        var rd = st.reader;
+                        var cd = rd.chapterData || {};
+                        var nid = cd.nextItemId || rd.nextItemId;
+                        var pid = cd.preItemId || rd.preItemId;
+                        var bid = cd.bookId || rd.bookId;
+                        if (!nextUrl && nid && String(nid) !== '0') nextUrl = location.origin + '/reader/' + nid;
+                        if (!prevUrl && pid && String(pid) !== '0') prevUrl = location.origin + '/reader/' + pid;
+                        if (!tocUrl && bid && String(bid) !== '0') tocUrl = location.origin + '/page/' + bid;
+                        var vols = rd.chapterListWithVolume || rd.itemDataList || [];
+                        if (Array.isArray(vols)) {
+                            for (var vi = 0; vi < vols.length; vi++) {
+                                var v = vols[vi];
+                                if (Array.isArray(v)) {
+                                    for (var ci = 0; ci < v.length; ci++) {
+                                        var it = v[ci];
+                                        if (it && it.itemId && it.title) {
+                                            inlineToc.push({ title: String(it.title), url: location.origin + '/reader/' + it.itemId });
+                                        }
+                                    }
+                                } else if (v && v.itemId && v.title) {
+                                    inlineToc.push({ title: String(v.title), url: location.origin + '/reader/' + v.itemId });
+                                }
+                            }
+                        }
+                    }
+                } catch (e2) {}
+
+                if (inlineToc.length === 0) {
+                    var tocDomLinks = document.querySelectorAll('#chapter-list a[href], .chapter-list a[href], #list a[href], .listmain a[href], .catalog-list a[href], .mulu a[href], ul.chapters a[href], .chapter_list a[href]');
+                    if (tocDomLinks.length >= 5) {
+                        var seenToc = {};
+                        for (var ti = 0; ti < tocDomLinks.length && inlineToc.length < 5000; ti++) {
+                            var ta = tocDomLinks[ti];
+                            var tu = resolveCandidateUrl(ta);
+                            var tt = cleanText(ta.innerText || ta.textContent || '');
+                            if (tu && tt && tt.length <= 60 && !seenToc[tu]) {
+                                seenToc[tu] = true;
+                                inlineToc.push({ title: tt, url: tu });
+                            }
+                        }
+                    }
+                }
+
+                if (!tocUrl) {
+                    var pSegs = location.pathname.split('/').filter(Boolean);
+                    if (pSegs.length >= 2) {
+                        tocUrl = location.origin + '/' + pSegs.slice(0, pSegs.length - 1).join('/') + '/';
                     }
                 }
 
@@ -193,6 +281,7 @@ object NovelReaderManager {
                     prevUrl: prevUrl,
                     nextUrl: nextUrl,
                     tocUrl: tocUrl,
+                    inlineToc: inlineToc,
                     currentUrl: location.href
                 });
             } catch (e) {
@@ -241,6 +330,35 @@ object NovelReaderManager {
             .edit().putString(KEY_TURN_MODE, mode.name).apply()
     }
 
+    private const val FANQIE_PUA_START = 0xE3E8
+    private const val FANQIE_PUA_END = 0xE55B
+    private const val FANQIE_PUA_CHARSET = "D在主特家军然表场4要只v和?6别还g现儿岁??此象月3出战工相o男直失世F都平文什VO将真T那当?会立些u是十张学气大爱两命全后东性通被1它乐接而感车山公了常以何可话先pi叫轻M士w着变尔快l个说少色里安花远7难师放t报认面道S?克地度I好机U民写把万同水新没书电吃像斯5为y白几日教看但第加候作上拉住有法r事应位利你声身国问马女他Y比父xAHNsX边美对所金活回意到z从j知又内因点Q三定8Rb正或夫向德听更?得告并本q过记L让打f人就者去原满体做经K走如孩cG给使物?最笑部?员等受k行一条果动光门头见往自解成处天能于名其发总母的死手入路进心来h时力多开已许d至由很界n小与Z想代么分生口再妈望次西风种带J?实情才这?E我神格长觉间年眼无不亲关结0友信下却重己老2音字m呢明之前高PB目太e9起稜她也W用方子英每理便四数期中C外样a海们任"
+
+    fun decodeObfuscatedText(text: String): String {
+        if (text.isEmpty()) return text
+        var hasPua = false
+        for (i in text.indices) {
+            val code = text[i].code
+            if (code in FANQIE_PUA_START..FANQIE_PUA_END) {
+                hasPua = true
+                break
+            }
+        }
+        if (!hasPua) return text
+        val sb = StringBuilder(text.length)
+        for (i in text.indices) {
+            val ch = text[i]
+            val code = ch.code
+            if (code in FANQIE_PUA_START..FANQIE_PUA_END) {
+                val mapped = FANQIE_PUA_CHARSET[code - FANQIE_PUA_START]
+                sb.append(if (mapped == '?') ch else mapped)
+            } else {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
     fun parseExtractedJson(raw: String?): NovelChapterData? {
         if (raw.isNullOrBlank() || raw == "null") return null
         return runCatching {
@@ -250,16 +368,22 @@ object NovelReaderManager {
             val obj = JSONObject(cleaned)
             if (!obj.optBoolean("isNovel", false)) return null
             val arr = obj.optJSONArray("paragraphs") ?: return null
+            val bookTitleDecoded = decodeObfuscatedText(obj.optString("bookTitle")).trim()
+            val chapterTitleDecoded = decodeObfuscatedText(obj.optString("chapterTitle")).trim().ifBlank { "正文" }
             val paras = buildList {
                 for (i in 0 until arr.length()) {
-                    val p = arr.optString(i).trim()
+                    val p = decodeObfuscatedText(arr.optString(i)).trim()
                     if (p.isNotEmpty()) add(p)
                 }
+            }.let { list ->
+                if (list.isNotEmpty() && (list.first() == bookTitleDecoded || list.first() == chapterTitleDecoded)) {
+                    list.drop(1)
+                } else list
             }
             if (paras.isEmpty()) return null
             NovelChapterData(
                 url = obj.optString("currentUrl"),
-                title = obj.optString("chapterTitle").ifBlank { "正文" },
+                title = chapterTitleDecoded,
                 paragraphs = paras,
                 prevUrl = obj.optString("prevUrl").takeIf { it.isNotBlank() && it != "null" },
                 nextUrl = obj.optString("nextUrl").takeIf { it.isNotBlank() && it != "null" },
@@ -274,8 +398,28 @@ object NovelReaderManager {
             val cleaned = if (raw.startsWith("\"") && raw.endsWith("\"")) {
                 JSONObject("{\"v\":$raw}").getString("v")
             } else raw
-            JSONObject(cleaned).optString("bookTitle").ifBlank { "未命名小说" }
+            decodeObfuscatedText(JSONObject(cleaned).optString("bookTitle")).ifBlank { "未命名小说" }
         }.getOrDefault("未命名小说")
+    }
+
+    fun parseInlineTocFromJson(raw: String?): List<LegadoTocChapter> {
+        if (raw.isNullOrBlank() || raw == "null") return emptyList()
+        return runCatching {
+            val cleaned = if (raw.startsWith("\"") && raw.endsWith("\"")) {
+                JSONObject("{\"v\":$raw}").getString("v")
+            } else raw
+            val arr = JSONObject(cleaned).optJSONArray("inlineToc") ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val title = decodeObfuscatedText(item.optString("title")).trim()
+                    val url = item.optString("url").trim()
+                    if (title.isNotEmpty() && url.startsWith("http")) {
+                        add(LegadoTocChapter(title = title, url = url))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     fun makeBookId(bookTitle: String, url: String): String {
@@ -682,32 +826,82 @@ object NovelReaderManager {
         }.getOrNull()
     }
 
+    private fun extractBalancedTagBody(html: String, openPattern: Regex): String? {
+        var best: String? = null
+        val divOpen = Regex("<div\\b", RegexOption.IGNORE_CASE)
+        val divClose = Regex("</div>", RegexOption.IGNORE_CASE)
+        for (m in openPattern.findAll(html)) {
+            val contentStart = m.range.last + 1
+            var depth = 1
+            var cursor = contentStart
+            while (depth > 0 && cursor < html.length) {
+                val nextOpen = divOpen.find(html, cursor)?.range?.first ?: Int.MAX_VALUE
+                val nextClose = divClose.find(html, cursor)?.range?.first ?: Int.MAX_VALUE
+                if (nextClose == Int.MAX_VALUE) break
+                if (nextOpen < nextClose) {
+                    depth++
+                    cursor = nextOpen + 4
+                } else {
+                    depth--
+                    if (depth == 0) {
+                        val candidate = html.substring(contentStart, nextClose)
+                        if (candidate.length > (best?.length ?: 0)) {
+                            best = candidate
+                        }
+                        break
+                    }
+                    cursor = nextClose + 6
+                }
+            }
+        }
+        return best
+    }
+
     private fun parseChapterFromHtml(baseUrl: String, html: String): NovelChapterData? {
-        val title = Regex("<h1[^>]*>(.*?)</h1>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val rawTitle = Regex("<h1[^>]*>(.*?)</h1>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(html)?.groupValues?.getOrNull(1)?.replace(Regex("<[^>]+>"), "")?.trim()
             ?: Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                 .find(html)?.groupValues?.getOrNull(1)?.trim()
             ?: "正文"
+        val title = decodeObfuscatedText(rawTitle)
 
-        val contentPatterns = listOf(
-            Regex("<div[^>]+id=[\"']?(?:content|chaptercontent|BookText|nr1|article)[\"']?[^>]*>(.*?)</div>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
-            Regex("<div[^>]+class=[\"'][^\"']*(?:read-content|chapter-content|nr_nr|content)[^\"']*[\"'][^>]*>(.*?)</div>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
-            Regex("<article[^>]*>(.*?)</article>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val openDivPatterns = listOf(
+            Regex("<div[^>]+id=[\"']?(?:content|chaptercontent|BookText|nr1|article|txt|chapterContent|novelcontent|text|booktext|readcon|htmlContent)[\"']?[^>]*>", RegexOption.IGNORE_CASE),
+            Regex("<div[^>]+class=[\"'][^\"']*(?:muye-reader-content|read-content|chapter-content|nr_nr|txtnav|read-box|chapter-body|novel-content|book-content|article-content|content-body|\bcontent\b)[^\"']*[\"'][^>]*>", RegexOption.IGNORE_CASE)
         )
 
         var bestBody = ""
-        for (pat in contentPatterns) {
-            val m = pat.find(html)?.groupValues?.getOrNull(1)
-            if (!m.isNullOrBlank() && m.length > bestBody.length) {
-                bestBody = m
+        for (pat in openDivPatterns) {
+            val body = extractBalancedTagBody(html, pat)
+            if (!body.isNullOrBlank() && body.length > bestBody.length) {
+                bestBody = body
             }
         }
-        if (bestBody.length < 100) return null
+        if (bestBody.length < 100) {
+            val art = Regex("<article[^>]*>(.*?)</article>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                .find(html)?.groupValues?.getOrNull(1)
+            if (!art.isNullOrBlank() && art.length > bestBody.length) {
+                bestBody = art
+            }
+        }
+        if (bestBody.length < 100) {
+            // 密度兜底：找包含最多 <p> 或 <br> 文本的 div/section
+            val pBlockMatches = Regex("<(?:div|section)[^>]*>([\\s\\S]{200,80000}?)</(?:div|section)>", RegexOption.IGNORE_CASE).findAll(html)
+            for (m in pBlockMatches) {
+                val seg = m.groupValues[1]
+                val pCount = Regex("<p\\b|<br\\b", RegexOption.IGNORE_CASE).findAll(seg).count()
+                if (pCount >= 3 && seg.length > bestBody.length) {
+                    bestBody = seg
+                }
+            }
+        }
+        if (bestBody.length < 80) return null
 
         val adNoise = Regex("(天才一秒记住|笔趣阁|请记住本书域名|手机用户请浏览|最新章节|顶点小说|恋上你看书|无弹窗|记住网址|本章未完|点击下一页继续阅读|请收藏本站)")
         val cleanedHtml = bestBody
             .replace(Regex("<script[^>]*>.*?</script>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("<style[^>]*>.*?</style>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+            .replace(Regex("<h[1-6][^>]*>.*?</h[1-6]>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("</p>", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("</div>", RegexOption.IGNORE_CASE), "\n")
@@ -719,7 +913,7 @@ object NovelReaderManager {
             .replace("&quot;", "\"")
 
         val paras = cleanedHtml.split('\n')
-            .map { it.replace(Regex("[ \\t\\r]+"), " ").trim() }
+            .map { decodeObfuscatedText(it).replace(Regex("[ \\t\\r]+"), " ").trim() }
             .filter { it.length >= 2 && !adNoise.containsMatchIn(it) }
         if (paras.isEmpty()) return null
 
@@ -728,18 +922,49 @@ object NovelReaderManager {
         var nextUrl: String? = null
         var tocUrl: String? = null
 
+        val relPrev = Regex("<(?:link|a)[^>]+rel=[\"']prev[\"'][^>]+href=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+        val relNext = Regex("<(?:link|a)[^>]+rel=[\"']next[\"'][^>]+href=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+        if (!relPrev.isNullOrBlank()) prevUrl = runCatching { baseUri?.resolve(relPrev)?.toString() ?: relPrev }.getOrDefault(relPrev)
+        if (!relNext.isNullOrBlank()) nextUrl = runCatching { baseUri?.resolve(relNext)?.toString() ?: relNext }.getOrDefault(relNext)
+
         val linkRegex = Regex("<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         for (m in linkRegex.findAll(html)) {
             val href = m.groupValues[1].trim()
-            val text = m.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
-            if (href.isEmpty() || href.startsWith("javascript:") || href == "#") continue
+            val text = decodeObfuscatedText(m.groupValues[2].replace(Regex("<[^>]+>"), "")).trim()
+            if (href.isEmpty() || href.startsWith("javascript:", ignoreCase = true) || href == "#") continue
             val resolved = runCatching { baseUri?.resolve(href)?.toString() ?: href }.getOrDefault(href)
-            if (prevUrl == null && Regex("^(上一章|上一页|上章)$").containsMatchIn(text)) {
+            if (prevUrl == null && (Regex("^(上一章|上一页|上章|上一节|prev|previous)$", RegexOption.IGNORE_CASE).containsMatchIn(text) || (Regex("(上一章|上一页|上一节)").containsMatchIn(text) && text.length <= 16))) {
                 prevUrl = resolved
-            } else if (nextUrl == null && Regex("^(下一章|下一页|下章)$").containsMatchIn(text)) {
+            } else if (nextUrl == null && (Regex("^(下一章|下一页|下章|下一节|next)$", RegexOption.IGNORE_CASE).containsMatchIn(text) || (Regex("(下一章|下一页|下一节)").containsMatchIn(text) && text.length <= 16))) {
                 nextUrl = resolved
-            } else if (tocUrl == null && Regex("(目录|章节列表|返回目录)").containsMatchIn(text) && text.length <= 8) {
+            } else if (tocUrl == null && Regex("(^目录$|章节目录|章节列表|返回目录|全部章节|查看目录|回目录)").containsMatchIn(text) && text.length <= 16) {
                 tocUrl = resolved
+            }
+        }
+
+        // SPA / 内嵌 JSON 状态兜底（番茄小说等）
+        if (nextUrl == null) {
+            val nid = Regex("\"nextItemId\"\\s*:\\s*\"?(\\d+)\"?").find(html)?.groupValues?.getOrNull(1)
+            if (!nid.isNullOrBlank() && nid != "0" && baseUri != null) {
+                nextUrl = "${baseUri.scheme}://${baseUri.host}/reader/$nid"
+            } else {
+                val nUrl = Regex("\"(?:nextUrl|next_url|nextChapterUrl)\"\\s*:\\s*\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+                if (!nUrl.isNullOrBlank()) nextUrl = runCatching { baseUri?.resolve(nUrl)?.toString() ?: nUrl }.getOrDefault(nUrl)
+            }
+        }
+        if (prevUrl == null) {
+            val pid = Regex("\"preItemId\"\\s*:\\s*\"?(\\d+)\"?").find(html)?.groupValues?.getOrNull(1)
+            if (!pid.isNullOrBlank() && pid != "0" && baseUri != null) {
+                prevUrl = "${baseUri.scheme}://${baseUri.host}/reader/$pid"
+            } else {
+                val pUrl = Regex("\"(?:prevUrl|prev_url|prevChapterUrl)\"\\s*:\\s*\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+                if (!pUrl.isNullOrBlank()) prevUrl = runCatching { baseUri?.resolve(pUrl)?.toString() ?: pUrl }.getOrDefault(pUrl)
+            }
+        }
+        if (tocUrl == null) {
+            val bid = Regex("\"bookId\"\\s*:\\s*\"?(\\d+)\"?").find(html)?.groupValues?.getOrNull(1)
+            if (!bid.isNullOrBlank() && bid != "0" && baseUri != null && baseUri.host?.contains("fanqienovel.com") == true) {
+                tocUrl = "${baseUri.scheme}://${baseUri.host}/page/$bid"
             }
         }
 
@@ -751,6 +976,94 @@ object NovelReaderManager {
             nextUrl = nextUrl,
             tocUrl = tocUrl
         )
+    }
+
+    fun deriveParentTocUrl(chapterUrl: String): String? = runCatching {
+        val uri = URI(chapterUrl)
+        val path = uri.path ?: return null
+        val segs = path.split('/').filter { it.isNotEmpty() }
+        if (segs.size < 2) return null
+        "${uri.scheme}://${uri.host}/${segs.dropLast(1).joinToString("/")}/"
+    }.getOrNull()
+
+    suspend fun fetchToc(tocUrl: String, currentChapterUrl: String = ""): List<LegadoTocChapter> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL(tocUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 12000
+                readTimeout = 12000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+            }
+            if (conn.responseCode !in 200..299) return@runCatching emptyList()
+            val rawBytes = conn.inputStream.readBytes()
+            val ct = conn.contentType ?: ""
+            val charsetName = Regex("charset=([A-Za-z0-9_-]+)", RegexOption.IGNORE_CASE)
+                .find(ct)?.groupValues?.getOrNull(1)
+                ?: Regex("<meta[^>]+charset=[\"']?([A-Za-z0-9_-]+)", RegexOption.IGNORE_CASE)
+                    .find(String(rawBytes.take(2048).toByteArray(), Charsets.ISO_8859_1))
+                    ?.groupValues?.getOrNull(1)
+                ?: "UTF-8"
+            val cs = runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8)
+            val html = String(rawBytes, cs)
+            val baseUri = runCatching { URI(tocUrl) }.getOrNull()
+
+            // 1) 内嵌 JSON 目录（番茄小说等 SPA）
+            val jsonItems = mutableListOf<LegadoTocChapter>()
+            val seenJson = HashSet<String>()
+            val itemRegex = Regex("\"itemId\"\\s*:\\s*\"?(\\d+)\"?[^}]*?\"title\"\\s*:\\s*\"([^\"]+)\"")
+            for (m in itemRegex.findAll(html)) {
+                val id = m.groupValues[1]
+                val t = decodeObfuscatedText(m.groupValues[2]).trim()
+                if (id.isNotBlank() && t.isNotBlank() && baseUri != null) {
+                    val u = "${baseUri.scheme}://${baseUri.host}/reader/$id"
+                    if (seenJson.add(u)) jsonItems.add(LegadoTocChapter(title = t, url = u))
+                }
+            }
+            if (jsonItems.size >= 3) return@runCatching jsonItems
+
+            // 2) 优先提取常见目录容器
+            val tocContainerPatterns = listOf(
+                Regex("<div[^>]+id=[\"']?(?:list|chapterlist|chapters|mulu|catalog)[\"']?[^>]*>", RegexOption.IGNORE_CASE),
+                Regex("<div[^>]+class=[\"'][^\"']*(?:listmain|chapter-list|chapter_list|catalog|mulu|volume|page-directory-content)[^\"']*[\"'][^>]*>", RegexOption.IGNORE_CASE)
+            )
+            var scopeHtml = ""
+            for (pat in tocContainerPatterns) {
+                val b = extractBalancedTagBody(html, pat)
+                if (!b.isNullOrBlank() && b.length > scopeHtml.length) scopeHtml = b
+            }
+            val targetHtml = if (scopeHtml.length >= 200) scopeHtml else html
+
+            val linkRegex = Regex("<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            val chapterPrefix = runCatching {
+                val cu = URI(currentChapterUrl)
+                val segs = (cu.path ?: "").split('/').filter { it.isNotEmpty() }
+                if (segs.size >= 2) "/${segs.dropLast(1).joinToString("/")}/" else ""
+            }.getOrDefault("")
+
+            val navExclude = Regex("^(首页|主页|书架|登录|注册|返回|上一页|下一页|首页目录|加入书架|投推荐票|开始阅读|最新章节|手机版|电脑版)$")
+            val chapterTitleRe = Regex("(第[\\s\\d零一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\\s+\\d+|^\\d+[\.、\\s]|序章|楔子|番外|引子)")
+
+            val allLinks = mutableListOf<LegadoTocChapter>()
+            val seen = HashSet<String>()
+            for (m in linkRegex.findAll(targetHtml)) {
+                val href = m.groupValues[1].trim()
+                if (href.isEmpty() || href.startsWith("javascript:", ignoreCase = true) || href == "#") continue
+                val title = decodeObfuscatedText(m.groupValues[2].replace(Regex("<[^>]+>"), "")).replace(Regex("\\s+"), " ").trim()
+                if (title.isBlank() || title.length > 60 || navExclude.matches(title)) continue
+                val resolved = runCatching { baseUri?.resolve(href)?.toString() ?: href }.getOrDefault(href)
+                if (!resolved.startsWith("http") || !seen.add(resolved)) continue
+                allLinks.add(LegadoTocChapter(title = title, url = resolved))
+            }
+
+            if (scopeHtml.length >= 200 && allLinks.size >= 3) {
+                return@runCatching allLinks
+            }
+            val filtered = allLinks.filter { item ->
+                chapterTitleRe.containsMatchIn(item.title) ||
+                    (chapterPrefix.isNotEmpty() && item.url.contains(chapterPrefix) && item.url != tocUrl)
+            }
+            if (filtered.size >= 3) filtered else allLinks
+        }.getOrDefault(emptyList())
     }
 
     suspend fun cacheChapters(

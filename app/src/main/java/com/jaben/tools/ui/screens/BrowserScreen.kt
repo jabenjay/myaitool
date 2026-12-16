@@ -408,10 +408,13 @@ fun BrowserScreen(
     var compiledAdRules by remember { mutableStateOf(adBlockManager.compileActiveRules()) }
     val currentAdBlockEnabled by rememberUpdatedState(adBlockEnabled)
     var activeNovelChapter by remember { mutableStateOf<NovelChapterData?>(null) }
+    var activeNovelToc by remember { mutableStateOf<List<com.jaben.tools.data.LegadoTocChapter>>(emptyList()) }
     var detectedNovelChapter by remember { mutableStateOf<NovelChapterData?>(null) }
+    var detectedNovelToc by remember { mutableStateOf<List<com.jaben.tools.data.LegadoTocChapter>>(emptyList()) }
     var detectedNovelBookTitle by remember { mutableStateOf("") }
     LaunchedEffect(activeTabId) {
         detectedNovelChapter = null
+        detectedNovelToc = emptyList()
         detectedNovelBookTitle = ""
     }
     var activeNovelBookTitle by remember { mutableStateOf("小说阅读") }
@@ -1308,9 +1311,11 @@ fun BrowserScreen(
                                         )
                                         if (isNovelSite && ch != null) {
                                             detectedNovelBookTitle = NovelReaderManager.parseBookTitleFromJson(raw)
+                                            detectedNovelToc = NovelReaderManager.parseInlineTocFromJson(raw)
                                             detectedNovelChapter = ch
                                         } else {
                                             detectedNovelChapter = null
+                                            detectedNovelToc = emptyList()
                                         }
                                     }
                                 } else if (currentActiveTabId == tabId) {
@@ -1632,6 +1637,7 @@ fun BrowserScreen(
                         .clickable {
                             detectedNovelChapter?.let { ch ->
                                 activeNovelBookTitle = detectedNovelBookTitle
+                                activeNovelToc = detectedNovelToc
                                 activeNovelChapter = ch
                             }
                         }
@@ -2776,6 +2782,7 @@ fun BrowserScreen(
                                         val chapter = NovelReaderManager.parseExtractedJson(raw)
                                         if (chapter != null) {
                                             activeNovelBookTitle = NovelReaderManager.parseBookTitleFromJson(raw)
+                                            activeNovelToc = NovelReaderManager.parseInlineTocFromJson(raw)
                                             activeNovelChapter = chapter
                                         } else {
                                             Toast.makeText(context, "当前页面未检测到小说正文（长按可打开书架）", Toast.LENGTH_SHORT).show()
@@ -3820,7 +3827,164 @@ fun BrowserScreen(
         NovelReaderOverlay(
             initialBookTitle = activeNovelBookTitle,
             initialChapter = ch,
-            onOpenWebPage = { _ -> activeNovelChapter = null },
+            initialToc = activeNovelToc,
+            onOpenWebPage = { target ->
+                activeNovelChapter = null
+                if (target.startsWith("http")) webViewRef?.loadUrl(target)
+            },
+            onWebViewLoadChapter = { targetUrl, direction, onResult ->
+                val wv = webViewRef
+                if (wv == null) {
+                    onResult(null, emptyList())
+                } else {
+                    val prevUrl = wv.url.orEmpty()
+                    if (!targetUrl.isNullOrBlank()) {
+                        wv.loadUrl(targetUrl)
+                    } else {
+                        val dirKey = if (direction == "prev") "prev" else "next"
+                        val clickJs = """
+                            (function() {
+                                var dir = '$dirKey';
+                                var re = dir === 'prev'
+                                    ? /(上一章|上一页|上章|上一节|prev|previous)/i
+                                    : /(下一章|下一页|下章|下一节|next)/i;
+                                var opp = dir === 'prev' ? /下一/ : /上一/;
+                                var els = document.querySelectorAll('a, button, [role="button"], span, div');
+                                for (var i = 0; i < els.length; i++) {
+                                    var el = els[i];
+                                    if (el.children.length > 3) continue;
+                                    var t = (el.innerText || el.textContent || '').trim();
+                                    if (t.length > 0 && t.length <= 16 && re.test(t) && !opp.test(t)) {
+                                        el.click();
+                                        return 'clicked';
+                                    }
+                                }
+                                return 'none';
+                            })();
+                        """.trimIndent()
+                        wv.evaluateJavascript(clickJs, null)
+                    }
+                    coroutineScope.launch {
+                        var attempts = 0
+                        var extractedCh: NovelChapterData? = null
+                        var extractedToc: List<com.jaben.tools.data.LegadoTocChapter> = emptyList()
+                        while (attempts < 12) {
+                            kotlinx.coroutines.delay(if (attempts == 0) 700L else 450L)
+                            attempts++
+                            val curUrl = wv.url.orEmpty()
+                            if (!targetUrl.isNullOrBlank() || curUrl != prevUrl || attempts >= 3) {
+                                val raw = kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
+                                    wv.evaluateJavascript(NovelReaderManager.EXTRACT_NOVEL_JS) { res ->
+                                        if (cont.isActive) cont.resume(res) {}
+                                    }
+                                }
+                                val parsed = NovelReaderManager.parseExtractedJson(raw)
+                                val tocParsed = NovelReaderManager.parseInlineTocFromJson(raw)
+                                if (parsed != null && (parsed.url != ch.url || parsed.paragraphs.firstOrNull() != ch.paragraphs.firstOrNull())) {
+                                    extractedCh = parsed
+                                    extractedToc = tocParsed
+                                    break
+                                }
+                            }
+                        }
+                        onResult(extractedCh, extractedToc)
+                    }
+                }
+            },
+            onWebViewLoadToc = { tocUrl, onResult ->
+                val wv = webViewRef
+                if (wv == null) {
+                    onResult(emptyList())
+                } else {
+                    val savedChapterUrl = wv.url.orEmpty()
+                    if (!tocUrl.isNullOrBlank() && tocUrl != savedChapterUrl) {
+                        wv.loadUrl(tocUrl)
+                    } else {
+                        val clickTocJs = """
+                            (function() {
+                                var re = /(^目录$|章节目录|章节列表|返回目录|全部章节|查看目录|回目录)/;
+                                var els = document.querySelectorAll('a, button, [role="button"], span, div');
+                                for (var i = 0; i < els.length; i++) {
+                                    var el = els[i];
+                                    if (el.children.length > 3) continue;
+                                    var t = (el.innerText || el.textContent || '').trim();
+                                    if (t.length > 0 && t.length <= 14 && re.test(t)) {
+                                        el.click();
+                                        return 'clicked';
+                                    }
+                                }
+                                return 'none';
+                            })();
+                        """.trimIndent()
+                        wv.evaluateJavascript(clickTocJs, null)
+                    }
+                    coroutineScope.launch {
+                        var found: List<com.jaben.tools.data.LegadoTocChapter> = emptyList()
+                        val extractTocJs = """
+                            (function() {
+                                var out = [];
+                                var seen = {};
+                                try {
+                                    var st = window.__INITIAL_STATE__ || null;
+                                    if (st && st.reader && Array.isArray(st.reader.chapterListWithVolume)) {
+                                        st.reader.chapterListWithVolume.forEach(function(vol) {
+                                            if (Array.isArray(vol)) vol.forEach(function(it) {
+                                                if (it && it.itemId && it.title) {
+                                                    var u = location.origin + '/reader/' + it.itemId;
+                                                    if (!seen[u]) { seen[u] = true; out.push({ title: String(it.title), url: u }); }
+                                                }
+                                            });
+                                        });
+                                    }
+                                } catch (e) {}
+                                if (out.length < 3) {
+                                    var links = document.querySelectorAll('a[href]');
+                                    for (var i = 0; i < links.length && out.length < 5000; i++) {
+                                        var a = links[i];
+                                        var href = a.href || '';
+                                        var t = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
+                                        if (!href || href.indexOf('javascript:') === 0 || !t || t.length > 60) continue;
+                                        if (/(第[\s\d零一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\s+\d+|\/reader\/|\/chapter)/i.test(t + ' ' + href)) {
+                                            if (!seen[href]) { seen[href] = true; out.push({ title: t, url: href }); }
+                                        }
+                                    }
+                                }
+                                return JSON.stringify(out);
+                            })();
+                        """.trimIndent()
+                        for (attempt in 0 until 8) {
+                            kotlinx.coroutines.delay(if (attempt == 0) 700L else 500L)
+                            val raw = kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
+                                wv.evaluateJavascript(extractTocJs) { res ->
+                                    if (cont.isActive) cont.resume(res) {}
+                                }
+                            }
+                            val parsed = runCatching {
+                                val cleaned = if (raw != null && raw.startsWith("\"") && raw.endsWith("\"")) {
+                                    org.json.JSONObject("{\"v\":$raw}").getString("v")
+                                } else raw.orEmpty()
+                                val arr = org.json.JSONArray(cleaned)
+                                buildList {
+                                    for (i in 0 until arr.length()) {
+                                        val o = arr.optJSONObject(i) ?: continue
+                                        val t = NovelReaderManager.decodeObfuscatedText(o.optString("title")).trim()
+                                        val u = o.optString("url").trim()
+                                        if (t.isNotEmpty() && u.startsWith("http")) {
+                                            add(com.jaben.tools.data.LegadoTocChapter(title = t, url = u))
+                                        }
+                                    }
+                                }
+                            }.getOrDefault(emptyList())
+                            if (parsed.size >= 3) {
+                                found = parsed
+                                break
+                            }
+                        }
+                        if (found.isNotEmpty()) activeNovelToc = found
+                        onResult(found)
+                    }
+                }
+            },
             onClose = { activeNovelChapter = null },
             onOpenBookshelf = { activeNovelChapter = null; onOpenNovelBookshelf() }
         )
