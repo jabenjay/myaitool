@@ -38,6 +38,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -266,19 +268,36 @@ fun NovelReaderOverlay(
                 }
                 if (loaded.size >= 2) break
             }
-            if (loaded.isEmpty() && onWebViewLoadToc != null) {
+            if (loaded.isNotEmpty()) {
+                val normalized = NovelReaderManager.normalizeTocAscending(loaded)
+                tocList = normalized
+                chapter = applyTocNeighbors(chapter, normalized)
+                val firstNum = NovelReaderManager.extractChapterNumber(normalized.firstOrNull()?.title.orEmpty())
+                val currentMissing = findTocIndex(normalized, chapter.url) < 0
+                val looksTruncated = (firstNum != null && firstNum > 1) ||
+                    normalized.size in setOf(20, 30, 50, 60, 100) ||
+                    currentMissing
+                if (looksTruncated && onWebViewLoadToc != null) {
+                    onWebViewLoadToc.invoke(candidateTocUrls.firstOrNull()) { wvToc ->
+                        if (wvToc.size > normalized.size) {
+                            val fullNormalized = NovelReaderManager.normalizeTocAscending(wvToc)
+                            tocList = fullNormalized
+                            chapter = applyTocNeighbors(chapter, fullNormalized)
+                        }
+                        isLoadingToc = false
+                    }
+                    return@launch
+                }
+            } else if (onWebViewLoadToc != null) {
                 onWebViewLoadToc.invoke(candidateTocUrls.firstOrNull()) { wvToc ->
                     if (wvToc.isNotEmpty()) {
-                        tocList = NovelReaderManager.normalizeTocAscending(wvToc)
-                        chapter = applyTocNeighbors(chapter, wvToc)
+                        val fullNormalized = NovelReaderManager.normalizeTocAscending(wvToc)
+                        tocList = fullNormalized
+                        chapter = applyTocNeighbors(chapter, fullNormalized)
                     }
                     isLoadingToc = false
                 }
                 return@launch
-            }
-            if (loaded.isNotEmpty()) {
-                tocList = NovelReaderManager.normalizeTocAscending(loaded)
-                chapter = applyTocNeighbors(chapter, loaded)
             }
             isLoadingToc = false
         }
@@ -597,6 +616,9 @@ fun NovelReaderOverlay(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(if (isTitleSpeaking) ttsHighlightColor else Color.Transparent)
+                                        .clickable(enabled = ttsIsActive && hasChapterTitle) {
+                                            ttsPlayer.jumpToParagraph(0, autoPlay = true)
+                                        }
                                         .padding(horizontal = if (isTitleSpeaking) 6.dp else 0.dp, vertical = if (isTitleSpeaking) 4.dp else 0.dp)
                                         .padding(bottom = 8.dp)
                                 )
@@ -610,6 +632,9 @@ fun NovelReaderOverlay(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(if (isSpeaking) ttsHighlightColor else Color.Transparent)
+                                        .clickable(enabled = ttsIsActive) {
+                                            ttsPlayer.jumpToParagraph(paraIdx + ttsTitleOffset, autoPlay = true)
+                                        }
                                         .padding(horizontal = if (isSpeaking) 6.dp else 0.dp, vertical = if (isSpeaking) 3.dp else 0.dp)
                                 )
                             }
@@ -906,80 +931,112 @@ fun NovelReaderOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "返回",
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 4.dp)
+                    ) {
                         Text(
                             text = bookTitle,
-                            fontSize = 15.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = chapter.title,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = {
-                        isFavorite = NovelReaderManager.toggleFavorite(context, bookTitle, chapter)
-                        if (isFavorite) {
-                            enrichFromIntroPageIfNeeded(NovelReaderManager.makeBookId(bookTitle, chapter.url))
-                        }
-                        Toast.makeText(
-                            context,
-                            if (isFavorite) "已加入书架" else "已移出书架",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }) {
+                    IconButton(
+                        onClick = {
+                            isFavorite = NovelReaderManager.toggleFavorite(context, bookTitle, chapter)
+                            if (isFavorite) {
+                                enrichFromIntroPageIfNeeded(NovelReaderManager.makeBookId(bookTitle, chapter.url))
+                            }
+                            Toast.makeText(
+                                context,
+                                if (isFavorite) "已加入书架" else "已移出书架",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
                         Icon(
                             imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                             contentDescription = "收藏",
-                            tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                     if (onOpenWebPage != null && chapter.url.startsWith("http")) {
-                        IconButton(onClick = {
-                            showControls = false
-                            onOpenWebPage(chapter.url)
-                        }) {
-                            Icon(Icons.Rounded.Public, contentDescription = "返回原网页")
+                        IconButton(
+                            onClick = {
+                                showControls = false
+                                onOpenWebPage(chapter.url)
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.Public, contentDescription = "返回原网页", modifier = Modifier.size(19.dp))
                         }
                     }
-                    IconButton(onClick = {
-                        showControls = false
-                        if (!ttsIsActive) {
-                            ttsPlayer.start(chapter.title, chapter.paragraphs)
-                        }
-                        showTtsSheet = true
-                    }) {
+                    IconButton(
+                        onClick = {
+                            showControls = false
+                            if (!ttsIsActive) {
+                                ttsPlayer.start(chapter.title, chapter.paragraphs)
+                            }
+                            showTtsSheet = true
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Headphones,
                             contentDescription = "听书",
-                            tint = if (ttsIsActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            tint = if (ttsIsActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
-                    IconButton(onClick = { showCacheDialog = true }) {
-                        Icon(Icons.Rounded.Download, contentDescription = "缓存小说")
+                    IconButton(
+                        onClick = { showCacheDialog = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = "缓存小说", modifier = Modifier.size(19.dp))
                     }
-                    IconButton(onClick = {
-                        showControls = false
-                        showSettingsDialog = true
-                    }) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "阅读设置")
+                    IconButton(
+                        onClick = {
+                            showControls = false
+                            showSettingsDialog = true
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "阅读设置", modifier = Modifier.size(19.dp))
                     }
-                    IconButton(onClick = {
-                        showControls = false
-                        onOpenBookshelf()
-                    }) {
-                        Icon(Icons.Rounded.CollectionsBookmark, contentDescription = "书架")
+                    IconButton(
+                        onClick = {
+                            showControls = false
+                            onOpenBookshelf()
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.CollectionsBookmark, contentDescription = "书架", modifier = Modifier.size(19.dp))
                     }
                 }
             }
@@ -1402,12 +1459,19 @@ fun NovelReaderOverlay(
 
     if (showTtsSheet) {
         val totalSegs = (chapter.paragraphs.size + if (chapter.title.isNotBlank()) 1 else 0).coerceAtLeast(1)
-        ModalBottomSheet(onDismissRequest = { showTtsSheet = false }) {
+        val ttsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showTtsSheet = false },
+            sheetState = ttsSheetState
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .imePadding()
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
@@ -1517,7 +1581,7 @@ fun NovelReaderOverlay(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (ttsCustomApiUrl.isNotBlank()) "当前使用：自定义接口" else "当前使用：内置 Edge 神经语音（免 Key）",
+                            text = if (ttsCustomApiUrl.isNotBlank()) "当前使用：自定义接口" else "当前使用：内置神经语音",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1658,7 +1722,7 @@ fun NovelReaderOverlay(
                         ) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
                                 Text(
-                                    text = "${String.format("%.2g", sp)}x",
+                                    text = "${sp.toString().trimEnd('0').trimEnd('.')}x",
                                     fontSize = 12.5.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,

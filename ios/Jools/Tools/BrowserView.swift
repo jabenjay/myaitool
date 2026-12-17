@@ -953,6 +953,7 @@ struct BrowserView: View {
                                 if (t.length >= 2 && t.length <= 16 && re.test(t) && !/(APP|下载|打开|客户端|登录|注册)/.test(t)) {
                                     el.scrollIntoView({ block: 'center' });
                                     el.click();
+                                    try { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); } catch (e) {}
                                     return 'clicked:' + t;
                                 }
                             }

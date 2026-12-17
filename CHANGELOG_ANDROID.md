@@ -1,6 +1,6 @@
-# Android 更新日志 (v386)
+# Android 更新日志 (v391)
 
-## 修复开启 GitHub 镜像加速后下载更新/重试闪退
-- **修复前台服务竞态闪退（`ForegroundServiceDidNotStartInTimeException`）**：当下载任务启动后瞬间失败（如镜像域名 DNS 解析失败）时，原逻辑会在 `startForegroundService()` 尚未回调 `onStartCommand()` 前直接调用 `stopService()`，触发系统杀进程闪退。现增加 `pendingStartForeground` / `foregroundStarted` / `shouldStayRunning` 状态保护与 `startForeground()` 异常捕获，确保完成一次合法前台启动契约后再安全停止。
-- **内置下载器支持 GitHub 镜像自动故障切换**：在 `UniversalDownloaderEngine` 中自动识别并解包 GitHub 镜像链接，当前节点失败（如 `ghfast.top` 无法解析）时自动依次切换其余镜像节点并最终回退 GitHub 直连；已保存在下载记录里的失败任务点击「重试」也能自动恢复切换节点。
-- **调整镜像节点优先级**：将无法解析的 `ghfast.top` 移至末尾，优先使用 `gh-proxy.org`、`ghproxy.net`、`gh-proxy.com`、`github.akams.cn` 等节点。
+## 内置在线神经语音服务（混淆存储）
+- 将自建神经语音接口设为默认内置在线通道，并使用字节级滚动异或 + 偏移混淆存储，不在源码或 APK 字符串池中保留明文地址。
+- 保留「自定义接口」覆盖能力：留空即使用内置服务，填写后优先走自定义地址；连接失败时仍自动回退系统语音。
+- 听书面板状态文案精简为「当前使用：内置神经语音」。

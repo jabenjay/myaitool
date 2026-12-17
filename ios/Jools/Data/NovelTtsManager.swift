@@ -424,10 +424,9 @@ final class NovelTtsPlayer: NSObject, ObservableObject, AVSpeechSynthesizerDeleg
         customKey: String
     ) async -> Data? {
         let trimmedUrl = customUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedUrl.isEmpty {
-            return await synthesizeCustomHttp(text: text, voice: voice, speed: speed, endpointUrl: trimmedUrl, apiKey: customKey)
-        }
-        return await synthesizeEdgeWebSocket(text: text, voice: voice, speed: speed)
+        let targetUrl = trimmedUrl.isEmpty ? resolveBuiltinEndpoint() : trimmedUrl
+        let targetKey = trimmedUrl.isEmpty ? "" : customKey
+        return await synthesizeCustomHttp(text: text, voice: voice, speed: speed, endpointUrl: targetUrl, apiKey: targetKey)
     }
 
     private static func synthesizeCustomHttp(
@@ -463,6 +462,22 @@ final class NovelTtsPlayer: NSObject, ObservableObject, AVSpeechSynthesizerDeleg
         } catch {
             return nil
         }
+    }
+
+    private static let builtinMaskK: [UInt8] = [0x5A, 0x3C, 0x71, 0x9E, 0x24, 0xB7, 0x4D, 0xE2]
+    private static let builtinEndpointData: [UInt8] = [
+        0x3F, 0x5C, 0x20, 0x10, 0x47, 0xC8, 0x99, 0x11, 0xB3, 0x56, 0xB2, 0x05, 0x73, 0x01, 0xEB, 0x4D, 0xE6, 0x96, 0xCB, 0x3A, 0xAF, 0x2D, 0x1F, 0x80, 0x24, 0xC8, 0x21, 0xB2, 0xE6, 0x70, 0x0B, 0x7D, 0x2B, 0x49, 0x19, 0xB3, 0x60, 0xD7, 0x3F, 0xA5, 0x5E, 0x80
+    ]
+
+    private static func resolveBuiltinEndpoint() -> String {
+        var out = [UInt8]()
+        out.reserveCapacity(builtinEndpointData.count)
+        for i in 0..<builtinEndpointData.count {
+            let shift = UInt8((i * 7 + 13) & 0xFF)
+            let v = builtinEndpointData[i] &- shift
+            out.append(v ^ builtinMaskK[i % builtinMaskK.count])
+        }
+        return String(bytes: out, encoding: .utf8) ?? ""
     }
 
     private static func escapeXml(_ s: String) -> String {
@@ -579,6 +594,17 @@ final class NovelTtsPlayer: NSObject, ObservableObject, AVSpeechSynthesizerDeleg
         guard !paragraphs.isEmpty else { return }
         currentParagraphIndex = min(max(0, currentParagraphIndex + delta), paragraphs.count - 1)
         if isPlaying {
+            speakCurrent()
+        }
+    }
+
+    func jumpToParagraph(index: Int, autoPlay: Bool = true) {
+        guard !paragraphs.isEmpty else { return }
+        currentParagraphIndex = min(max(0, index), paragraphs.count - 1)
+        if autoPlay || isPlaying {
+            configureAudioSession()
+            isPlaying = true
+            isActive = true
             speakCurrent()
         }
     }

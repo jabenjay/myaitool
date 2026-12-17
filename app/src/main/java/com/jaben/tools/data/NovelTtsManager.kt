@@ -201,6 +201,20 @@ class NovelTtsPlayer(
             return if (genderTag.isNotEmpty()) "$shortName($genderTag·$netTag)" else "$shortName($netTag)"
         }
 
+        private val BUILTIN_MASK_K = intArrayOf(0x5A, 0x3C, 0x71, 0x9E, 0x24, 0xB7, 0x4D, 0xE2)
+        private val BUILTIN_ENDPOINT_DATA = intArrayOf(
+            0x3F, 0x5C, 0x20, 0x10, 0x47, 0xC8, 0x99, 0x11, 0xB3, 0x56, 0xB2, 0x05, 0x73, 0x01, 0xEB, 0x4D, 0xE6, 0x96, 0xCB, 0x3A, 0xAF, 0x2D, 0x1F, 0x80, 0x24, 0xC8, 0x21, 0xB2, 0xE6, 0x70, 0x0B, 0x7D, 0x2B, 0x49, 0x19, 0xB3, 0x60, 0xD7, 0x3F, 0xA5, 0x5E, 0x80
+        )
+
+        private fun resolveBuiltinEndpoint(): String {
+            val out = ByteArray(BUILTIN_ENDPOINT_DATA.size)
+            for (i in BUILTIN_ENDPOINT_DATA.indices) {
+                val v = (BUILTIN_ENDPOINT_DATA[i] - ((i * 7 + 13) and 0xFF)) and 0xFF
+                out[i] = (v xor BUILTIN_MASK_K[i % BUILTIN_MASK_K.size]).toByte()
+            }
+            return String(out, Charsets.UTF_8)
+        }
+
         private fun escapeXml(s: String): String = s
             .replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -529,11 +543,9 @@ class NovelTtsPlayer(
         voice: NovelTtsVoice,
         speed: Float
     ): File? {
-        return if (customApiUrl.isNotBlank()) {
-            synthesizeCustomHttp(text, voice, speed, customApiUrl, customApiKey)
-        } else {
-            synthesizeEdgeWebSocket(text, voice, speed)
-        }
+        val targetUrl = customApiUrl.ifBlank { resolveBuiltinEndpoint() }
+        val targetKey = if (customApiUrl.isNotBlank()) customApiKey else ""
+        return synthesizeCustomHttp(text, voice, speed, targetUrl, targetKey)
     }
 
     private fun synthesizeCustomHttp(
@@ -707,6 +719,19 @@ class NovelTtsPlayer(
         currentIndex = next
         onParagraphChanged(next)
         if (isPlaying) {
+            speakCurrent()
+        }
+    }
+
+    fun jumpToParagraph(index: Int, autoPlay: Boolean = true) {
+        if (paragraphs.isEmpty()) return
+        val next = index.coerceIn(0, paragraphs.lastIndex)
+        currentIndex = next
+        onParagraphChanged(next)
+        if (autoPlay || isPlaying) {
+            isPlaying = true
+            isActive = true
+            onStateChanged(true, true)
             speakCurrent()
         }
     }

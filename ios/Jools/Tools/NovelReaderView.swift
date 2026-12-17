@@ -257,6 +257,14 @@ struct NovelReaderView: View {
                             .background(isTitleSpeaking ? ttsHighlightColor : Color.clear)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                             .padding(.bottom, 6)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if ttsPlayer.isActive && hasChapterTitle {
+                                    ttsPlayer.jumpToParagraph(index: 0, autoPlay: true)
+                                } else {
+                                    withAnimation(.easeInOut(duration: 0.18)) { showControls.toggle() }
+                                }
+                            }
                             .id(0)
                         ForEach(Array(chapter.paragraphs.enumerated()), id: \.offset) { paraIdx, para in
                             let segIdx = paraIdx + ttsTitleOffset
@@ -270,6 +278,14 @@ struct NovelReaderView: View {
                                 .padding(.vertical, isSpeaking ? 3 : 0)
                                 .background(isSpeaking ? ttsHighlightColor : Color.clear)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if ttsPlayer.isActive {
+                                        ttsPlayer.jumpToParagraph(index: segIdx, autoPlay: true)
+                                    } else {
+                                        withAnimation(.easeInOut(duration: 0.18)) { showControls.toggle() }
+                                    }
+                                }
                                 .id(segIdx)
                         }
                     HStack {
@@ -500,19 +516,36 @@ struct NovelReaderView: View {
                 }
                 if loaded.count >= 2 { break }
             }
-            if loaded.isEmpty, let wvTocLoader = onWebViewLoadToc {
+            if !loaded.isEmpty {
+                let normalized = NovelReaderManager.shared.normalizeTocAscending(loaded)
+                tocList = normalized
+                chapter = applyTocNeighbors(chapter, list: normalized)
+                let firstNum = NovelReaderManager.shared.extractChapterNumber(from: normalized.first?.title ?? "")
+                let currentMissing = findTocIndex(in: normalized, url: chapter.url) == nil
+                let looksTruncated = (firstNum != nil && firstNum! > 1) ||
+                    [20, 30, 50, 60, 100].contains(normalized.count) ||
+                    currentMissing
+                if looksTruncated, let wvTocLoader = onWebViewLoadToc {
+                    wvTocLoader(candidates.first) { wvToc in
+                        if wvToc.count > normalized.count {
+                            let fullNormalized = NovelReaderManager.shared.normalizeTocAscending(wvToc)
+                            tocList = fullNormalized
+                            chapter = applyTocNeighbors(chapter, list: fullNormalized)
+                        }
+                        isLoadingToc = false
+                    }
+                    return
+                }
+            } else if let wvTocLoader = onWebViewLoadToc {
                 wvTocLoader(candidates.first) { wvToc in
                     if !wvToc.isEmpty {
-                        tocList = NovelReaderManager.shared.normalizeTocAscending(wvToc)
-                        chapter = applyTocNeighbors(chapter, list: wvToc)
+                        let fullNormalized = NovelReaderManager.shared.normalizeTocAscending(wvToc)
+                        tocList = fullNormalized
+                        chapter = applyTocNeighbors(chapter, list: fullNormalized)
                     }
                     isLoadingToc = false
                 }
                 return
-            }
-            if !loaded.isEmpty {
-                tocList = NovelReaderManager.shared.normalizeTocAscending(loaded)
-                chapter = applyTocNeighbors(chapter, list: loaded)
             }
             isLoadingToc = false
         }
@@ -644,7 +677,7 @@ struct NovelReaderView: View {
                     toastText = isFavorite ? "已加入书架" : "已移出书架"
                 } label: {
                     Image(systemName: isFavorite ? "bookmark.fill" : "bookmark")
-                        .font(.system(size: 18))
+                        .font(.system(size: 16))
                         .foregroundColor(isFavorite ? .accentColor : .primary)
                 }
                 if let onOpenWebPage, chapter.url.hasPrefix("http") {
@@ -653,7 +686,7 @@ struct NovelReaderView: View {
                         onOpenWebPage(chapter.url)
                     } label: {
                         Image(systemName: "safari")
-                            .font(.system(size: 18))
+                            .font(.system(size: 16))
                     }
                 }
                 Button {
@@ -664,30 +697,30 @@ struct NovelReaderView: View {
                     showTtsSheet = true
                 } label: {
                     Image(systemName: "headphones")
-                        .font(.system(size: 18))
+                        .font(.system(size: 16))
                         .foregroundColor(ttsPlayer.isActive ? .accentColor : .primary)
                 }
                 Button { cacheCountInput = "50"; showCacheSheet = true } label: {
                     Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 18))
+                        .font(.system(size: 16))
                 }
                 Button {
                     showControls = false
                     showSettingsSheet = true
                 } label: {
                     Image(systemName: "gearshape")
-                        .font(.system(size: 18))
+                        .font(.system(size: 16))
                 }
                 Button {
                     showControls = false
                     onOpenBookshelf()
                 } label: {
                     Image(systemName: "books.vertical")
-                        .font(.system(size: 18))
+                        .font(.system(size: 16))
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background(.ultraThinMaterial)
 
             Spacer()
@@ -1095,7 +1128,7 @@ struct NovelReaderView: View {
 
                     if ttsPlayer.engineMode == .online {
                         HStack {
-                            Text(ttsPlayer.customApiUrl.isEmpty ? "当前使用：内置 Edge 神经语音（免 Key）" : "当前使用：自定义接口")
+                            Text(ttsPlayer.customApiUrl.isEmpty ? "当前使用：内置神经语音" : "当前使用：自定义接口")
                                 .font(.system(size: 11.5))
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
