@@ -978,10 +978,58 @@ object NovelReaderManager {
         )
     }
 
+    fun parseChineseNumber(raw: String): Int? {
+        val s = raw.trim()
+        if (s.isEmpty()) return null
+        s.toIntOrNull()?.let { return it }
+        val digits = mapOf(
+            '零' to 0, '〇' to 0, '一' to 1, '二' to 2, '两' to 2,
+            '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9
+        )
+        val units = mapOf('十' to 10, '百' to 100, '千' to 1000, '万' to 10000)
+        var total = 0
+        var section = 0
+        var number = 0
+        for (ch in s) {
+            val d = digits[ch]
+            if (d != null) {
+                number = d
+            } else {
+                val u = units[ch] ?: return null
+                if (u == 10000) {
+                    section = (section + number) * u
+                    total += section
+                    section = 0
+                } else {
+                    if (number == 0 && u == 10 && section == 0) number = 1
+                    section += number * u
+                }
+                number = 0
+            }
+        }
+        val result = total + section + number
+        return if (result > 0) result else null
+    }
+
     fun extractChapterNumber(title: String): Int? {
-        val m = Regex("第\\s*(\\d+)\\s*[章节回卷话]|^Chapter\\s+(\\d+)|^(\\d+)[.、\\s]", RegexOption.IGNORE_CASE).find(title)
-        val numStr = m?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
-        return numStr?.toIntOrNull()
+        val m = Regex("第\\s*([\\d零〇一二两三四五六七八九十百千万]+)\\s*[章节回卷话]|^Chapter\\s+(\\d+)|^(\\d+)[.、\\s]", RegexOption.IGNORE_CASE).find(title)
+        val numStr = m?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() } ?: return null
+        return parseChineseNumber(numStr)
+    }
+
+    fun looksTruncatedToc(list: List<LegadoTocChapter>, currentChapterUrl: String = ""): Boolean {
+        if (list.isEmpty()) return true
+        val firstNum = list.take(5).firstNotNullOfOrNull { extractChapterNumber(it.title) }
+        if (firstNum != null && firstNum > 1) return true
+        if (list.size in setOf(15, 20, 25, 30, 40, 50, 60, 100)) return true
+        if (currentChapterUrl.isNotBlank()) {
+            val normCur = currentChapterUrl.substringBefore("#").substringBefore("?").trimEnd('/')
+            val hasCur = list.any {
+                it.url.substringBefore("#").substringBefore("?").trimEnd('/') == normCur
+            }
+            if (!hasCur) return true
+        }
+        return false
     }
 
     fun normalizeTocAscending(list: List<LegadoTocChapter>): List<LegadoTocChapter> {
@@ -1038,8 +1086,8 @@ object NovelReaderManager {
 
             // 2) 优先提取常见目录容器
             val tocContainerPatterns = listOf(
-                Regex("<div[^>]+id=[\"']?(?:list|chapterlist|chapters|mulu|catalog)[\"']?[^>]*>", RegexOption.IGNORE_CASE),
-                Regex("<div[^>]+class=[\"'][^\"']*(?:listmain|chapter-list|chapter_list|catalog|mulu|volume|page-directory-content)[^\"']*[\"'][^>]*>", RegexOption.IGNORE_CASE)
+                Regex("<div[^>]+id=[\"']?(?:list|chapterlist|chapters|mulu|catalog|booklist)[\"']?[^>]*>", RegexOption.IGNORE_CASE),
+                Regex("<div[^>]+class=[\"'][^\"']*(?:listmain|chapter-list|chapter_list|catalog|mulu|volume|page-directory-content|book-list|book_list)[^\"']*[\"'][^>]*>", RegexOption.IGNORE_CASE)
             )
             var scopeHtml = ""
             for (pat in tocContainerPatterns) {
@@ -1055,8 +1103,8 @@ object NovelReaderManager {
                 if (segs.size >= 2) "/${segs.dropLast(1).joinToString("/")}/" else ""
             }.getOrDefault("")
 
-            val navExclude = Regex("^(首页|主页|书架|登录|注册|返回|上一页|下一页|首页目录|加入书架|投推荐票|开始阅读|最新章节|手机版|电脑版)$")
-            val chapterTitleRe = Regex("(第[\\s\\d零一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\\s+\\d+|^\\d+[\\\\.、\\s]|序章|楔子|番外|引子)")
+            val navExclude = Regex("^(首页|主页|书架|登录|注册|返回|上一页|下一页|首页目录|加入书架|投推荐票|开始阅读|最新章节|手机版|电脑版|TXT下载|升序|降序|正序|倒序|查看更多|加载更多|展开全部)$")
+            val chapterTitleRe = Regex("(第[\\s\\d零〇一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\\s+\\d+|^\\d+[\\\\.、\\s]|前言|序言|序章|楔子|番外|引子|尾声|后记|终章)")
 
             val allLinks = mutableListOf<LegadoTocChapter>()
             val seen = HashSet<String>()

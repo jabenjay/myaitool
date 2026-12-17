@@ -844,18 +844,70 @@ final class NovelReaderManager {
         return NovelChapterData(url: baseUrl, title: decodeObfuscatedText(title), paragraphs: paras, prevUrl: prevUrl, nextUrl: nextUrl, tocUrl: tocUrl)
     }
 
+    func parseChineseNumber(_ raw: String) -> Int? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return nil }
+        if let v = Int(s) { return v }
+        let digits: [Character: Int] = [
+            "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2,
+            "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9
+        ]
+        let units: [Character: Int] = ["十": 10, "百": 100, "千": 1000, "万": 10000]
+        var total = 0
+        var section = 0
+        var number = 0
+        for ch in s {
+            if let d = digits[ch] {
+                number = d
+            } else if let u = units[ch] {
+                if u == 10000 {
+                    section = (section + number) * u
+                    total += section
+                    section = 0
+                } else {
+                    if number == 0 && u == 10 && section == 0 { number = 1 }
+                    section += number * u
+                }
+                number = 0
+            } else {
+                return nil
+            }
+        }
+        let res = total + section + number
+        return res > 0 ? res : nil
+    }
+
     func extractChapterNumber(from title: String) -> Int? {
-        guard let re = try? NSRegularExpression(pattern: "第\\s*(\\d+)\\s*[章节回卷话]|^Chapter\\s+(\\d+)|^(\\d+)[.、\\s]", options: [.caseInsensitive]),
+        guard let re = try? NSRegularExpression(pattern: "第\\s*([\\d零〇一二两三四五六七八九十百千万]+)\\s*[章节回卷话]|^Chapter\\s+(\\d+)|^(\\d+)[.、\\s]", options: [.caseInsensitive]),
               let m = re.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)) else {
             return nil
         }
         for i in 1...3 {
             let r = m.range(at: i)
-            if r.location != NSNotFound, let sr = Range(r, in: title), let val = Int(title[sr]) {
+            if r.location != NSNotFound, let sr = Range(r, in: title), let val = parseChineseNumber(String(title[sr])) {
                 return val
             }
         }
         return nil
+    }
+
+    func looksTruncatedToc(_ list: [LegadoTocChapter], currentChapterUrl: String = "") -> Bool {
+        if list.isEmpty { return true }
+        if let firstNum = list.prefix(5).compactMap({ extractChapterNumber(from: $0.title) }).first, firstNum > 1 {
+            return true
+        }
+        if [15, 20, 25, 30, 40, 50, 60, 100].contains(list.count) {
+            return true
+        }
+        if !currentChapterUrl.isEmpty {
+            let normCur = currentChapterUrl.split(separator: "#").first.map(String.init)?.split(separator: "?").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? currentChapterUrl
+            let hasCur = list.contains {
+                let nu = $0.url.split(separator: "#").first.map(String.init)?.split(separator: "?").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? $0.url
+                return nu == normCur
+            }
+            if !hasCur { return true }
+        }
+        return false
     }
 
     func normalizeTocAscending(_ list: [LegadoTocChapter]) -> [LegadoTocChapter] {
@@ -904,8 +956,8 @@ final class NovelReaderManager {
         }
 
         let tocPats = [
-            "<div[^>]+id=[\"']?(?:list|chapterlist|chapters|mulu|catalog)[\"']?[^>]*>",
-            "<div[^>]+class=[\"'][^\"']*(?:listmain|chapter-list|chapter_list|catalog|mulu|volume|page-directory-content)[^\"']*[\"'][^>]*>"
+            "<div[^>]+id=[\"']?(?:list|chapterlist|chapters|mulu|catalog|booklist)[\"']?[^>]*>",
+            "<div[^>]+class=[\"'][^\"']*(?:listmain|chapter-list|chapter_list|catalog|mulu|volume|page-directory-content|book-list|book_list)[^\"']*[\"'][^>]*>"
         ]
         var scopeHtml = ""
         for p in tocPats {
@@ -917,7 +969,7 @@ final class NovelReaderManager {
         guard let linkRe = try? NSRegularExpression(pattern: "<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>", options: [.caseInsensitive]) else {
             return []
         }
-        let excludeTitles: Set<String> = ["首页", "主页", "书架", "登录", "注册", "返回", "上一页", "下一页", "开始阅读", "最新章节"]
+        let excludeTitles: Set<String> = ["首页", "主页", "书架", "登录", "注册", "返回", "上一页", "下一页", "开始阅读", "最新章节", "TXT下载", "加入书架", "升序", "降序", "正序", "倒序", "查看更多", "加载更多", "展开全部"]
         var allLinks: [LegadoTocChapter] = []
         var seen = Set<String>()
         for m in linkRe.matches(in: targetHtml, range: NSRange(targetHtml.startIndex..., in: targetHtml)) {
@@ -938,8 +990,9 @@ final class NovelReaderManager {
             let segs = cu.path.split(separator: "/").map(String.init)
             return segs.count >= 2 ? "/\(segs.dropLast().joined(separator: "/"))/" : ""
         }()
+        let chapTitleKeys = ["章", "节", "回", "卷", "前言", "序言", "序章", "楔子", "引子", "尾声", "后记", "番外", "终章"]
         let filtered = allLinks.filter { item in
-            item.title.contains("章") || item.title.contains("节") || item.title.contains("回") ||
+            chapTitleKeys.contains(where: { item.title.contains($0) }) ||
             (!chapPrefix.isEmpty && item.url.contains(chapPrefix) && item.url != tocUrl)
         }
         return normalizeTocAscending(filtered.count >= 3 ? filtered : allLinks)

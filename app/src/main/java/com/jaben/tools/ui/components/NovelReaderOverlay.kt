@@ -177,6 +177,7 @@ fun NovelReaderOverlay(
     var tocList by remember(initialToc) { mutableStateOf(NovelReaderManager.normalizeTocAscending(initialToc)) }
     var tocAscending by remember { mutableStateOf(true) }
     var isLoadingToc by remember { mutableStateOf(false) }
+    var triedExpandTocForKey by remember { mutableStateOf("") }
     var showTocSheet by remember { mutableStateOf(false) }
     var showCacheDialog by remember { mutableStateOf(false) }
     var isCaching by remember { mutableStateOf(false) }
@@ -247,14 +248,31 @@ fun NovelReaderOverlay(
         }
     }
 
+    fun isBetterToc(candidate: List<LegadoTocChapter>, current: List<LegadoTocChapter>): Boolean {
+        if (candidate.isEmpty()) return false
+        if (current.isEmpty()) return true
+        if (candidate.size > current.size) return true
+        val candFirst = candidate.take(5).firstNotNullOfOrNull { NovelReaderManager.extractChapterNumber(it.title) }
+        val curFirst = current.take(5).firstNotNullOfOrNull { NovelReaderManager.extractChapterNumber(it.title) }
+        if (candFirst != null && curFirst != null && candFirst < curFirst && candidate.size >= current.size) return true
+        val curHas = findTocIndex(current, chapter.url) >= 0
+        val candHas = findTocIndex(candidate, chapter.url) >= 0
+        if (!curHas && candHas && candidate.size >= current.size) return true
+        return false
+    }
+
     fun ensureTocLoaded(force: Boolean = false) {
-        if ((!force && tocList.isNotEmpty()) || isLoadingToc) return
+        if (isLoadingToc) return
         val candidateTocUrls = buildList {
             chapter.tocUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
             NovelReaderManager.deriveParentTocUrl(chapter.url)?.let { if (!contains(it)) add(it) }
             if (chapter.url.startsWith("http") && !contains(chapter.url)) add(chapter.url)
         }
         if (candidateTocUrls.isEmpty() && onWebViewLoadToc == null) return
+        val expandKey = candidateTocUrls.firstOrNull().orEmpty().ifBlank { chapter.url }
+        val truncated = NovelReaderManager.looksTruncatedToc(tocList, chapter.url)
+        if (!force && tocList.isNotEmpty() && (!truncated || triedExpandTocForKey == expandKey)) return
+        if (!force && truncated) triedExpandTocForKey = expandKey
         isLoadingToc = true
         scope.launch {
             var loaded: List<LegadoTocChapter> = emptyList()
@@ -266,34 +284,27 @@ fun NovelReaderOverlay(
                         LegadoBookSourceManager.fetchTocFallback(u)
                     }
                 }
-                if (loaded.size >= 2) break
+                if (loaded.size >= 2 && !NovelReaderManager.looksTruncatedToc(loaded, chapter.url)) break
             }
+            var best = tocList
             if (loaded.isNotEmpty()) {
                 val normalized = NovelReaderManager.normalizeTocAscending(loaded)
-                tocList = normalized
-                chapter = applyTocNeighbors(chapter, normalized)
-                val firstNum = NovelReaderManager.extractChapterNumber(normalized.firstOrNull()?.title.orEmpty())
-                val currentMissing = findTocIndex(normalized, chapter.url) < 0
-                val looksTruncated = (firstNum != null && firstNum > 1) ||
-                    normalized.size in setOf(20, 30, 50, 60, 100) ||
-                    currentMissing
-                if (looksTruncated && onWebViewLoadToc != null) {
-                    onWebViewLoadToc.invoke(candidateTocUrls.firstOrNull()) { wvToc ->
-                        if (wvToc.size > normalized.size) {
-                            val fullNormalized = NovelReaderManager.normalizeTocAscending(wvToc)
-                            tocList = fullNormalized
-                            chapter = applyTocNeighbors(chapter, fullNormalized)
-                        }
-                        isLoadingToc = false
-                    }
-                    return@launch
+                if (isBetterToc(normalized, best) || (force && best.isEmpty())) {
+                    best = normalized
+                    tocList = normalized
+                    chapter = applyTocNeighbors(chapter, normalized)
                 }
-            } else if (onWebViewLoadToc != null) {
+            }
+            val stillIncomplete = best.isEmpty() || NovelReaderManager.looksTruncatedToc(best, chapter.url)
+            if ((force || stillIncomplete) && onWebViewLoadToc != null) {
+                triedExpandTocForKey = expandKey
                 onWebViewLoadToc.invoke(candidateTocUrls.firstOrNull()) { wvToc ->
                     if (wvToc.isNotEmpty()) {
                         val fullNormalized = NovelReaderManager.normalizeTocAscending(wvToc)
-                        tocList = fullNormalized
-                        chapter = applyTocNeighbors(chapter, fullNormalized)
+                        if (isBetterToc(fullNormalized, tocList) || tocList.isEmpty()) {
+                            tocList = fullNormalized
+                            chapter = applyTocNeighbors(chapter, fullNormalized)
+                        }
                     }
                     isLoadingToc = false
                 }
@@ -304,7 +315,9 @@ fun NovelReaderOverlay(
     }
 
     LaunchedEffect(chapter.url) {
-        if (tocList.isEmpty() && initialSource == null && chapter.url.startsWith("http")) {
+        if (initialSource == null && chapter.url.startsWith("http") &&
+            (tocList.isEmpty() || NovelReaderManager.looksTruncatedToc(tocList, chapter.url))
+        ) {
             ensureTocLoaded()
         }
     }
@@ -1333,16 +1346,39 @@ fun NovelReaderOverlay(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        TextButton(onClick = { tocAscending = !tocAscending }) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                        TextButton(
+                            onClick = { ensureTocLoaded(force = true) },
+                            enabled = !isLoadingToc,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Text("刷新", maxLines = 1)
+                        }
+                        TextButton(
+                            onClick = { tocAscending = !tocAscending },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
                             Text(if (tocAscending) "正序 ↑↓" else "倒序 ↓↑", maxLines = 1)
                         }
-                        TextButton(onClick = { showTocSheet = false }) {
+                        TextButton(
+                            onClick = { showTocSheet = false },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
                             Text("关闭", maxLines = 1)
                         }
                     }
                 }
-                if (isLoadingToc) {
+                if (isLoadingToc && tocList.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Text("正在展开完整目录…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                }
+                if (isLoadingToc && tocList.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

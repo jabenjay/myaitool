@@ -3897,8 +3897,9 @@ fun BrowserScreen(
                     onResult(emptyList())
                 } else {
                     val savedChapterUrl = wv.url.orEmpty()
-                    if (!tocUrl.isNullOrBlank() && tocUrl != savedChapterUrl) {
-                        wv.loadUrl(tocUrl)
+                    val navigatedToToc = !tocUrl.isNullOrBlank() && tocUrl != savedChapterUrl
+                    if (navigatedToToc) {
+                        wv.loadUrl(tocUrl!!)
                     } else {
                         val clickTocJs = """
                             (function() {
@@ -3910,6 +3911,7 @@ fun BrowserScreen(
                                     var t = (el.innerText || el.textContent || '').trim();
                                     if (t.length > 0 && t.length <= 14 && re.test(t)) {
                                         el.click();
+                                        try { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); } catch (e) {}
                                         return 'clicked';
                                     }
                                 }
@@ -3919,37 +3921,67 @@ fun BrowserScreen(
                         wv.evaluateJavascript(clickTocJs, null)
                     }
                     coroutineScope.launch {
+                        if (navigatedToToc) {
+                            val targetNorm = tocUrl!!.substringBefore("#").trimEnd('/')
+                            for (w in 0 until 20) {
+                                kotlinx.coroutines.delay(400L)
+                                val readyRaw = kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
+                                    wv.evaluateJavascript("(function(){return JSON.stringify({u:location.href||'',r:document.readyState||''});})();") { res ->
+                                        if (cont.isActive) cont.resume(res) {}
+                                    }
+                                }
+                                val ok = runCatching {
+                                    val c = if (readyRaw != null && readyRaw.startsWith(""") && readyRaw.endsWith(""")) {
+                                        org.json.JSONObject("{"v":$readyRaw}").getString("v")
+                                    } else readyRaw.orEmpty()
+                                    val o = org.json.JSONObject(c)
+                                    val cu = o.optString("u").substringBefore("#").trimEnd('/')
+                                    val r = o.optString("r")
+                                    r == "complete" && (cu == targetNorm || cu != savedChapterUrl.substringBefore("#").trimEnd('/'))
+                                }.getOrDefault(false)
+                                if (ok) break
+                            }
+                        }
                         var found: List<com.jaben.tools.data.LegadoTocChapter> = emptyList()
                         val extractTocJs = """
                             (function() {
-                                var out = [];
-                                var seen = {};
+                                var jsonOut = [];
+                                var seenJson = {};
+                                function addJsonList(list) {
+                                    if (!Array.isArray(list)) return;
+                                    list.forEach(function(vol) {
+                                        var arr = Array.isArray(vol) ? vol : [vol];
+                                        arr.forEach(function(it) {
+                                            if (it && it.itemId && it.title) {
+                                                var u = location.origin + '/reader/' + it.itemId;
+                                                if (!seenJson[u]) { seenJson[u] = true; jsonOut.push({ title: String(it.title), url: u }); }
+                                            }
+                                        });
+                                    });
+                                }
                                 try {
                                     var st = window.__INITIAL_STATE__ || null;
-                                    if (st && st.reader && Array.isArray(st.reader.chapterListWithVolume)) {
-                                        st.reader.chapterListWithVolume.forEach(function(vol) {
-                                            if (Array.isArray(vol)) vol.forEach(function(it) {
-                                                if (it && it.itemId && it.title) {
-                                                    var u = location.origin + '/reader/' + it.itemId;
-                                                    if (!seen[u]) { seen[u] = true; out.push({ title: String(it.title), url: u }); }
-                                                }
-                                            });
-                                        });
+                                    if (st) {
+                                        if (st.reader) { addJsonList(st.reader.chapterListWithVolume); addJsonList(st.reader.chapterList); }
+                                        if (st.page) { addJsonList(st.page.chapterListWithVolume); addJsonList(st.page.chapterList); }
+                                        if (st.directory) { addJsonList(st.directory.chapterListWithVolume); addJsonList(st.directory.chapterList); }
                                     }
                                 } catch (e) {}
-                                if (out.length < 3) {
-                                    var links = document.querySelectorAll('a[href]');
-                                    for (var i = 0; i < links.length && out.length < 5000; i++) {
-                                        var a = links[i];
-                                        var href = a.href || '';
-                                        var t = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
-                                        if (!href || href.indexOf('javascript:') === 0 || !t || t.length > 60) continue;
-                                        if (/(第[\s\d零一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\s+\d+|\/reader\/|\/chapter)/i.test(t + ' ' + href)) {
-                                            if (!seen[href]) { seen[href] = true; out.push({ title: t, url: href }); }
-                                        }
+                                var domOut = [];
+                                var seenDom = {};
+                                var navEx = /^(首页|主页|书架|登录|注册|返回|上一页|下一页|开始阅读|TXT下载|加入书架|升序|降序|正序|倒序|查看更多|加载更多|展开全部|最新章节)$/;
+                                var chapRe = /(第[\s\d零〇一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\s+\d+|前言|序言|序章|楔子|引子|尾声|后记|番外|终章|\/reader\/|\/chapter)/i;
+                                var links = document.querySelectorAll('a[href]');
+                                for (var i = 0; i < links.length && domOut.length < 5000; i++) {
+                                    var a = links[i];
+                                    var href = a.href || '';
+                                    var t = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
+                                    if (!href || href.indexOf('javascript:') === 0 || !t || t.length > 60 || navEx.test(t)) continue;
+                                    if (chapRe.test(t + ' ' + href)) {
+                                        if (!seenDom[href]) { seenDom[href] = true; domOut.push({ title: t, url: href }); }
                                     }
                                 }
-                                return JSON.stringify(out);
+                                return JSON.stringify(domOut.length > jsonOut.length ? domOut : jsonOut);
                             })();
                         """.trimIndent()
                         val clickLoadMoreJs = """

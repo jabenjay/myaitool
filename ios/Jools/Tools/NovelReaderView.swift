@@ -31,6 +31,7 @@ struct NovelReaderView: View {
     @State private var tocList: [LegadoTocChapter]
     @State private var tocAscending: Bool = true
     @State private var isLoadingToc = false
+    @State private var triedExpandTocForKey = ""
     @State private var showTocSheet = false
     @State private var expandedTocGroups: Set<Int> = []
     @State private var currentPage = 0
@@ -138,7 +139,8 @@ struct NovelReaderView: View {
             ttsSheetView
         }
         .onAppear {
-            if tocList.isEmpty && initialSource == nil && chapter.url.hasPrefix("http") {
+            if initialSource == nil && chapter.url.hasPrefix("http") &&
+                (tocList.isEmpty || NovelReaderManager.shared.looksTruncatedToc(tocList, currentChapterUrl: chapter.url)) {
                 ensureTocLoaded()
             }
             customTtsUrlInput = ttsPlayer.customApiUrl
@@ -497,13 +499,30 @@ struct NovelReaderView: View {
         return ch
     }
 
+    private func isBetterToc(_ candidate: [LegadoTocChapter], than current: [LegadoTocChapter]) -> Bool {
+        if candidate.isEmpty { return false }
+        if current.isEmpty { return true }
+        if candidate.count > current.count { return true }
+        let candFirst = candidate.prefix(5).compactMap { NovelReaderManager.shared.extractChapterNumber(from: $0.title) }.first
+        let curFirst = current.prefix(5).compactMap { NovelReaderManager.shared.extractChapterNumber(from: $0.title) }.first
+        if let cf = candFirst, let uf = curFirst, cf < uf, candidate.count >= current.count { return true }
+        let curHas = findTocIndex(in: current, url: chapter.url) != nil
+        let candHas = findTocIndex(in: candidate, url: chapter.url) != nil
+        if !curHas && candHas && candidate.count >= current.count { return true }
+        return false
+    }
+
     private func ensureTocLoaded(force: Bool = false) {
-        guard (force || tocList.isEmpty), !isLoadingToc else { return }
+        guard !isLoadingToc else { return }
         var candidates: [String] = []
         if let t = chapter.tocUrl, !t.isEmpty { candidates.append(t) }
         if let p = NovelReaderManager.shared.deriveParentTocUrl(chapterUrl: chapter.url), !candidates.contains(p) { candidates.append(p) }
         if chapter.url.hasPrefix("http"), !candidates.contains(chapter.url) { candidates.append(chapter.url) }
         guard !candidates.isEmpty || onWebViewLoadToc != nil else { return }
+        let expandKey = (candidates.first?.isEmpty == false) ? candidates.first! : chapter.url
+        let truncated = NovelReaderManager.shared.looksTruncatedToc(tocList, currentChapterUrl: chapter.url)
+        if !force && !tocList.isEmpty && (!truncated || triedExpandTocForKey == expandKey) { return }
+        if !force && truncated { triedExpandTocForKey = expandKey }
         isLoadingToc = true
         Task {
             var loaded: [LegadoTocChapter] = []
@@ -514,34 +533,27 @@ struct NovelReaderView: View {
                     let firstTry = await NovelReaderManager.shared.fetchToc(tocUrl: u, currentChapterUrl: chapter.url)
                     loaded = firstTry.isEmpty ? await LegadoBookSourceManager.shared.fetchTocFallback(tocUrl: u) : firstTry
                 }
-                if loaded.count >= 2 { break }
+                if loaded.count >= 2 && !NovelReaderManager.shared.looksTruncatedToc(loaded, currentChapterUrl: chapter.url) { break }
             }
+            var best = tocList
             if !loaded.isEmpty {
                 let normalized = NovelReaderManager.shared.normalizeTocAscending(loaded)
-                tocList = normalized
-                chapter = applyTocNeighbors(chapter, list: normalized)
-                let firstNum = NovelReaderManager.shared.extractChapterNumber(from: normalized.first?.title ?? "")
-                let currentMissing = findTocIndex(in: normalized, url: chapter.url) == nil
-                let looksTruncated = (firstNum != nil && firstNum! > 1) ||
-                    [20, 30, 50, 60, 100].contains(normalized.count) ||
-                    currentMissing
-                if looksTruncated, let wvTocLoader = onWebViewLoadToc {
-                    wvTocLoader(candidates.first) { wvToc in
-                        if wvToc.count > normalized.count {
-                            let fullNormalized = NovelReaderManager.shared.normalizeTocAscending(wvToc)
-                            tocList = fullNormalized
-                            chapter = applyTocNeighbors(chapter, list: fullNormalized)
-                        }
-                        isLoadingToc = false
-                    }
-                    return
+                if isBetterToc(normalized, than: best) || (force && best.isEmpty) {
+                    best = normalized
+                    tocList = normalized
+                    chapter = applyTocNeighbors(chapter, list: normalized)
                 }
-            } else if let wvTocLoader = onWebViewLoadToc {
+            }
+            let stillIncomplete = best.isEmpty || NovelReaderManager.shared.looksTruncatedToc(best, currentChapterUrl: chapter.url)
+            if (force || stillIncomplete), let wvTocLoader = onWebViewLoadToc {
+                triedExpandTocForKey = expandKey
                 wvTocLoader(candidates.first) { wvToc in
                     if !wvToc.isEmpty {
                         let fullNormalized = NovelReaderManager.shared.normalizeTocAscending(wvToc)
-                        tocList = fullNormalized
-                        chapter = applyTocNeighbors(chapter, list: fullNormalized)
+                        if isBetterToc(fullNormalized, than: tocList) || tocList.isEmpty {
+                            tocList = fullNormalized
+                            chapter = applyTocNeighbors(chapter, list: fullNormalized)
+                        }
                     }
                     isLoadingToc = false
                 }
@@ -846,7 +858,7 @@ struct NovelReaderView: View {
     private var tocSheet: some View {
         NavigationView {
             Group {
-                if isLoadingToc {
+                if isLoadingToc && tocList.isEmpty {
                     ProgressView("正在加载目录...")
                 } else if tocList.isEmpty {
                     VStack(spacing: 12) {
@@ -867,6 +879,15 @@ struct NovelReaderView: View {
                     let displayToc = tocAscending ? tocList : Array(tocList.reversed())
                     let groupCount = (displayToc.count + 99) / 100
                     List {
+                        if isLoadingToc {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("正在展开完整目录…")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
                         ForEach(0..<groupCount, id: \.self) { gIdx in
                             let start = gIdx * 100
                             let end = min(displayToc.count, start + 100)
@@ -913,9 +934,15 @@ struct NovelReaderView: View {
                     Button("关闭") { showTocSheet = false }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button(tocAscending ? "正序 ↑↓" : "倒序 ↓↑") {
-                        tocAscending.toggle()
-                        expandedTocGroups = [0]
+                    HStack(spacing: 10) {
+                        Button("刷新") { ensureTocLoaded(force: true) }
+                            .disabled(isLoadingToc)
+                            .lineLimit(1)
+                        Button(tocAscending ? "正序 ↑↓" : "倒序 ↓↑") {
+                            tocAscending.toggle()
+                            expandedTocGroups = [0]
+                        }
+                        .lineLimit(1)
                     }
                 }
             }

@@ -886,9 +886,14 @@ struct BrowserView: View {
                         return
                     }
                     let savedUrl = wv.url?.absoluteString ?? ""
-                    if let t = tocUrl, !t.isEmpty, t != savedUrl, let u = URL(string: t) {
-                        wv.load(URLRequest(url: u))
-                    } else {
+                    let navigatedToToc: Bool = {
+                        if let t = tocUrl, !t.isEmpty, t != savedUrl, let u = URL(string: t) {
+                            wv.load(URLRequest(url: u))
+                            return true
+                        }
+                        return false
+                    }()
+                    if !navigatedToToc {
                         let clickTocJs = """
                         (function() {
                             var re = /(^目录$|章节目录|章节列表|返回目录|全部章节|查看目录|回目录)/;
@@ -899,6 +904,7 @@ struct BrowserView: View {
                                 var t = (el.innerText || el.textContent || '').trim();
                                 if (t.length > 0 && t.length <= 14 && re.test(t)) {
                                     el.click();
+                                    try { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); } catch (e) {}
                                     return 'clicked';
                                 }
                             }
@@ -908,36 +914,64 @@ struct BrowserView: View {
                         wv.evaluateJavaScript(clickTocJs, completionHandler: nil)
                     }
                     Task { @MainActor in
-                        let extractTocJs = #"""
-                        (function() {
-                            var out = [];
-                            var seen = {};
-                            try {
-                                var st = window.__INITIAL_STATE__ || null;
-                                if (st && st.reader && Array.isArray(st.reader.chapterListWithVolume)) {
-                                    st.reader.chapterListWithVolume.forEach(function(vol) {
-                                        if (Array.isArray(vol)) vol.forEach(function(it) {
-                                            if (it && it.itemId && it.title) {
-                                                var u = location.origin + '/reader/' + it.itemId;
-                                                if (!seen[u]) { seen[u] = true; out.push({ title: String(it.title), url: u }); }
-                                            }
-                                        });
-                                    });
-                                }
-                            } catch (e) {}
-                            if (out.length < 3) {
-                                var links = document.querySelectorAll('a[href]');
-                                for (var i = 0; i < links.length && out.length < 5000; i++) {
-                                    var a = links[i];
-                                    var href = a.href || '';
-                                    var t = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
-                                    if (!href || href.indexOf('javascript:') === 0 || !t || t.length > 60) continue;
-                                    if (/(第[\s\d零一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\s+\d+|\/reader\/|\/chapter)/i.test(t + ' ' + href)) {
-                                        if (!seen[href]) { seen[href] = true; out.push({ title: t, url: href }); }
+                        if navigatedToToc, let tUrl = tocUrl {
+                            let targetNorm = tUrl.split(separator: "#").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? tUrl
+                            let savedNorm = savedUrl.split(separator: "#").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? savedUrl
+                            for _ in 0..<20 {
+                                try? await Task.sleep(nanoseconds: 400_000_000)
+                                let readyRaw: String? = await withCheckedContinuation { cont in
+                                    wv.evaluateJavaScript("(function(){return JSON.stringify({u:location.href||'',r:document.readyState||''});})();") { res, _ in
+                                        cont.resume(returning: res as? String)
                                     }
                                 }
+                                if let readyRaw = readyRaw,
+                                   let d = readyRaw.data(using: .utf8),
+                                   let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                                    let cu = ((o["u"] as? String) ?? "").split(separator: "#").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+                                    let r = (o["r"] as? String) ?? ""
+                                    if r == "complete" && (cu == targetNorm || cu != savedNorm) { break }
+                                }
                             }
-                            return JSON.stringify(out);
+                        }
+                        let extractTocJs = #"""
+                        (function() {
+                            var jsonOut = [];
+                            var seenJson = {};
+                            function addJsonList(list) {
+                                if (!Array.isArray(list)) return;
+                                list.forEach(function(vol) {
+                                    var arr = Array.isArray(vol) ? vol : [vol];
+                                    arr.forEach(function(it) {
+                                        if (it && it.itemId && it.title) {
+                                            var u = location.origin + '/reader/' + it.itemId;
+                                            if (!seenJson[u]) { seenJson[u] = true; jsonOut.push({ title: String(it.title), url: u }); }
+                                        }
+                                    });
+                                });
+                            }
+                            try {
+                                var st = window.__INITIAL_STATE__ || null;
+                                if (st) {
+                                    if (st.reader) { addJsonList(st.reader.chapterListWithVolume); addJsonList(st.reader.chapterList); }
+                                    if (st.page) { addJsonList(st.page.chapterListWithVolume); addJsonList(st.page.chapterList); }
+                                    if (st.directory) { addJsonList(st.directory.chapterListWithVolume); addJsonList(st.directory.chapterList); }
+                                }
+                            } catch (e) {}
+                            var domOut = [];
+                            var seenDom = {};
+                            var navEx = /^(首页|主页|书架|登录|注册|返回|上一页|下一页|开始阅读|TXT下载|加入书架|升序|降序|正序|倒序|查看更多|加载更多|展开全部|最新章节)$/;
+                            var chapRe = /(第[\s\d零〇一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\s+\d+|前言|序言|序章|楔子|引子|尾声|后记|番外|终章|\/reader\/|\/chapter)/i;
+                            var links = document.querySelectorAll('a[href]');
+                            for (var i = 0; i < links.length && domOut.length < 5000; i++) {
+                                var a = links[i];
+                                var href = a.href || '';
+                                var t = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
+                                if (!href || href.indexOf('javascript:') === 0 || !t || t.length > 60 || navEx.test(t)) continue;
+                                if (chapRe.test(t + ' ' + href)) {
+                                    if (!seenDom[href]) { seenDom[href] = true; domOut.push({ title: t, url: href }); }
+                                }
+                            }
+                            return JSON.stringify(domOut.length > jsonOut.length ? domOut : jsonOut);
                         })();
                         """#
                         let clickLoadMoreJs = #"""
