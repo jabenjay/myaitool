@@ -32,26 +32,30 @@ class DownloaderForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                isRunning = false
-                releaseLocks()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
+    private fun enterForegroundSafely(notif: Notification): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIF_ID_PROGRESS,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIF_ID_PROGRESS, notif)
             }
-            ACTION_PAUSE_ALL -> {
-                UniversalDownloaderEngine.peekInstance()?.pauseAllActive()
-                isRunning = false
-                releaseLocks()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
-            }
+            foregroundStarted = true
+            pendingStartForeground = false
+            true
+        }.getOrElse { err ->
+            pendingStartForeground = false
+            isRunning = false
+            AppLogManager.log("DownloaderService", "startForeground 异常: ${err.message}")
+            false
         }
+    }
 
-        isRunning = true
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
         val notif = buildProgressNotification(
             context = this,
             title = lastTitle,
@@ -59,21 +63,37 @@ class DownloaderForegroundService : Service() {
             progress = lastProgress,
             indeterminate = lastIndeterminate
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIF_ID_PROGRESS,
-                notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIF_ID_PROGRESS, notif)
+        // 若此前调用了 startForegroundService，必须先完成一次 startForeground 契约再停止，防止 Android 8+ 抛 ForegroundServiceDidNotStartInTimeException 闪退
+        if (action == ACTION_STOP || action == ACTION_PAUSE_ALL || !shouldStayRunning) {
+            if (action == ACTION_PAUSE_ALL) {
+                UniversalDownloaderEngine.peekInstance()?.pauseAllActive()
+            }
+            if (pendingStartForeground && !foregroundStarted) {
+                enterForegroundSafely(notif)
+            }
+            isRunning = false
+            foregroundStarted = false
+            pendingStartForeground = false
+            shouldStayRunning = false
+            releaseLocks()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            return START_NOT_STICKY
         }
+
+        if (!enterForegroundSafely(notif)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        isRunning = true
         acquireLocks()
         return START_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
+        foregroundStarted = false
+        pendingStartForeground = false
         releaseLocks()
         super.onDestroy()
     }
@@ -129,6 +149,12 @@ class DownloaderForegroundService : Service() {
 
         @Volatile
         private var isRunning: Boolean = false
+        @Volatile
+        private var foregroundStarted: Boolean = false
+        @Volatile
+        private var pendingStartForeground: Boolean = false
+        @Volatile
+        private var shouldStayRunning: Boolean = false
         @Volatile
         private var lastTitle: String = "下载器后台运行中"
         @Volatile
@@ -273,14 +299,18 @@ class DownloaderForegroundService : Service() {
             lastProgress = progress
             lastIndeterminate = indeterminate
 
-            if (!isRunning) {
+            shouldStayRunning = true
+            if (!isRunning && !pendingStartForeground) {
                 isRunning = true
+                pendingStartForeground = true
                 lastNotifyUpdateMs = System.currentTimeMillis()
                 val intent = Intent(context, DownloaderForegroundService::class.java)
                 runCatching {
                     ContextCompat.startForegroundService(context, intent)
                 }.onFailure {
                     isRunning = false
+                    pendingStartForeground = false
+                    shouldStayRunning = false
                     AppLogManager.log("DownloaderService", "启动下载前台服务失败: ${it.message}")
                 }
                 return
@@ -334,8 +364,12 @@ class DownloaderForegroundService : Service() {
         }
 
         fun stop(context: Context) {
-            if (!isRunning) return
+            shouldStayRunning = false
+            if (!isRunning && !pendingStartForeground) return
+            // 若 startForegroundService 仍在异步启动队列中，交由 onStartCommand 满足契约后自行 stopSelf()，禁止直接 stopService 造成系统杀进程闪退
+            if (pendingStartForeground && !foregroundStarted) return
             isRunning = false
+            foregroundStarted = false
             val intent = Intent(context, DownloaderForegroundService::class.java).apply {
                 action = ACTION_STOP
             }

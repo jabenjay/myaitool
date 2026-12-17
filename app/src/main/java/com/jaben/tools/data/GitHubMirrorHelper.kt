@@ -9,14 +9,14 @@ object GitHubMirrorHelper {
 
     // Stable public GitHub file/release acceleration mirrors (not exposed in UI)
     private val MIRROR_PREFIXES = listOf(
-        "https://ghfast.top/",
         "https://gh-proxy.org/",
         "https://ghproxy.net/",
-        "https://gh.llkk.cc/",
         "https://gh-proxy.com/",
-        "https://gh.ddlc.top/",
         "https://github.akams.cn/",
-        "https://ghproxy.1888866.xyz/"
+        "https://gh.llkk.cc/",
+        "https://gh.ddlc.top/",
+        "https://ghproxy.1888866.xyz/",
+        "https://ghfast.top/"
     )
 
     fun isEnabled(context: Context): Boolean {
@@ -31,6 +31,15 @@ object GitHubMirrorHelper {
             .apply()
     }
 
+    fun unwrapMirrorUrl(url: String): String {
+        for (prefix in MIRROR_PREFIXES) {
+            if (url.startsWith(prefix, ignoreCase = true)) {
+                return url.substring(prefix.length)
+            }
+        }
+        return url
+    }
+
     fun isGitHubResourceUrl(url: String): Boolean {
         val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull().orEmpty()
         if (host.isEmpty()) return false
@@ -43,20 +52,20 @@ object GitHubMirrorHelper {
     }
 
     fun accelerateUrl(context: Context, originalUrl: String): String {
-        if (!isEnabled(context) || !isGitHubResourceUrl(originalUrl)) return originalUrl
-        if (MIRROR_PREFIXES.any { originalUrl.startsWith(it, ignoreCase = true) }) return originalUrl
-        return "${MIRROR_PREFIXES.first()}$originalUrl"
+        val baseUrl = unwrapMirrorUrl(originalUrl)
+        if (!isEnabled(context) || !isGitHubResourceUrl(baseUrl)) return baseUrl
+        return "${MIRROR_PREFIXES.first()}$baseUrl"
     }
 
     fun buildFallbackMirrorUrls(originalUrl: String): List<String> {
-        if (!isGitHubResourceUrl(originalUrl)) return emptyList()
-        if (MIRROR_PREFIXES.any { originalUrl.startsWith(it, ignoreCase = true) }) return emptyList()
-        return MIRROR_PREFIXES.map { "$it$originalUrl" }
+        val baseUrl = unwrapMirrorUrl(originalUrl)
+        if (!isGitHubResourceUrl(baseUrl)) return emptyList()
+        return MIRROR_PREFIXES.map { "$it$baseUrl" }
     }
 
     fun buildCandidateUrls(context: Context, originalUrl: String): List<String> {
-        if (!isEnabled(context) || !isGitHubResourceUrl(originalUrl)) return listOf(originalUrl)
-        if (MIRROR_PREFIXES.any { originalUrl.startsWith(it, ignoreCase = true) }) return listOf(originalUrl)
-        return MIRROR_PREFIXES.map { "$it$originalUrl" } + originalUrl
+        val baseUrl = unwrapMirrorUrl(originalUrl)
+        if (!isEnabled(context) || !isGitHubResourceUrl(baseUrl)) return listOf(baseUrl)
+        return MIRROR_PREFIXES.map { "$it$baseUrl" } + baseUrl
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.webkit.URLUtil
 import com.jaben.tools.data.AppLogManager
+import com.jaben.tools.data.GitHubMirrorHelper
 import com.jaben.tools.data.OutputStorageHelper
 import com.jaben.tools.data.ProxyManager
 import com.jaben.tools.service.DownloaderForegroundService
@@ -406,26 +407,57 @@ class UniversalDownloaderEngine(
             val mergedFile = File(workDir, "merged.tmp")
             try {
                 val proxy = proxyManager.activeJavaProxy()
-                val probe = probeRemoteFile(task.url, proxy)
-                val finalUrl = probe.finalUrl
-                val total = probe.contentLength
-                val mime = probe.mimeType
-                val supportsRange = probe.acceptRanges && total > 512 * 1024L && task.threads > 1
-                val sub = detectSubFolder(task.fileName, mime)
-
-                updateTask(task.id) {
-                    it.copy(
-                        totalBytes = total,
-                        mimeType = mime,
-                        subFolder = sub,
-                        supportsRange = supportsRange
-                    )
-                }
-
-                if (supportsRange) {
-                    downloadMultiThreaded(task.id, finalUrl, total, task.threads, proxy, workDir, mergedFile) { isActive }
+                val baseUrl = GitHubMirrorHelper.unwrapMirrorUrl(task.url)
+                val candidates = if (GitHubMirrorHelper.isGitHubResourceUrl(baseUrl)) {
+                    GitHubMirrorHelper.buildCandidateUrls(context, baseUrl).distinct()
                 } else {
-                    downloadSingleThreaded(task.id, finalUrl, total, proxy, mergedFile) { isActive }
+                    listOf(task.url)
+                }
+                var sub = detectSubFolder(task.fileName, task.mimeType)
+                var mime = task.mimeType
+                var total = -1L
+                var lastErr: Throwable? = null
+                var succeeded = false
+
+                for ((candIdx, candUrl) in candidates.withIndex()) {
+                    if (!isActive) throw CancellationException("Paused")
+                    try {
+                        val probe = probeRemoteFile(candUrl, proxy)
+                        val finalUrl = probe.finalUrl
+                        total = probe.contentLength
+                        mime = probe.mimeType
+                        val supportsRange = probe.acceptRanges && total > 512 * 1024L && task.threads > 1
+                        sub = detectSubFolder(task.fileName, mime)
+
+                        updateTask(task.id) {
+                            it.copy(
+                                url = candUrl,
+                                totalBytes = total,
+                                mimeType = mime,
+                                subFolder = sub,
+                                supportsRange = supportsRange,
+                                errorMessage = null
+                            )
+                        }
+
+                        if (supportsRange) {
+                            downloadMultiThreaded(task.id, finalUrl, total, task.threads, proxy, workDir, mergedFile) { isActive }
+                        } else {
+                            downloadSingleThreaded(task.id, finalUrl, total, proxy, mergedFile) { isActive }
+                        }
+                        succeeded = true
+                        break
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        lastErr = t
+                        AppLogManager.log("DOWNLOADER", "节点 ${candIdx + 1}/${candidates.size} 失败 (${candUrl}): ${t.message}")
+                        runCatching { mergedFile.delete() }
+                        runCatching { workDir.listFiles()?.forEach { if (it.name.endsWith(".part")) it.delete() } }
+                    }
+                }
+                if (!succeeded) {
+                    throw (lastErr ?: IllegalStateException("所有下载节点均失败"))
                 }
 
                 if (!isActive) throw CancellationException("Paused")

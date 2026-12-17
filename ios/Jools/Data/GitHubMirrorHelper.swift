@@ -2,14 +2,14 @@ import Foundation
 
 enum GitHubMirrorHelper {
     private static let mirrorPrefixes = [
-        "https://ghfast.top/",
         "https://gh-proxy.org/",
         "https://ghproxy.net/",
-        "https://gh.llkk.cc/",
         "https://gh-proxy.com/",
-        "https://gh.ddlc.top/",
         "https://github.akams.cn/",
-        "https://ghproxy.1888866.xyz/"
+        "https://gh.llkk.cc/",
+        "https://gh.ddlc.top/",
+        "https://ghproxy.1888866.xyz/",
+        "https://ghfast.top/"
     ]
 
     static func unwrapMirrorUrl(_ url: String) -> String {
