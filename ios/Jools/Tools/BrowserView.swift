@@ -994,6 +994,38 @@ struct BrowserView: View {
                             return 'none';
                         })();
                         """#
+                        if (wv.url?.absoluteString.lowercased().contains("fanqienovel.com") == true) ||
+                           (tocUrl?.lowercased().contains("fanqienovel.com") == true) {
+                            let fqJs = #"""
+                            (function(){
+                                try {
+                                    var m = (location.href || '').match(/\/page\/(\d+)|[?&]bookId=(\d+)/i);
+                                    if (m) return m[1] || m[2] || '';
+                                    var st = window.__INITIAL_STATE__ || {};
+                                    if (st.page && st.page.bookId) return String(st.page.bookId);
+                                    if (st.reader && st.reader.chapterData && st.reader.chapterData.bookId) return String(st.reader.chapterData.bookId);
+                                    if (st.reader && st.reader.bookId) return String(st.reader.bookId);
+                                    var hm = (document.documentElement.innerHTML || '').match(/"(?:bookId|book_id)"\s*:\s*"?(\d{10,})"?/);
+                                    return hm ? hm[1] : '';
+                                } catch(e) { return ''; }
+                            })();
+                            """#
+                            let fqRaw: String? = await withCheckedContinuation { cont in
+                                wv.evaluateJavaScript(fqJs) { res, _ in
+                                    cont.resume(returning: res as? String)
+                                }
+                            }
+                            let bid = (fqRaw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !bid.isEmpty, bid.allSatisfy({ $0.isNumber }) {
+                                let apiToc = await NovelReaderManager.shared.fetchToc(tocUrl: "https://fanqienovel.com/page/\(bid)", currentChapterUrl: savedUrl)
+                                if !apiToc.isEmpty {
+                                    let normApi = NovelReaderManager.shared.normalizeTocAscending(apiToc)
+                                    activeNovelToc = normApi
+                                    onResult(normApi)
+                                    return
+                                }
+                            }
+                        }
                         var found: [LegadoTocChapter] = []
                         var stableRounds = 0
                         for attempt in 0..<20 {

@@ -927,7 +927,46 @@ final class NovelReaderManager {
         return "\(scheme)://\(host)/\(segs.dropLast().joined(separator: "/"))/"
     }
 
+    private func fetchFanqieDirectoryApi(bookId: String, referer: String) async -> [LegadoTocChapter] {
+        guard !bookId.isEmpty, let apiUrl = URL(string: "https://fanqienovel.com/api/reader/directory/detail?bookId=\(bookId)") else { return [] }
+        var req = URLRequest(url: apiUrl, timeoutInterval: 12)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        req.setValue(referer.isEmpty ? "https://fanqienovel.com/page/\(bookId)" : referer, forHTTPHeaderField: "Referer")
+        req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let d = root["data"] as? [String: Any],
+              let vols = d["chapterListWithVolume"] as? [[Any]] else {
+            return []
+        }
+        var out: [LegadoTocChapter] = []
+        var seen = Set<String>()
+        for vol in vols {
+            for raw in vol {
+                guard let it = raw as? [String: Any] else { continue }
+                let id = String(describing: it["itemId"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let t = decodeObfuscatedText((it["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !id.isEmpty && id != "<null>" && !t.isEmpty {
+                    let u = "https://fanqienovel.com/reader/\(id)"
+                    if seen.insert(u).inserted {
+                        out.append(LegadoTocChapter(title: t, url: u))
+                    }
+                }
+            }
+        }
+        return normalizeTocAscending(out)
+    }
+
     func fetchToc(tocUrl: String, currentChapterUrl: String = "") async -> [LegadoTocChapter] {
+        let isFanqie = tocUrl.lowercased().contains("fanqienovel.com") || currentChapterUrl.lowercased().contains("fanqienovel.com")
+        if isFanqie {
+            let combined = "\(tocUrl) \(currentChapterUrl)"
+            if let bid = firstCapture(in: combined, pattern: "/page/(\\d+)") ?? firstCapture(in: combined, pattern: "[?&]bookId=(\\d+)") {
+                let apiToc = await fetchFanqieDirectoryApi(bookId: bid, referer: tocUrl)
+                if !apiToc.isEmpty { return apiToc }
+            }
+        }
         guard let url = URL(string: tocUrl) else { return [] }
         var req = URLRequest(url: url, timeoutInterval: 12)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
@@ -938,6 +977,10 @@ final class NovelReaderManager {
         let html = decodeHTML(data: data, contentType: http.value(forHTTPHeaderField: "Content-Type") ?? "")
         let base = URL(string: tocUrl)
 
+        if isFanqie, let bid = firstCapture(in: html, pattern: "\"(?:bookId|book_id)\"\\s*:\\s*\"?(\\d{10,})\"?") {
+            let apiToc = await fetchFanqieDirectoryApi(bookId: bid, referer: tocUrl)
+            if !apiToc.isEmpty { return apiToc }
+        }
         if let jsonRe = try? NSRegularExpression(pattern: "\"itemId\"\\s*:\\s*\"?(\\d+)\"?[^}]*?\"title\"\\s*:\\s*\"([^\"]+)\""),
            let sch = base?.scheme, let h = base?.host {
             var items: [LegadoTocChapter] = []

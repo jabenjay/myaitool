@@ -4004,6 +4004,42 @@ fun BrowserScreen(
                                 return 'none';
                             })();
                         """.trimIndent()
+                        if ((wv.url.orEmpty()).contains("fanqienovel.com", ignoreCase = true) ||
+                            (tocUrl.orEmpty()).contains("fanqienovel.com", ignoreCase = true)
+                        ) {
+                            val fqBookIdRaw = kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
+                                wv.evaluateJavascript(
+                                    """
+                                    (function(){
+                                        try {
+                                            var m = (location.href || '').match(/\/page\/(\d+)|[?&]bookId=(\d+)/i);
+                                            if (m) return m[1] || m[2] || '';
+                                            var st = window.__INITIAL_STATE__ || {};
+                                            if (st.page && st.page.bookId) return String(st.page.bookId);
+                                            if (st.reader && st.reader.chapterData && st.reader.chapterData.bookId) return String(st.reader.chapterData.bookId);
+                                            if (st.reader && st.reader.bookId) return String(st.reader.bookId);
+                                            var hm = (document.documentElement.innerHTML || '').match(/"(?:bookId|book_id)"\s*:\s*"?(\d{10,})"?/);
+                                            return hm ? hm[1] : '';
+                                        } catch(e) { return ''; }
+                                    })();
+                                    """.trimIndent()
+                                ) { res ->
+                                    if (cont.isActive) cont.resume(res) {}
+                                }
+                            }
+                            val fqBookId = fqBookIdRaw?.trim()?.trim('"').orEmpty()
+                            if (fqBookId.matches(Regex("^\d+$"))) {
+                                val apiToc = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    NovelReaderManager.fetchToc("https://fanqienovel.com/page/$fqBookId", savedChapterUrl)
+                                }
+                                if (apiToc.isNotEmpty()) {
+                                    val normalizedApi = NovelReaderManager.normalizeTocAscending(apiToc)
+                                    activeNovelToc = normalizedApi
+                                    onResult(normalizedApi)
+                                    return@launch
+                                }
+                            }
+                        }
                         var stableRounds = 0
                         for (attempt in 0 until 20) {
                             kotlinx.coroutines.delay(if (attempt == 0) 700L else 550L)

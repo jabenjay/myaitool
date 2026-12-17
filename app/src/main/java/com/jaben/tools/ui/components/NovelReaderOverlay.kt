@@ -2080,6 +2080,21 @@ fun NovelBookshelfOverlay(
     }
 }
 
+private fun findCleanBreakIndex(text: String, maxLen: Int): Int {
+    if (maxLen >= text.length) return text.length
+    val breakChars = setOf('。', '！', '？', '；', '”', '’', '）', '】', '.', '!', '?', ';')
+    val softChars = setOf('，', '、', '：', ',')
+    val minHard = (maxLen * 0.72f).toInt().coerceAtLeast(1)
+    for (i in maxLen downTo minHard) {
+        if (text[i - 1] in breakChars) return i
+    }
+    val minSoft = (maxLen * 0.80f).toInt().coerceAtLeast(1)
+    for (i in maxLen downTo minSoft) {
+        if (text[i - 1] in softChars) return i
+    }
+    return maxLen
+}
+
 private fun paginateChapter(
     title: String,
     paragraphs: List<String>,
@@ -2088,7 +2103,7 @@ private fun paginateChapter(
     maxHeightPx: Int,
     measure: (String) -> Int
 ): List<String> {
-    val safeHeight = (maxHeightPx - 28).coerceAtLeast(120)
+    val safeHeight = (maxHeightPx - 20).coerceAtLeast(120)
     val items = buildList {
         add(title)
         paragraphs.forEach { add("　　$it") }
@@ -2096,38 +2111,69 @@ private fun paginateChapter(
     val pages = mutableListOf<String>()
     val current = StringBuilder()
 
-    for (item in items) {
-        val candidate = if (current.isEmpty()) item else "${current}\n\n$item"
-        if (measure(candidate) <= safeHeight) {
-            if (current.isNotEmpty()) current.append("\n\n")
-            current.append(item)
-        } else {
+    for (rawItem in items) {
+        var remaining = rawItem
+        var firstChunk = true
+        while (remaining.isNotEmpty()) {
+            val sep = if (current.isEmpty()) "" else if (firstChunk) "\n\n" else "\n"
+            val candidate = if (current.isEmpty()) remaining else "${current}$sep$remaining"
+            if (measure(candidate) <= safeHeight) {
+                current.append(sep).append(remaining)
+                break
+            }
+
+            // 尝试将当前段落的前半部分填入本页剩余空间，避免留下大片空白
             if (current.isNotEmpty()) {
+                val base = "${current}$sep"
+                var lo = 1
+                var hi = remaining.length
+                var fit = 0
+                while (lo <= hi) {
+                    val mid = (lo + hi) / 2
+                    if (measure(base + remaining.substring(0, mid)) <= safeHeight) {
+                        fit = mid
+                        lo = mid + 1
+                    } else {
+                        hi = mid - 1
+                    }
+                }
+                if (fit >= 16 || fit >= remaining.length) {
+                    val cut = findCleanBreakIndex(remaining, fit)
+                    val part = remaining.substring(0, cut).trimEnd()
+                    if (part.isNotEmpty()) {
+                        current.append(sep).append(part)
+                    }
+                    pages.add(current.toString())
+                    current.clear()
+                    remaining = remaining.substring(cut).trimStart('\n')
+                    firstChunk = false
+                    continue
+                }
                 pages.add(current.toString())
                 current.clear()
             }
-            if (measure(item) <= safeHeight) {
-                current.append(item)
+
+            // 当前页为空：整段放得下直接放入，否则按字符二分并优先标点断句
+            if (measure(remaining) <= safeHeight) {
+                current.append(remaining)
+                break
             } else {
-                // 超长段落按字符二分/逐段切分
-                var start = 0
-                while (start < item.length) {
-                    var lo = 1
-                    var hi = item.length - start
-                    var best = 1
-                    while (lo <= hi) {
-                        val mid = (lo + hi) / 2
-                        val sub = item.substring(start, start + mid)
-                        if (measure(sub) <= safeHeight) {
-                            best = mid
-                            lo = mid + 1
-                        } else {
-                            hi = mid - 1
-                        }
+                var lo = 1
+                var hi = remaining.length
+                var best = 1
+                while (lo <= hi) {
+                    val mid = (lo + hi) / 2
+                    if (measure(remaining.substring(0, mid)) <= safeHeight) {
+                        best = mid
+                        lo = mid + 1
+                    } else {
+                        hi = mid - 1
                     }
-                    pages.add(item.substring(start, start + best))
-                    start += best
                 }
+                val cut = findCleanBreakIndex(remaining, best)
+                pages.add(remaining.substring(0, cut).trimEnd())
+                remaining = remaining.substring(cut).trimStart('\n')
+                firstChunk = false
             }
         }
     }

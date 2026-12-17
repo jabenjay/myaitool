@@ -1049,8 +1049,53 @@ object NovelReaderManager {
         "${uri.scheme}://${uri.host}/${segs.dropLast(1).joinToString("/")}/"
     }.getOrNull()
 
+    private fun fetchFanqieDirectoryApi(bookId: String, referer: String): List<LegadoTocChapter> {
+        if (bookId.isBlank()) return emptyList()
+        return runCatching {
+            val apiUrl = "https://fanqienovel.com/api/reader/directory/detail?bookId=$bookId"
+            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 12000
+                readTimeout = 12000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                setRequestProperty("Referer", referer.ifBlank { "https://fanqienovel.com/page/$bookId" })
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+            }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val data = JSONObject(body).optJSONObject("data") ?: return emptyList()
+            val vols = data.optJSONArray("chapterListWithVolume") ?: return emptyList()
+            val out = mutableListOf<LegadoTocChapter>()
+            val seen = HashSet<String>()
+            for (vi in 0 until vols.length()) {
+                val vol = vols.optJSONArray(vi) ?: continue
+                for (ci in 0 until vol.length()) {
+                    val it = vol.optJSONObject(ci) ?: continue
+                    val id = it.optString("itemId").trim()
+                    val t = decodeObfuscatedText(it.optString("title")).trim()
+                    if (id.isNotEmpty() && t.isNotEmpty()) {
+                        val u = "https://fanqienovel.com/reader/$id"
+                        if (seen.add(u)) out.add(LegadoTocChapter(title = t, url = u))
+                    }
+                }
+            }
+            normalizeTocAscending(out)
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun fetchToc(tocUrl: String, currentChapterUrl: String = ""): List<LegadoTocChapter> = withContext(Dispatchers.IO) {
         runCatching {
+            val isFanqie = tocUrl.contains("fanqienovel.com", ignoreCase = true) ||
+                currentChapterUrl.contains("fanqienovel.com", ignoreCase = true)
+            if (isFanqie) {
+                val directBookId = Regex("/page/(\\d+)|[?&]bookId=(\\d+)", RegexOption.IGNORE_CASE)
+                    .find("$tocUrl $currentChapterUrl")
+                    ?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
+                if (!directBookId.isNullOrBlank()) {
+                    val apiToc = fetchFanqieDirectoryApi(directBookId, tocUrl)
+                    if (apiToc.isNotEmpty()) return@runCatching apiToc
+                }
+            }
             val conn = (URL(tocUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 12000
                 readTimeout = 12000
@@ -1070,6 +1115,15 @@ object NovelReaderManager {
             val html = String(rawBytes, cs)
             val baseUri = runCatching { URI(tocUrl) }.getOrNull()
 
+            // 0) 番茄小说 HTML 中提取 bookId 并直连官方完整目录 API
+            if (isFanqie) {
+                val htmlBookId = Regex("\"(?:bookId|book_id)\"\\s*:\\s*\"?(\\d{10,})\"?")
+                    .find(html)?.groupValues?.getOrNull(1)
+                if (!htmlBookId.isNullOrBlank()) {
+                    val apiToc = fetchFanqieDirectoryApi(htmlBookId, tocUrl)
+                    if (apiToc.isNotEmpty()) return@runCatching apiToc
+                }
+            }
             // 1) 内嵌 JSON 目录（番茄小说等 SPA）
             val jsonItems = mutableListOf<LegadoTocChapter>()
             val seenJson = HashSet<String>()

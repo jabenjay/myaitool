@@ -1342,8 +1342,23 @@ struct NovelReaderView: View {
         }
     }
 
+    private func findCleanBreakIndex(in chars: [Character], maxLen: Int) -> Int {
+        if maxLen >= chars.count { return chars.count }
+        let hardBreaks: Set<Character> = ["。", "！", "？", "；", "”", "’", "）", "】", ".", "!", "?", ";"]
+        let softBreaks: Set<Character> = ["，", "、", "：", ","]
+        let minHard = max(1, Int(Double(maxLen) * 0.72))
+        for i in stride(from: maxLen, through: minHard, by: -1) {
+            if hardBreaks.contains(chars[i - 1]) { return i }
+        }
+        let minSoft = max(1, Int(Double(maxLen) * 0.80))
+        for i in stride(from: maxLen, through: minSoft, by: -1) {
+            if softBreaks.contains(chars[i - 1]) { return i }
+        }
+        return maxLen
+    }
+
     private func paginateChapter(title: String, paragraphs: [String], fontSize: CGFloat, size: CGSize) -> [String] {
-        let safeHeight = max(120, size.height - 24)
+        let safeHeight = max(120, size.height - 20)
         let style = NSMutableParagraphStyle()
         style.lineSpacing = fontSize * 0.55
         let attrs: [NSAttributedString.Key: Any] = [
@@ -1365,37 +1380,68 @@ struct NovelReaderView: View {
         var pages: [String] = []
         var current = ""
 
-        for item in items {
-            let cand = current.isEmpty ? item : "\(current)\n\n\(item)"
-            if measure(cand) <= safeHeight {
-                current = cand
-            } else {
+        for rawItem in items {
+            var remaining = rawItem
+            var firstChunk = true
+            while !remaining.isEmpty {
+                let sep = current.isEmpty ? "" : (firstChunk ? "\n\n" : "\n")
+                let cand = current.isEmpty ? remaining : "\(current)\(sep)\(remaining)"
+                if measure(cand) <= safeHeight {
+                    current = cand
+                    break
+                }
+
+                let chars = Array(remaining)
                 if !current.isEmpty {
+                    let base = "\(current)\(sep)"
+                    var lo = 1
+                    var hi = chars.count
+                    var fit = 0
+                    while lo <= hi {
+                        let mid = (lo + hi) / 2
+                        if measure(base + String(chars[0..<mid])) <= safeHeight {
+                            fit = mid
+                            lo = mid + 1
+                        } else {
+                            hi = mid - 1
+                        }
+                    }
+                    if fit >= 16 || fit >= chars.count {
+                        let cut = findCleanBreakIndex(in: chars, maxLen: fit)
+                        let part = String(chars[0..<cut]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !part.isEmpty {
+                            current = "\(base)\(part)"
+                        }
+                        pages.append(current)
+                        current = ""
+                        remaining = String(chars[cut..<chars.count]).trimmingCharacters(in: CharacterSet.newlines)
+                        firstChunk = false
+                        continue
+                    }
                     pages.append(current)
                     current = ""
                 }
-                if measure(item) <= safeHeight {
-                    current = item
+
+                if measure(remaining) <= safeHeight {
+                    current = remaining
+                    break
                 } else {
-                    let chars = Array(item)
-                    var start = 0
-                    while start < chars.count {
-                        var lo = 1
-                        var hi = chars.count - start
-                        var best = 1
-                        while lo <= hi {
-                            let mid = (lo + hi) / 2
-                            let sub = String(chars[start..<(start + mid)])
-                            if measure(sub) <= safeHeight {
-                                best = mid
-                                lo = mid + 1
-                            } else {
-                                hi = mid - 1
-                            }
+                    var lo = 1
+                    var hi = chars.count
+                    var best = 1
+                    while lo <= hi {
+                        let mid = (lo + hi) / 2
+                        if measure(String(chars[0..<mid])) <= safeHeight {
+                            best = mid
+                            lo = mid + 1
+                        } else {
+                            hi = mid - 1
                         }
-                        pages.append(String(chars[start..<(start + best)]))
-                        start += best
                     }
+                    let cut = findCleanBreakIndex(in: chars, maxLen: best)
+                    pages.append(String(chars[0..<cut]).trimmingCharacters(in: .whitespacesAndNewlines))
+                    remaining = String(chars[cut..<chars.count]).trimmingCharacters(in: CharacterSet.newlines)
+                    firstChunk = false
                 }
             }
         }
