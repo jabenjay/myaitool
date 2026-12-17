@@ -3931,8 +3931,8 @@ fun BrowserScreen(
                                     }
                                 }
                                 val ok = runCatching {
-                                    val c = if (readyRaw != null && readyRaw.startsWith(""") && readyRaw.endsWith(""")) {
-                                        org.json.JSONObject("{"v":$readyRaw}").getString("v")
+                                    val c = if (readyRaw != null && readyRaw.startsWith("\"") && readyRaw.endsWith("\"")) {
+                                        org.json.JSONObject("{\"v\":$readyRaw}").getString("v")
                                     } else readyRaw.orEmpty()
                                     val o = org.json.JSONObject(c)
                                     val cu = o.optString("u").substringBefore("#").trimEnd('/')
