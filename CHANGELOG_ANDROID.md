@@ -1,8 +1,4 @@
 # Android Changelog
 
-## v380
-- **新增小说阅读模式听书功能**：
-  - 顶部控制栏新增耳机「听书」入口，支持底部悬浮迷你播放条与设置面板。
-  - 内置 3 种预置声音：**说书大师**、**清朗男声**、**温甜女声**，并支持 0.75x–2.0x 多档语速调节。
-  - 支持定时关闭（不定时、15 分钟、30 分钟、60 分钟、听完本章）、上/下一段跳转及章节播完自动续播下一章。
-- **修复编译错误**：修复 `NovelReaderManager.kt` 正则表达式转义字符 `Unsupported escape sequence` 问题。
+## v381
+- **修复听书功能编译错误**：在 `NovelReaderOverlay.kt` 补齐 `rememberUpdatedState`、`DisposableEffect`、`Icons.Rounded.Close` 与 `Button` 导入，并将底部悬浮听书迷你播放条移入根 `Box` 作用域内。

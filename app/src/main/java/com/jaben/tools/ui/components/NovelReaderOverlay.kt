@@ -72,6 +72,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -79,6 +80,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -112,6 +115,7 @@ import com.jaben.tools.data.NovelReaderTheme
 import com.jaben.tools.data.NovelTtsPlayer
 import com.jaben.tools.data.NovelTtsTimerOption
 import com.jaben.tools.data.NovelTtsVoice
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -1071,6 +1075,77 @@ fun NovelReaderOverlay(
                 }
             }
         }
+        if (ttsIsActive && !showControls) {
+            val totalSegs = (chapter.paragraphs.size + if (chapter.title.isNotBlank()) 1 else 0).coerceAtLeast(1)
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                tonalElevation = 6.dp,
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Headphones,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${ttsVoice.label} · ${String.format("%.2g", ttsSpeed)}x",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val timerNote = if (ttsTimerOption.minutes > 0 && ttsRemainingSec > 0) {
+                            " · ${ttsRemainingSec / 60}:${String.format("%02d", ttsRemainingSec % 60)}"
+                        } else if (ttsTimerOption == NovelTtsTimerOption.CHAPTER_END) {
+                            " · 听完本章"
+                        } else ""
+                        Text(
+                            text = "第 ${ttsParagraphIdx + 1}/$totalSegs 段$timerNote",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(
+                        onClick = { if (ttsIsPlaying) ttsPlayer.pause() else ttsPlayer.resume() },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (ttsIsPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (ttsIsPlaying) "暂停" else "播放",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(
+                        onClick = { showTtsSheet = true },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Rounded.Tune, contentDescription = "听书设置", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = { ttsPlayer.stop() },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "停止听书", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+
     }
 
     if (showSettingsDialog) {
@@ -1240,76 +1315,6 @@ fun NovelReaderOverlay(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-
-    if (ttsIsActive && !showControls) {
-        val totalSegs = (chapter.paragraphs.size + if (chapter.title.isNotBlank()) 1 else 0).coerceAtLeast(1)
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            tonalElevation = 6.dp,
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-                .fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    Icons.Rounded.Headphones,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${ttsVoice.label} · ${String.format("%.2g", ttsSpeed)}x",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val timerNote = if (ttsTimerOption.minutes > 0 && ttsRemainingSec > 0) {
-                        " · ${ttsRemainingSec / 60}:${String.format("%02d", ttsRemainingSec % 60)}"
-                    } else if (ttsTimerOption == NovelTtsTimerOption.CHAPTER_END) {
-                        " · 听完本章"
-                    } else ""
-                    Text(
-                        text = "第 ${ttsParagraphIdx + 1}/$totalSegs 段$timerNote",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-                IconButton(
-                    onClick = { if (ttsIsPlaying) ttsPlayer.pause() else ttsPlayer.resume() },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = if (ttsIsPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (ttsIsPlaying) "暂停" else "播放",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-                IconButton(
-                    onClick = { showTtsSheet = true },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(Icons.Rounded.Tune, contentDescription = "听书设置", modifier = Modifier.size(18.dp))
-                }
-                IconButton(
-                    onClick = { ttsPlayer.stop() },
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "停止听书", modifier = Modifier.size(18.dp))
                 }
             }
         }
