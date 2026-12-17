@@ -1041,7 +1041,7 @@ object NovelReaderManager {
             }.getOrDefault("")
 
             val navExclude = Regex("^(首页|主页|书架|登录|注册|返回|上一页|下一页|首页目录|加入书架|投推荐票|开始阅读|最新章节|手机版|电脑版)$")
-            val chapterTitleRe = Regex("(第[\\s\\d零一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\\s+\\d+|^\\d+[\.、\\s]|序章|楔子|番外|引子)")
+            val chapterTitleRe = Regex("(第[\\s\\d零一二三四五六七八九十百千万两]+[章节回卷话]|^Chapter\\s+\\d+|^\\d+[\\\\.、\\s]|序章|楔子|番外|引子)")
 
             val allLinks = mutableListOf<LegadoTocChapter>()
             val seen = HashSet<String>()

@@ -16,6 +16,7 @@
 		998197B811994D599530A981 /* SshRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3179DB5F81BA40FAAF7FAB27 /* Data/SshRepository.swift */; };
 		BA8D610C02344638BE96EC7C /* BrowserDownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A7EEE57C065484BA412309C /* Data/BrowserDownloadManager.swift */; };
 		NRM000010001000100010001 /* NovelReaderManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = NRM000010001000100010002 /* Data/NovelReaderManager.swift */; };
+		NTM000010001000100010001 /* NovelTtsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = NTM000010001000100010002 /* Data/NovelTtsManager.swift */; };
 		LBS000010001000100010001 /* LegadoBookSourceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = LBS000010001000100010002 /* Data/LegadoBookSourceManager.swift */; };
 		TVD000010001000100010001 /* TvBoxDanmakuManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = TVD000010001000100010002 /* Data/TvBoxDanmakuManager.swift */; };
 		TVR000010001000100010001 /* TvBoxRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = TVR000010001000100010002 /* Data/TvBoxRepository.swift */; };
@@ -65,6 +66,7 @@
 		3179DB5F81BA40FAAF7FAB27 /* Data/SshRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SshRepository.swift"; path = "Data/SshRepository.swift"; sourceTree = "<group>"; };
 		6A7EEE57C065484BA412309C /* Data/BrowserDownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserDownloadManager.swift"; path = "Data/BrowserDownloadManager.swift"; sourceTree = "<group>"; };
 		NRM000010001000100010002 /* Data/NovelReaderManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NovelReaderManager.swift"; path = "Data/NovelReaderManager.swift"; sourceTree = "<group>"; };
+		NTM000010001000100010002 /* Data/NovelTtsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NovelTtsManager.swift"; path = "Data/NovelTtsManager.swift"; sourceTree = "<group>"; };
 		LBS000010001000100010002 /* Data/LegadoBookSourceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LegadoBookSourceManager.swift"; path = "Data/LegadoBookSourceManager.swift"; sourceTree = "<group>"; };
 		TVD000010001000100010002 /* Data/TvBoxDanmakuManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TvBoxDanmakuManager.swift"; path = "Data/TvBoxDanmakuManager.swift"; sourceTree = "<group>"; };
 		TVR000010001000100010002 /* Data/TvBoxRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TvBoxRepository.swift"; path = "Data/TvBoxRepository.swift"; sourceTree = "<group>"; };
@@ -152,6 +154,7 @@
 				3179DB5F81BA40FAAF7FAB27,
 				6A7EEE57C065484BA412309C,
 				NRM000010001000100010002,
+				NTM000010001000100010002,
 				LBS000010001000100010002,
 				LRV000010001000100010002,
 				TVD000010001000100010002,
@@ -358,6 +361,7 @@
 				998197B811994D599530A981 /* SshRepository.swift in Sources */,
 				BA8D610C02344638BE96EC7C /* BrowserDownloadManager.swift in Sources */,
 				NRM000010001000100010001 /* NovelReaderManager.swift in Sources */,
+				NTM000010001000100010001 /* NovelTtsManager.swift in Sources */,
 				LBS000010001000100010001 /* LegadoBookSourceManager.swift in Sources */,
 				TVD000010001000100010001 /* TvBoxDanmakuManager.swift in Sources */,
 				TVR000010001000100010001 /* TvBoxRepository.swift in Sources */,

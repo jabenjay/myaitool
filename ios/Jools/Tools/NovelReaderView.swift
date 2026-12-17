@@ -39,6 +39,11 @@ struct NovelReaderView: View {
     @State private var cacheProgressText = ""
     @State private var cacheCountInput = "50"
     @State private var toastText: String?
+    @StateObject private var ttsPlayer = NovelTtsPlayer()
+    @State private var showTtsSheet = false
+    @State private var ttsTimerOption: NovelTtsTimerOption = .none
+    @State private var ttsRemainingSec: Int = 0
+    @State private var ttsCountdownTask: Task<Void, Never>? = nil
 
     init(
         initialBookTitle: String,
@@ -118,12 +123,40 @@ struct NovelReaderView: View {
             isFavorite = NovelReaderManager.shared.isFavorite(bookId: id)
             NovelReaderManager.shared.updateReadingProgress(bookTitle: bookTitle, chapter: chapter)
         }
+        .overlay(alignment: .bottom) {
+            if ttsPlayer.isActive && !showControls {
+                ttsMiniPlayerBar
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+            }
+        }
+        .sheet(isPresented: $showTtsSheet) {
+            ttsSheetView
+        }
         .onAppear {
             if tocList.isEmpty && initialSource == nil && chapter.url.hasPrefix("http") {
                 ensureTocLoaded()
             }
+            ttsPlayer.onChapterFinished = {
+                if ttsTimerOption == .chapterEnd {
+                    ttsPlayer.stop()
+                    toastText = "本章朗读完毕，已定时停止"
+                } else if chapter.nextUrl != nil || onWebViewLoadChapter != nil || !tocList.isEmpty {
+                    loadChapter(url: chapter.nextUrl, direction: "next")
+                } else {
+                    ttsPlayer.stop()
+                    toastText = "已到最后一章，听书结束"
+                }
+            }
+        }
+        .onDisappear {
+            ttsCountdownTask?.cancel()
+            ttsPlayer.stop()
         }
         .onChange(of: chapter.url) { _ in
+            if ttsPlayer.isActive {
+                ttsPlayer.updateChapterAndPlay(chapterTitle: chapter.title, bodyParagraphs: chapter.paragraphs)
+            }
             currentPage = 0
             let id = NovelReaderManager.shared.makeBookId(bookTitle: bookTitle, url: chapter.url)
             isFavorite = NovelReaderManager.shared.isFavorite(bookId: id)
@@ -525,6 +558,17 @@ struct NovelReaderView: View {
                             .font(.system(size: 18))
                     }
                 }
+                Button {
+                    showControls = false
+                    if !ttsPlayer.isActive {
+                        ttsPlayer.start(chapterTitle: chapter.title, bodyParagraphs: chapter.paragraphs)
+                    }
+                    showTtsSheet = true
+                } label: {
+                    Image(systemName: "headphones")
+                        .font(.system(size: 18))
+                        .foregroundColor(ttsPlayer.isActive ? .accentColor : .primary)
+                }
                 Button { cacheCountInput = "50"; showCacheSheet = true } label: {
                     Image(systemName: "arrow.down.circle")
                         .font(.system(size: 18))
@@ -811,6 +855,204 @@ struct NovelReaderView: View {
             }
         }
         .presentationDetents([.height(220)])
+    }
+
+
+    private func startTtsCountdownIfNeeded(_ opt: NovelTtsTimerOption) {
+        ttsCountdownTask?.cancel()
+        ttsTimerOption = opt
+        if opt.minutes > 0 {
+            ttsRemainingSec = opt.minutes * 60
+            ttsCountdownTask = Task {
+                while !Task.isCancelled && ttsRemainingSec > 0 {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { break }
+                    if ttsPlayer.isPlaying {
+                        ttsRemainingSec -= 1
+                        if ttsRemainingSec <= 0 {
+                            ttsPlayer.stop()
+                            toastText = "听书定时已到，已停止播放"
+                            break
+                        }
+                    }
+                }
+            }
+        } else {
+            ttsRemainingSec = 0
+        }
+    }
+
+    private var ttsMiniPlayerBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "headphones")
+                .font(.system(size: 16))
+                .foregroundColor(.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(ttsPlayer.selectedVoice.label) · \(String(format: "%.2g", ttsPlayer.speedMultiplier))x")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                let timerNote: String = {
+                    if ttsTimerOption.minutes > 0 && ttsRemainingSec > 0 {
+                        return " · \(ttsRemainingSec / 60):\(String(format: "%02d", ttsRemainingSec % 60))"
+                    } else if ttsTimerOption == .chapterEnd {
+                        return " · 听完本章"
+                    }
+                    return ""
+                }()
+                Text("第 \(ttsPlayer.currentParagraphIndex + 1)/\(max(1, ttsPlayer.totalParagraphs)) 段\(timerNote)")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button {
+                if ttsPlayer.isPlaying { ttsPlayer.pause() } else { ttsPlayer.resume() }
+            } label: {
+                Image(systemName: ttsPlayer.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 17))
+                    .foregroundColor(.accentColor)
+            }
+            Button { showTtsSheet = true } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 16))
+            }
+            Button { ttsPlayer.stop() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 22))
+        .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
+    }
+
+    private var ttsSheetView: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("\(chapter.title) · 第 \(ttsPlayer.currentParagraphIndex + 1)/\(max(1, ttsPlayer.totalParagraphs)) 段")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+
+                    Text("预置声音")
+                        .font(.system(size: 14, weight: .semibold))
+                    HStack(spacing: 8) {
+                        ForEach(NovelTtsVoice.allCases, id: \.rawValue) { voice in
+                            let selected = ttsPlayer.selectedVoice == voice
+                            Button {
+                                ttsPlayer.setVoice(voice)
+                                if !ttsPlayer.isActive {
+                                    ttsPlayer.start(chapterTitle: chapter.title, bodyParagraphs: chapter.paragraphs)
+                                }
+                            } label: {
+                                VStack(spacing: 4) {
+                                    Text(voice.label)
+                                        .font(.system(size: 13, weight: selected ? .bold : .medium))
+                                        .lineLimit(1)
+                                    Text(voice.subtitle)
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .padding(.horizontal, 6)
+                                .background(selected ? Color.accentColor.opacity(0.16) : Color(.secondarySystemGroupedBackground))
+                                .foregroundColor(selected ? .accentColor : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Text("语速")
+                        .font(.system(size: 14, weight: .semibold))
+                    HStack(spacing: 8) {
+                        ForEach([Float(0.75), 1.0, 1.25, 1.5, 2.0], id: \.self) { sp in
+                            let selected = abs(ttsPlayer.speedMultiplier - sp) < 0.05
+                            Button {
+                                ttsPlayer.setSpeed(sp)
+                            } label: {
+                                Text("\(String(format: "%.2g", sp))x")
+                                    .font(.system(size: 13, weight: selected ? .bold : .medium))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(selected ? Color.accentColor.opacity(0.16) : Color(.secondarySystemGroupedBackground))
+                                    .foregroundColor(selected ? .accentColor : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Text("定时关闭")
+                        .font(.system(size: 14, weight: .semibold))
+                    HStack(spacing: 6) {
+                        ForEach(NovelTtsTimerOption.allCases, id: \.rawValue) { opt in
+                            let selected = ttsTimerOption == opt
+                            Button {
+                                startTtsCountdownIfNeeded(opt)
+                            } label: {
+                                Text(opt.rawValue)
+                                    .font(.system(size: 11.5, weight: selected ? .bold : .regular))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(selected ? Color.accentColor.opacity(0.16) : Color(.secondarySystemGroupedBackground))
+                                    .foregroundColor(selected ? .accentColor : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(spacing: 20) {
+                        Button { ttsPlayer.skipParagraph(delta: -1) } label: {
+                            Image(systemName: "backward.fill")
+                                .font(.system(size: 18))
+                        }
+                        Spacer()
+                        Button {
+                            if ttsPlayer.isPlaying { ttsPlayer.pause() }
+                            else if ttsPlayer.isActive { ttsPlayer.resume() }
+                            else { ttsPlayer.start(chapterTitle: chapter.title, bodyParagraphs: chapter.paragraphs) }
+                        } label: {
+                            Label(ttsPlayer.isPlaying ? "暂停朗读" : "继续朗读", systemImage: ttsPlayer.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 10)
+                                .background(Color.accentColor)
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                        }
+                        Spacer()
+                        Button { ttsPlayer.skipParagraph(delta: 1) } label: {
+                            Image(systemName: "forward.fill")
+                                .font(.system(size: 18))
+                        }
+                        Button("停止") {
+                            ttsPlayer.stop()
+                            showTtsSheet = false
+                        }
+                        .foregroundColor(.red)
+                    }
+                    .padding(.top, 8)
+                }
+                .padding()
+            }
+            .navigationTitle("听书朗读")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("收起") { showTtsSheet = false }
+                }
+            }
+        }
     }
 
     private func paginateChapter(title: String, paragraphs: [String], fontSize: CGFloat, size: CGSize) -> [String] {

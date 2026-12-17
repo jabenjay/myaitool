@@ -109,6 +109,15 @@ import com.jaben.tools.data.NovelChapterData
 import com.jaben.tools.data.NovelPageTurnMode
 import com.jaben.tools.data.NovelReaderManager
 import com.jaben.tools.data.NovelReaderTheme
+import com.jaben.tools.data.NovelTtsPlayer
+import com.jaben.tools.data.NovelTtsTimerOption
+import com.jaben.tools.data.NovelTtsVoice
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Tune
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -156,6 +165,17 @@ fun NovelReaderOverlay(
     var showCacheDialog by remember { mutableStateOf(false) }
     var isCaching by remember { mutableStateOf(false) }
     var cacheProgressText by remember { mutableStateOf("") }
+
+    var ttsIsPlaying by remember { mutableStateOf(false) }
+    var ttsIsActive by remember { mutableStateOf(false) }
+    var ttsParagraphIdx by remember { mutableIntStateOf(0) }
+    var ttsVoice by remember { mutableStateOf(NovelTtsPlayer.getSavedVoice(context)) }
+    var ttsSpeed by remember { mutableFloatStateOf(NovelTtsPlayer.getSavedSpeed(context)) }
+    var ttsTimerOption by remember { mutableStateOf(NovelTtsTimerOption.NONE) }
+    var ttsRemainingSec by remember { mutableIntStateOf(0) }
+    var showTtsSheet by remember { mutableStateOf(false) }
+    val latestChapter by rememberUpdatedState(chapter)
+    val latestTimerOption by rememberUpdatedState(ttsTimerOption)
 
     fun normalizeChapterUrl(u: String?): String {
         if (u.isNullOrBlank()) return ""
@@ -340,6 +360,58 @@ fun NovelReaderOverlay(
             } else {
                 isLoadingChapter = false
                 Toast.makeText(context, "加载章节失败，请检查网络或返回原网页", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val ttsPlayer = remember {
+        NovelTtsPlayer(
+            context = context,
+            onParagraphChanged = { idx -> ttsParagraphIdx = idx },
+            onChapterFinished = {
+                if (latestTimerOption == NovelTtsTimerOption.CHAPTER_END) {
+                    ttsIsPlaying = false
+                    ttsIsActive = false
+                    Toast.makeText(context, "本章朗读完毕，已定时停止", Toast.LENGTH_SHORT).show()
+                } else {
+                    val cur = latestChapter
+                    if (!cur.nextUrl.isNullOrBlank() || onWebViewLoadChapter != null || tocList.isNotEmpty()) {
+                        loadChapterByUrl(cur.nextUrl, direction = "next")
+                    } else {
+                        ttsIsPlaying = false
+                        ttsIsActive = false
+                        Toast.makeText(context, "已到最后一章，听书结束", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onStateChanged = { playing, active ->
+                ttsIsPlaying = playing
+                ttsIsActive = active
+            },
+            onError = { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { ttsPlayer.release() }
+    }
+
+    LaunchedEffect(chapter.url) {
+        if (ttsIsActive) {
+            ttsPlayer.updateChapterAndPlay(chapter.title, chapter.paragraphs)
+        }
+    }
+
+    LaunchedEffect(ttsIsPlaying, ttsTimerOption, ttsRemainingSec) {
+        if (ttsIsPlaying && ttsTimerOption.minutes > 0 && ttsRemainingSec > 0) {
+            kotlinx.coroutines.delay(1000L)
+            val next = ttsRemainingSec - 1
+            ttsRemainingSec = next
+            if (next <= 0) {
+                ttsPlayer.stop()
+                Toast.makeText(context, "听书定时已到，已停止播放", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -807,6 +879,19 @@ fun NovelReaderOverlay(
                             Icon(Icons.Rounded.Public, contentDescription = "返回原网页")
                         }
                     }
+                    IconButton(onClick = {
+                        showControls = false
+                        if (!ttsIsActive) {
+                            ttsPlayer.start(chapter.title, chapter.paragraphs)
+                        }
+                        showTtsSheet = true
+                    }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Headphones,
+                            contentDescription = "听书",
+                            tint = if (ttsIsActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     IconButton(onClick = { showCacheDialog = true }) {
                         Icon(Icons.Rounded.Download, contentDescription = "缓存小说")
                     }
@@ -1154,6 +1239,250 @@ fun NovelReaderOverlay(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    if (ttsIsActive && !showControls) {
+        val totalSegs = (chapter.paragraphs.size + if (chapter.title.isNotBlank()) 1 else 0).coerceAtLeast(1)
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Headphones,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${ttsVoice.label} · ${String.format("%.2g", ttsSpeed)}x",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val timerNote = if (ttsTimerOption.minutes > 0 && ttsRemainingSec > 0) {
+                        " · ${ttsRemainingSec / 60}:${String.format("%02d", ttsRemainingSec % 60)}"
+                    } else if (ttsTimerOption == NovelTtsTimerOption.CHAPTER_END) {
+                        " · 听完本章"
+                    } else ""
+                    Text(
+                        text = "第 ${ttsParagraphIdx + 1}/$totalSegs 段$timerNote",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+                IconButton(
+                    onClick = { if (ttsIsPlaying) ttsPlayer.pause() else ttsPlayer.resume() },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = if (ttsIsPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (ttsIsPlaying) "暂停" else "播放",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(
+                    onClick = { showTtsSheet = true },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = "听书设置", modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { ttsPlayer.stop() },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "停止听书", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+
+    if (showTtsSheet) {
+        val totalSegs = (chapter.paragraphs.size + if (chapter.title.isNotBlank()) 1 else 0).coerceAtLeast(1)
+        ModalBottomSheet(onDismissRequest = { showTtsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("听书朗读", fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(
+                            text = "${chapter.title} · 第 ${ttsParagraphIdx + 1}/$totalSegs 段",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(onClick = { showTtsSheet = false }) { Text("收起", maxLines = 1) }
+                }
+
+                // 预置声音
+                Text("预置声音", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    NovelTtsVoice.entries.forEach { voice ->
+                        val selected = ttsVoice == voice
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    ttsVoice = voice
+                                    ttsPlayer.setVoice(voice)
+                                    if (!ttsIsActive) ttsPlayer.start(chapter.title, chapter.paragraphs)
+                                }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = voice.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = voice.subtitle,
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 语速
+                Text("语速", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
+                        val selected = abs(ttsSpeed - sp) < 0.05f
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    ttsSpeed = sp
+                                    ttsPlayer.setSpeed(sp)
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                Text(
+                                    text = "${String.format("%.2g", sp)}x",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 定时关闭
+                Text("定时关闭", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    NovelTtsTimerOption.entries.forEach { opt ->
+                        val selected = ttsTimerOption == opt
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    ttsTimerOption = opt
+                                    ttsRemainingSec = if (opt.minutes > 0) opt.minutes * 60 else 0
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                Text(
+                                    text = opt.label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 播放控制
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { ttsPlayer.skipParagraph(-1) }) {
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一段")
+                    }
+                    Button(
+                        onClick = {
+                            if (ttsIsPlaying) ttsPlayer.pause()
+                            else if (ttsIsActive) ttsPlayer.resume()
+                            else ttsPlayer.start(chapter.title, chapter.paragraphs)
+                        },
+                        shape = RoundedCornerShape(22.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (ttsIsPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (ttsIsPlaying) "暂停朗读" else "继续朗读", maxLines = 1)
+                    }
+                    IconButton(onClick = { ttsPlayer.skipParagraph(1) }) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "下一段")
+                    }
+                    TextButton(onClick = {
+                        ttsPlayer.stop()
+                        showTtsSheet = false
+                    }) {
+                        Text("停止", color = MaterialTheme.colorScheme.error, maxLines = 1)
                     }
                 }
             }
