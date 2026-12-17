@@ -844,6 +844,30 @@ final class NovelReaderManager {
         return NovelChapterData(url: baseUrl, title: decodeObfuscatedText(title), paragraphs: paras, prevUrl: prevUrl, nextUrl: nextUrl, tocUrl: tocUrl)
     }
 
+    func extractChapterNumber(from title: String) -> Int? {
+        guard let re = try? NSRegularExpression(pattern: "第\\s*(\\d+)\\s*[章节回卷话]|^Chapter\\s+(\\d+)|^(\\d+)[.、\\s]", options: [.caseInsensitive]),
+              let m = re.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)) else {
+            return nil
+        }
+        for i in 1...3 {
+            let r = m.range(at: i)
+            if r.location != NSNotFound, let sr = Range(r, in: title), let val = Int(title[sr]) {
+                return val
+            }
+        }
+        return nil
+    }
+
+    func normalizeTocAscending(_ list: [LegadoTocChapter]) -> [LegadoTocChapter] {
+        guard list.count >= 2 else { return list }
+        let firstNum = list.prefix(5).compactMap { extractChapterNumber(from: $0.title) }.first
+        let lastNum = list.suffix(5).reversed().compactMap { extractChapterNumber(from: $0.title) }.first
+        if let f = firstNum, let l = lastNum, f > l {
+            return list.reversed()
+        }
+        return list
+    }
+
     func deriveParentTocUrl(chapterUrl: String) -> String? {
         guard let url = URL(string: chapterUrl), let scheme = url.scheme, let host = url.host else { return nil }
         let segs = url.path.split(separator: "/").map(String.init)
@@ -876,7 +900,7 @@ final class NovelReaderManager {
                     items.append(LegadoTocChapter(title: t, url: u))
                 }
             }
-            if items.count >= 3 { return items }
+            if items.count >= 3 { return normalizeTocAscending(items) }
         }
 
         let tocPats = [
@@ -908,7 +932,7 @@ final class NovelReaderManager {
                 allLinks.append(LegadoTocChapter(title: title, url: resolved))
             }
         }
-        if scopeHtml.count >= 200 && allLinks.count >= 3 { return allLinks }
+        if scopeHtml.count >= 200 && allLinks.count >= 3 { return normalizeTocAscending(allLinks) }
         let chapPrefix: String = {
             guard let cu = URL(string: currentChapterUrl) else { return "" }
             let segs = cu.path.split(separator: "/").map(String.init)
@@ -918,7 +942,7 @@ final class NovelReaderManager {
             item.title.contains("章") || item.title.contains("节") || item.title.contains("回") ||
             (!chapPrefix.isEmpty && item.url.contains(chapPrefix) && item.url != tocUrl)
         }
-        return filtered.count >= 3 ? filtered : allLinks
+        return normalizeTocAscending(filtered.count >= 3 ? filtered : allLinks)
     }
 
     private func firstCapture(in text: String, pattern: String) -> String? {

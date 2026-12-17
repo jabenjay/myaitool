@@ -29,6 +29,7 @@ struct NovelReaderView: View {
     @State private var isFavorite = false
 
     @State private var tocList: [LegadoTocChapter]
+    @State private var tocAscending: Bool = true
     @State private var isLoadingToc = false
     @State private var showTocSheet = false
     @State private var expandedTocGroups: Set<Int> = []
@@ -67,7 +68,7 @@ struct NovelReaderView: View {
         self.onOpenBookshelf = onOpenBookshelf
         _bookTitle = State(initialValue: initialBookTitle)
         _chapter = State(initialValue: initialChapter)
-        _tocList = State(initialValue: initialToc)
+        _tocList = State(initialValue: NovelReaderManager.shared.normalizeTocAscending(initialToc))
     }
 
     var body: some View {
@@ -405,7 +406,7 @@ struct NovelReaderView: View {
             if loaded.isEmpty, let wvTocLoader = onWebViewLoadToc {
                 wvTocLoader(candidates.first) { wvToc in
                     if !wvToc.isEmpty {
-                        tocList = wvToc
+                        tocList = NovelReaderManager.shared.normalizeTocAscending(wvToc)
                         chapter = applyTocNeighbors(chapter, list: wvToc)
                     }
                     isLoadingToc = false
@@ -413,7 +414,7 @@ struct NovelReaderView: View {
                 return
             }
             if !loaded.isEmpty {
-                tocList = loaded
+                tocList = NovelReaderManager.shared.normalizeTocAscending(loaded)
                 chapter = applyTocNeighbors(chapter, list: loaded)
             }
             isLoadingToc = false
@@ -432,7 +433,7 @@ struct NovelReaderView: View {
                 isLoadingChapter = true
                 wvLoader(nil, dir) { wvCh, wvToc in
                     isLoadingChapter = false
-                    if !wvToc.isEmpty && tocList.isEmpty { tocList = wvToc }
+                    if !wvToc.isEmpty && tocList.isEmpty { tocList = NovelReaderManager.shared.normalizeTocAscending(wvToc) }
                     if let ch = wvCh, ch.url != chapter.url {
                         chapter = applyTocNeighbors(ch, list: tocList)
                     } else {
@@ -482,7 +483,7 @@ struct NovelReaderView: View {
             } else if let wvLoader = onWebViewLoadChapter {
                 wvLoader(target, direction) { wvCh, wvToc in
                     isLoadingChapter = false
-                    if !wvToc.isEmpty && tocList.isEmpty { tocList = wvToc }
+                    if !wvToc.isEmpty && tocList.isEmpty { tocList = NovelReaderManager.shared.normalizeTocAscending(wvToc) }
                     if let ch = wvCh {
                         let merged = NovelChapterData(
                             url: ch.url,
@@ -733,11 +734,12 @@ struct NovelReaderView: View {
                         }
                     }
                 } else {
-                    let groupCount = (tocList.count + 99) / 100
+                    let displayToc = tocAscending ? tocList : Array(tocList.reversed())
+                    let groupCount = (displayToc.count + 99) / 100
                     List {
                         ForEach(0..<groupCount, id: \.self) { gIdx in
                             let start = gIdx * 100
-                            let end = min(tocList.count, start + 100)
+                            let end = min(displayToc.count, start + 100)
                             let isExp = expandedTocGroups.contains(gIdx)
                             Button {
                                 if isExp { expandedTocGroups.remove(gIdx) }
@@ -755,7 +757,7 @@ struct NovelReaderView: View {
                             }
                             if isExp {
                                 ForEach(start..<end, id: \.self) { idx in
-                                    let item = tocList[idx]
+                                    let item = displayToc[idx]
                                     let isCur = item.url == chapter.url
                                     Button {
                                         showTocSheet = false
@@ -779,6 +781,12 @@ struct NovelReaderView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { showTocSheet = false }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(tocAscending ? "正序 ↑↓" : "倒序 ↓↑") {
+                        tocAscending.toggle()
+                        expandedTocGroups = [0]
+                    }
                 }
             }
         }

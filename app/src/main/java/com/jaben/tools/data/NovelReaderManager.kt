@@ -978,6 +978,21 @@ object NovelReaderManager {
         )
     }
 
+    fun extractChapterNumber(title: String): Int? {
+        val m = Regex("第\\s*(\\d+)\\s*[章节回卷话]|^Chapter\\s+(\\d+)|^(\\d+)[.、\\s]", RegexOption.IGNORE_CASE).find(title)
+        val numStr = m?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
+        return numStr?.toIntOrNull()
+    }
+
+    fun normalizeTocAscending(list: List<LegadoTocChapter>): List<LegadoTocChapter> {
+        if (list.size < 2) return list
+        val firstNum = list.take(5).firstNotNullOfOrNull { extractChapterNumber(it.title) }
+        val lastNum = list.takeLast(5).reversed().firstNotNullOfOrNull { extractChapterNumber(it.title) }
+        return if (firstNum != null && lastNum != null && firstNum > lastNum) {
+            list.reversed()
+        } else list
+    }
+
     fun deriveParentTocUrl(chapterUrl: String): String? = runCatching {
         val uri = URI(chapterUrl)
         val path = uri.path ?: return null
@@ -1019,7 +1034,7 @@ object NovelReaderManager {
                     if (seenJson.add(u)) jsonItems.add(LegadoTocChapter(title = t, url = u))
                 }
             }
-            if (jsonItems.size >= 3) return@runCatching jsonItems
+            if (jsonItems.size >= 3) return@runCatching normalizeTocAscending(jsonItems)
 
             // 2) 优先提取常见目录容器
             val tocContainerPatterns = listOf(
@@ -1056,13 +1071,13 @@ object NovelReaderManager {
             }
 
             if (scopeHtml.length >= 200 && allLinks.size >= 3) {
-                return@runCatching allLinks
+                return@runCatching normalizeTocAscending(allLinks)
             }
             val filtered = allLinks.filter { item ->
                 chapterTitleRe.containsMatchIn(item.title) ||
                     (chapterPrefix.isNotEmpty() && item.url.contains(chapterPrefix) && item.url != tocUrl)
             }
-            if (filtered.size >= 3) filtered else allLinks
+            normalizeTocAscending(if (filtered.size >= 3) filtered else allLinks)
         }.getOrDefault(emptyList())
     }
 

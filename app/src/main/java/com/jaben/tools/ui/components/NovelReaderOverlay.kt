@@ -163,7 +163,8 @@ fun NovelReaderOverlay(
         )
     }
 
-    var tocList by remember(initialToc) { mutableStateOf(initialToc) }
+    var tocList by remember(initialToc) { mutableStateOf(NovelReaderManager.normalizeTocAscending(initialToc)) }
+    var tocAscending by remember { mutableStateOf(true) }
     var isLoadingToc by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showCacheDialog by remember { mutableStateOf(false) }
@@ -251,7 +252,7 @@ fun NovelReaderOverlay(
             if (loaded.isEmpty() && onWebViewLoadToc != null) {
                 onWebViewLoadToc.invoke(candidateTocUrls.firstOrNull()) { wvToc ->
                     if (wvToc.isNotEmpty()) {
-                        tocList = wvToc
+                        tocList = NovelReaderManager.normalizeTocAscending(wvToc)
                         chapter = applyTocNeighbors(chapter, wvToc)
                     }
                     isLoadingToc = false
@@ -259,7 +260,7 @@ fun NovelReaderOverlay(
                 return@launch
             }
             if (loaded.isNotEmpty()) {
-                tocList = loaded
+                tocList = NovelReaderManager.normalizeTocAscending(loaded)
                 chapter = applyTocNeighbors(chapter, loaded)
             }
             isLoadingToc = false
@@ -290,7 +291,7 @@ fun NovelReaderOverlay(
                 isLoadingChapter = true
                 onWebViewLoadChapter.invoke(null, direction) { wvCh, wvToc ->
                     isLoadingChapter = false
-                    if (wvToc.isNotEmpty() && tocList.isEmpty()) tocList = wvToc
+                    if (wvToc.isNotEmpty() && tocList.isEmpty()) tocList = NovelReaderManager.normalizeTocAscending(wvToc)
                     if (wvCh != null && wvCh.url != chapter.url) {
                         chapter = applyTocNeighbors(wvCh, tocList)
                     } else {
@@ -346,7 +347,7 @@ fun NovelReaderOverlay(
             } else if (onWebViewLoadChapter != null) {
                 onWebViewLoadChapter.invoke(resolvedTarget, direction) { wvCh, wvToc ->
                     isLoadingChapter = false
-                    if (wvToc.isNotEmpty() && tocList.isEmpty()) tocList = wvToc
+                    if (wvToc.isNotEmpty() && tocList.isEmpty()) tocList = NovelReaderManager.normalizeTocAscending(wvToc)
                     if (wvCh != null) {
                         chapter = applyTocNeighbors(
                             wvCh.copy(
@@ -1206,7 +1207,14 @@ fun NovelReaderOverlay(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { showTocSheet = false }) { Text("关闭") }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TextButton(onClick = { tocAscending = !tocAscending }) {
+                            Text(if (tocAscending) "正序 ↑↓" else "倒序 ↓↑", maxLines = 1)
+                        }
+                        TextButton(onClick = { showTocSheet = false }) {
+                            Text("关闭", maxLines = 1)
+                        }
+                    }
                 }
                 if (isLoadingToc) {
                     Box(
@@ -1242,12 +1250,15 @@ fun NovelReaderOverlay(
                         }
                     }
                 } else {
-                    val curIdx = findTocIndex(tocList, chapter.url).coerceAtLeast(0)
+                    val displayToc = remember(tocList, tocAscending) {
+                        if (tocAscending) tocList else tocList.reversed()
+                    }
+                    val curIdx = findTocIndex(displayToc, chapter.url).coerceAtLeast(0)
                     val curGroup = curIdx / 100
-                    var expandedGroups by remember(chapter.url, tocList.size) {
+                    var expandedGroups by remember(chapter.url, displayToc.size, tocAscending) {
                         mutableStateOf(setOf(curGroup))
                     }
-                    val groupCount = (tocList.size + 99) / 100
+                    val groupCount = (displayToc.size + 99) / 100
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1256,7 +1267,7 @@ fun NovelReaderOverlay(
                     ) {
                         for (gIdx in 0 until groupCount) {
                             val start = gIdx * 100
-                            val end = minOf(tocList.size, start + 100)
+                            val end = minOf(displayToc.size, start + 100)
                             val isExpanded = gIdx in expandedGroups
                             item(key = "reader_toc_group_$gIdx") {
                                 Surface(
@@ -1289,7 +1300,7 @@ fun NovelReaderOverlay(
                             if (isExpanded) {
                                 items(end - start, key = { offset -> "reader_toc_ch_${start + offset}" }) { offset ->
                                     val idx = start + offset
-                                    val item = tocList[idx]
+                                    val item = displayToc[idx]
                                     val isCur = item.url == chapter.url || normalizeChapterUrl(item.url) == normalizeChapterUrl(chapter.url)
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),

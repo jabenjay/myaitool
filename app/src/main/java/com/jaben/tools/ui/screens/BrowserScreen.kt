@@ -3952,8 +3952,28 @@ fun BrowserScreen(
                                 return JSON.stringify(out);
                             })();
                         """.trimIndent()
-                        for (attempt in 0 until 8) {
-                            kotlinx.coroutines.delay(if (attempt == 0) 700L else 500L)
+                        val clickLoadMoreJs = """
+                            (function() {
+                                var re = /(查看更多|加载更多|展开全部|显示更多|展开更多|查看全部|展开目录|加载全部|剩余章节|更多章节)/;
+                                var els = document.querySelectorAll('a, button, [role="button"], div, span, p');
+                                for (var i = els.length - 1; i >= 0; i--) {
+                                    var el = els[i];
+                                    if (el.children.length > 2) continue;
+                                    var rect = el.getBoundingClientRect();
+                                    if (rect.width === 0 || rect.height === 0) continue;
+                                    var t = (el.innerText || el.textContent || '').replace(/\s+/g, '').trim();
+                                    if (t.length >= 2 && t.length <= 16 && re.test(t) && !/(APP|下载|打开|客户端|登录|注册)/.test(t)) {
+                                        el.scrollIntoView({ block: 'center' });
+                                        el.click();
+                                        return 'clicked:' + t;
+                                    }
+                                }
+                                return 'none';
+                            })();
+                        """.trimIndent()
+                        var stableRounds = 0
+                        for (attempt in 0 until 20) {
+                            kotlinx.coroutines.delay(if (attempt == 0) 700L else 550L)
                             val raw = kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
                                 wv.evaluateJavascript(extractTocJs) { res ->
                                     if (cont.isActive) cont.resume(res) {}
@@ -3975,11 +3995,22 @@ fun BrowserScreen(
                                     }
                                 }
                             }.getOrDefault(emptyList())
-                            if (parsed.size >= 3) {
-                                found = parsed
-                                break
+                            val grew = parsed.size > found.size
+                            if (parsed.size >= found.size) found = parsed
+                            val clickedMore = kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
+                                wv.evaluateJavascript(clickLoadMoreJs) { res ->
+                                    if (cont.isActive) cont.resume(res) {}
+                                }
+                            } ?: ""
+                            val hasMoreBtn = clickedMore.contains("clicked:")
+                            if (!hasMoreBtn && found.size >= 3) {
+                                stableRounds++
+                                if (stableRounds >= 2) break
+                            } else if (grew) {
+                                stableRounds = 0
                             }
                         }
+                        found = NovelReaderManager.normalizeTocAscending(found)
                         if (found.isNotEmpty()) activeNovelToc = found
                         onResult(found)
                     }

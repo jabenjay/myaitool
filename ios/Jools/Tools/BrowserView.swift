@@ -940,29 +940,61 @@ struct BrowserView: View {
                             return JSON.stringify(out);
                         })();
                         """#
+                        let clickLoadMoreJs = #"""
+                        (function() {
+                            var re = /(查看更多|加载更多|展开全部|显示更多|展开更多|查看全部|展开目录|加载全部|剩余章节|更多章节)/;
+                            var els = document.querySelectorAll('a, button, [role="button"], div, span, p');
+                            for (var i = els.length - 1; i >= 0; i--) {
+                                var el = els[i];
+                                if (el.children.length > 2) continue;
+                                var rect = el.getBoundingClientRect();
+                                if (rect.width === 0 || rect.height === 0) continue;
+                                var t = (el.innerText || el.textContent || '').replace(/\s+/g, '').trim();
+                                if (t.length >= 2 && t.length <= 16 && re.test(t) && !/(APP|下载|打开|客户端|登录|注册)/.test(t)) {
+                                    el.scrollIntoView({ block: 'center' });
+                                    el.click();
+                                    return 'clicked:' + t;
+                                }
+                            }
+                            return 'none';
+                        })();
+                        """#
                         var found: [LegadoTocChapter] = []
-                        for attempt in 0..<8 {
-                            try? await Task.sleep(nanoseconds: attempt == 0 ? 700_000_000 : 500_000_000)
+                        var stableRounds = 0
+                        for attempt in 0..<20 {
+                            try? await Task.sleep(nanoseconds: attempt == 0 ? 700_000_000 : 550_000_000)
                             let raw: String? = await withCheckedContinuation { cont in
                                 wv.evaluateJavaScript(extractTocJs) { res, _ in
                                     cont.resume(returning: res as? String)
                                 }
                             }
+                            var parsed: [LegadoTocChapter] = []
                             if let raw = raw,
                                let data = raw.data(using: .utf8),
                                let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                                let parsed: [LegadoTocChapter] = arr.compactMap { o in
+                                parsed = arr.compactMap { o in
                                     let t = NovelReaderManager.shared.decodeObfuscatedText((o["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                                     let u = ((o["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                                     guard !t.isEmpty, u.hasPrefix("http") else { return nil }
                                     return LegadoTocChapter(title: t, url: u)
                                 }
-                                if parsed.count >= 3 {
-                                    found = parsed
-                                    break
+                            }
+                            let grew = parsed.count > found.count
+                            if parsed.count >= found.count { found = parsed }
+                            let clickedMore: String = await withCheckedContinuation { cont in
+                                wv.evaluateJavaScript(clickLoadMoreJs) { res, _ in
+                                    cont.resume(returning: (res as? String) ?? "")
                                 }
                             }
+                            let hasMoreBtn = clickedMore.contains("clicked:")
+                            if !hasMoreBtn && found.count >= 3 {
+                                stableRounds += 1
+                                if stableRounds >= 2 { break }
+                            } else if grew {
+                                stableRounds = 0
+                            }
                         }
+                        found = NovelReaderManager.shared.normalizeTocAscending(found)
                         if !found.isEmpty { activeNovelToc = found }
                         onResult(found)
                     }
