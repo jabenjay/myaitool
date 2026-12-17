@@ -37,7 +37,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -95,7 +98,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,7 +119,9 @@ import com.jaben.tools.data.NovelChapterData
 import com.jaben.tools.data.NovelPageTurnMode
 import com.jaben.tools.data.NovelReaderManager
 import com.jaben.tools.data.NovelReaderTheme
+import com.jaben.tools.data.NovelTtsEngineMode
 import com.jaben.tools.data.NovelTtsPlayer
+import com.jaben.tools.data.NovelTtsSystemVoice
 import com.jaben.tools.data.NovelTtsTimerOption
 import com.jaben.tools.data.NovelTtsVoice
 import androidx.compose.material.icons.rounded.Close
@@ -174,7 +183,15 @@ fun NovelReaderOverlay(
     var ttsIsPlaying by remember { mutableStateOf(false) }
     var ttsIsActive by remember { mutableStateOf(false) }
     var ttsParagraphIdx by remember { mutableIntStateOf(0) }
+    var ttsEngineMode by remember { mutableStateOf(NovelTtsPlayer.getSavedEngineMode(context)) }
+    var ttsCustomApiUrl by remember { mutableStateOf(NovelTtsPlayer.getSavedCustomApiUrl(context)) }
+    var ttsCustomApiKey by remember { mutableStateOf(NovelTtsPlayer.getSavedCustomApiKey(context)) }
+    var showCustomTtsApi by remember { mutableStateOf(false) }
     var ttsVoice by remember { mutableStateOf(NovelTtsPlayer.getSavedVoice(context)) }
+    var ttsCustomVoice by remember { mutableStateOf(NovelTtsPlayer.getSavedCustomVoice(context)) }
+    var ttsSystemVoices by remember { mutableStateOf<List<NovelTtsSystemVoice>>(emptyList()) }
+    var ttsUsingMaleFallback by remember { mutableStateOf(false) }
+    var ttsActiveVoiceLabel by remember { mutableStateOf("系统默认") }
     var ttsSpeed by remember { mutableFloatStateOf(NovelTtsPlayer.getSavedSpeed(context)) }
     var ttsTimerOption by remember { mutableStateOf(NovelTtsTimerOption.NONE) }
     var ttsRemainingSec by remember { mutableIntStateOf(0) }
@@ -395,6 +412,11 @@ fun NovelReaderOverlay(
             },
             onError = { msg ->
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+            onVoicesUpdated = { voices, usingFallback, activeLabel ->
+                ttsSystemVoices = voices
+                ttsUsingMaleFallback = usingFallback
+                ttsActiveVoiceLabel = activeLabel
             }
         )
     }
@@ -407,6 +429,10 @@ fun NovelReaderOverlay(
         if (ttsIsActive) {
             ttsPlayer.updateChapterAndPlay(chapter.title, chapter.paragraphs)
         }
+    }
+
+    LaunchedEffect(showTtsSheet) {
+        if (showTtsSheet) ttsPlayer.refreshVoices()
     }
 
     LaunchedEffect(ttsIsPlaying, ttsTimerOption, ttsRemainingSec) {
@@ -424,6 +450,14 @@ fun NovelReaderOverlay(
     val bgColor = Color(readerTheme.bgColor)
     val fgColor = Color(readerTheme.textColor)
     val subColor = Color(readerTheme.secondaryTextColor)
+    val ttsHighlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+    val hasChapterTitle = chapter.title.isNotBlank()
+    val ttsTitleOffset = if (hasChapterTitle) 1 else 0
+    val activeTtsSegment: String? = remember(ttsIsActive, ttsParagraphIdx, chapter.title, chapter.paragraphs) {
+        if (!ttsIsActive) null
+        else if (hasChapterTitle && ttsParagraphIdx == 0) chapter.title
+        else chapter.paragraphs.getOrNull(ttsParagraphIdx - ttsTitleOffset)
+    }
 
     Box(
         modifier = Modifier
@@ -500,6 +534,13 @@ fun NovelReaderOverlay(
                     NovelPageTurnMode.VERTICAL -> {
                         val listState = rememberLazyListState()
                         LaunchedEffect(chapter.url) { listState.scrollToItem(0) }
+                        LaunchedEffect(ttsIsActive, ttsParagraphIdx, chapter.url) {
+                            if (ttsIsActive) {
+                                val targetIdx = if (hasChapterTitle && ttsParagraphIdx == 0) 0 else (ttsParagraphIdx - ttsTitleOffset + 1)
+                                val maxIdx = chapter.paragraphs.size + 1
+                                runCatching { listState.animateScrollToItem(targetIdx.coerceIn(0, maxIdx)) }
+                            }
+                        }
                         var bottomOverscroll by remember(chapter.url) { mutableFloatStateOf(0f) }
                         val verticalOverscrollConnection = remember(chapter.url, chapter.nextUrl) {
                             object : NestedScrollConnection {
@@ -546,18 +587,30 @@ fun NovelReaderOverlay(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             item {
+                                val isTitleSpeaking = ttsIsActive && hasChapterTitle && ttsParagraphIdx == 0
                                 Text(
                                     text = chapter.title,
                                     fontSize = (fontSizeSp + 4f).sp,
                                     fontWeight = FontWeight.Bold,
                                     color = fgColor,
-                                    modifier = Modifier.padding(bottom = 8.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isTitleSpeaking) ttsHighlightColor else Color.Transparent)
+                                        .padding(horizontal = if (isTitleSpeaking) 6.dp else 0.dp, vertical = if (isTitleSpeaking) 4.dp else 0.dp)
+                                        .padding(bottom = 8.dp)
                                 )
                             }
-                            items(chapter.paragraphs) { para ->
+                            itemsIndexed(chapter.paragraphs) { paraIdx, para ->
+                                val isSpeaking = ttsIsActive && ttsParagraphIdx == (paraIdx + ttsTitleOffset)
                                 Text(
                                     text = "　　$para",
-                                    style = bodyStyle
+                                    style = bodyStyle,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isSpeaking) ttsHighlightColor else Color.Transparent)
+                                        .padding(horizontal = if (isSpeaking) 6.dp else 0.dp, vertical = if (isSpeaking) 3.dp else 0.dp)
                                 )
                             }
                             item {
@@ -591,6 +644,14 @@ fun NovelReaderOverlay(
                         )
                         LaunchedEffect(chapter.url) {
                             pagerState.scrollToPage(0)
+                        }
+                        LaunchedEffect(ttsIsActive, ttsParagraphIdx, pages) {
+                            if (ttsIsActive) {
+                                val targetPage = findPageForTtsSegment(pages, activeTtsSegment)
+                                if (targetPage != null && targetPage in pages.indices && targetPage != pagerState.currentPage) {
+                                    runCatching { pagerState.animateScrollToPage(targetPage) }
+                                }
+                            }
                         }
                         var edgeDragSum by remember(chapter.url, pages.size) { mutableFloatStateOf(0f) }
                         val pagerEdgeNestedScroll = remember(chapter.url, pages.size, chapter.prevUrl, chapter.nextUrl) {
@@ -652,7 +713,7 @@ fun NovelReaderOverlay(
                                         }
                                 ) {
                                     Text(
-                                        text = pageText,
+                                        text = buildHighlightedPageText(pageText, activeTtsSegment, ttsHighlightColor),
                                         style = bodyStyle,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -671,6 +732,14 @@ fun NovelReaderOverlay(
 
                     NovelPageTurnMode.SIMULATION -> {
                         var currentPage by remember(chapter.url, pages.size) { mutableIntStateOf(0) }
+                        LaunchedEffect(ttsIsActive, ttsParagraphIdx, pages) {
+                            if (ttsIsActive) {
+                                val targetPage = findPageForTtsSegment(pages, activeTtsSegment)
+                                if (targetPage != null && targetPage in pages.indices) {
+                                    currentPage = targetPage
+                                }
+                            }
+                        }
                         val dragOffset = remember { Animatable(0f) }
                         val widthPx = maxWidthPx.toFloat().coerceAtLeast(1f)
 
@@ -748,7 +817,7 @@ fun NovelReaderOverlay(
                                     .fillMaxSize()
                                     .background(bgColor)
                             ) {
-                                Text(text = underlyingText, style = bodyStyle)
+                                Text(text = buildHighlightedPageText(underlyingText, activeTtsSegment, ttsHighlightColor), style = bodyStyle)
                             }
 
                             // 顶层当前页（带模拟翻页阴影与卷边折叠感）
@@ -766,7 +835,7 @@ fun NovelReaderOverlay(
                                     .background(bgColor)
                             ) {
                                 Text(
-                                    text = pages.getOrNull(currentPage).orEmpty(),
+                                    text = buildHighlightedPageText(pages.getOrNull(currentPage).orEmpty(), activeTtsSegment, ttsHighlightColor),
                                     style = bodyStyle,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -1102,7 +1171,7 @@ fun NovelReaderOverlay(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${ttsVoice.label} · ${String.format("%.2g", ttsSpeed)}x",
+                            text = "${if (ttsEngineMode == NovelTtsEngineMode.ONLINE) "在线" else "系统"} · ${ttsVoice.label} · ${String.format("%.2g", ttsSpeed)}x",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1359,43 +1428,209 @@ fun NovelReaderOverlay(
                     TextButton(onClick = { showTtsSheet = false }) { Text("收起", maxLines = 1) }
                 }
 
-                // 预置声音
-                Text("预置声音", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                // 朗读引擎
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    NovelTtsVoice.entries.forEach { voice ->
-                        val selected = ttsVoice == voice
+                    NovelTtsEngineMode.entries.forEach { mode ->
+                        val selected = ttsEngineMode == mode
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable {
-                                    ttsVoice = voice
-                                    ttsPlayer.setVoice(voice)
-                                    if (!ttsIsActive) ttsPlayer.start(chapter.title, chapter.paragraphs)
+                                    ttsEngineMode = mode
+                                    ttsPlayer.setEngineMode(mode)
                                 }
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
                                 Text(
-                                    text = voice.label,
-                                    fontSize = 13.sp,
+                                    text = mode.label,
+                                    fontSize = 12.5.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // 音色选择（4列×2行）
+                Text(
+                    text = if (ttsEngineMode == NovelTtsEngineMode.ONLINE) "在线神经音色（8种）" else "预置音色",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NovelTtsVoice.entries.chunked(4).forEach { rowVoices ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowVoices.forEach { voice ->
+                                val selected = ttsVoice == voice
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            ttsVoice = voice
+                                            ttsPlayer.setVoice(voice)
+                                            if (!ttsIsActive) ttsPlayer.start(chapter.title, chapter.paragraphs)
+                                        }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = voice.label,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = voice.subtitle,
+                                            fontSize = 9.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (ttsEngineMode == NovelTtsEngineMode.ONLINE) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (ttsCustomApiUrl.isNotBlank()) "当前使用：自定义接口" else "当前使用：内置 Edge 神经语音（免 Key）",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { showCustomTtsApi = !showCustomTtsApi }) {
+                            Text(if (showCustomTtsApi) "收起接口" else "自定义接口", fontSize = 11.5.sp, maxLines = 1)
+                        }
+                    }
+                    if (showCustomTtsApi) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = ttsCustomApiUrl,
+                                onValueChange = { ttsCustomApiUrl = it },
+                                label = { Text("OpenAI 兼容接口地址（留空用内置）", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = ttsCustomApiKey,
+                                onValueChange = { ttsCustomApiKey = it },
+                                label = { Text("API Key（可选）", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    ttsPlayer.setCustomApiConfig(ttsCustomApiUrl, ttsCustomApiKey)
+                                    Toast.makeText(context, "已保存自定义 TTS 接口", Toast.LENGTH_SHORT).show()
+                                }) { Text("保存接口", maxLines = 1) }
+                                if (ttsCustomApiUrl.isNotBlank() || ttsCustomApiKey.isNotBlank()) {
+                                    TextButton(onClick = {
+                                        ttsCustomApiUrl = ""
+                                        ttsCustomApiKey = ""
+                                        ttsPlayer.setCustomApiConfig("", "")
+                                    }) { Text("恢复内置", color = MaterialTheme.colorScheme.error, maxLines = 1) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (ttsEngineMode == NovelTtsEngineMode.SYSTEM && ttsUsingMaleFallback) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "当前设备系统 TTS 未检测到中文男声语音包，已临时回退到「$ttsActiveVoiceLabel」。可在系统设置→文字转语音中下载/切换男声引擎，或在下方手动选择已安装语音包（对应推荐音色：${ttsVoice.edgeNeuralId}）。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+                if (ttsEngineMode == NovelTtsEngineMode.SYSTEM && ttsSystemVoices.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("系统语音包", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text("当前：$ttsActiveVoiceLabel", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val autoSelected = ttsCustomVoice.isBlank()
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (autoSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    ttsCustomVoice = ""
+                                    ttsPlayer.setCustomVoice("")
+                                }
+                        ) {
+                            Text(
+                                text = "自动匹配",
+                                fontSize = 11.5.sp,
+                                fontWeight = if (autoSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (autoSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                        ttsSystemVoices.forEach { sysVoice ->
+                            val selected = ttsCustomVoice == sysVoice.name
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        ttsCustomVoice = sysVoice.name
+                                        ttsPlayer.setCustomVoice(sysVoice.name)
+                                        if (!ttsIsActive) ttsPlayer.start(chapter.title, chapter.paragraphs)
+                                    }
+                            ) {
                                 Text(
-                                    text = voice.subtitle,
-                                    fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = sysVoice.label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                 )
                             }
                         }
@@ -1800,4 +2035,44 @@ private fun paginateChapter(
         pages.add(current.toString())
     }
     return if (pages.isEmpty()) listOf(title) else pages
+}
+
+private fun findPageForTtsSegment(pages: List<String>, activeSegment: String?): Int? {
+    val seg = activeSegment?.trim().orEmpty()
+    if (seg.isEmpty() || pages.isEmpty()) return null
+    val exactIdx = pages.indexOfFirst { it.contains(seg) }
+    if (exactIdx >= 0) return exactIdx
+    if (seg.length > 14) {
+        val probe = seg.take(14)
+        val partialIdx = pages.indexOfFirst { it.contains(probe) }
+        if (partialIdx >= 0) return partialIdx
+    }
+    return null
+}
+
+private fun buildHighlightedPageText(
+    pageText: String,
+    activeSegment: String?,
+    highlightColor: Color
+): AnnotatedString {
+    val seg = activeSegment?.trim().orEmpty()
+    if (seg.isEmpty() || pageText.isEmpty()) return AnnotatedString(pageText)
+    var start = pageText.indexOf(seg)
+    var length = seg.length
+    if (start < 0 && seg.length > 14) {
+        val probe = seg.take(14)
+        start = pageText.indexOf(probe)
+        if (start >= 0) {
+            val endNl = pageText.indexOf("\n\n", start)
+            length = if (endNl > start) (endNl - start) else (pageText.length - start)
+        }
+    }
+    if (start < 0 || start + length > pageText.length) return AnnotatedString(pageText)
+    return buildAnnotatedString {
+        append(pageText.substring(0, start))
+        withStyle(SpanStyle(background = highlightColor)) {
+            append(pageText.substring(start, start + length))
+        }
+        append(pageText.substring(start + length))
+    }
 }

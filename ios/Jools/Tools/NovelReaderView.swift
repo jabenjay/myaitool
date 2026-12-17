@@ -41,6 +41,9 @@ struct NovelReaderView: View {
     @State private var cacheCountInput = "50"
     @State private var toastText: String?
     @StateObject private var ttsPlayer = NovelTtsPlayer()
+    @State private var showCustomTtsApi = false
+    @State private var customTtsUrlInput = ""
+    @State private var customTtsKeyInput = ""
     @State private var showTtsSheet = false
     @State private var ttsTimerOption: NovelTtsTimerOption = .none
     @State private var ttsRemainingSec: Int = 0
@@ -138,6 +141,11 @@ struct NovelReaderView: View {
             if tocList.isEmpty && initialSource == nil && chapter.url.hasPrefix("http") {
                 ensureTocLoaded()
             }
+            customTtsUrlInput = ttsPlayer.customApiUrl
+            customTtsKeyInput = ttsPlayer.customApiKey
+            ttsPlayer.onError = { msg in
+                toastText = msg
+            }
             ttsPlayer.onChapterFinished = {
                 if ttsTimerOption == .chapterEnd {
                     ttsPlayer.stop()
@@ -177,22 +185,93 @@ struct NovelReaderView: View {
         }
     }
 
+    private var hasChapterTitle: Bool {
+        !chapter.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var ttsTitleOffset: Int {
+        hasChapterTitle ? 1 : 0
+    }
+
+    private var activeTtsSegment: String? {
+        guard ttsPlayer.isActive else { return nil }
+        let idx = ttsPlayer.currentParagraphIndex
+        if hasChapterTitle && idx == 0 { return chapter.title }
+        let pIdx = idx - ttsTitleOffset
+        guard pIdx >= 0 && pIdx < chapter.paragraphs.count else { return nil }
+        return chapter.paragraphs[pIdx]
+    }
+
+    private var ttsHighlightColor: Color {
+        Color.accentColor.opacity(0.22)
+    }
+
+    private func findPageForTtsSegment(pages: [String], segment: String?) -> Int? {
+        guard let raw = segment?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty, !pages.isEmpty else { return nil }
+        if let exact = pages.firstIndex(where: { $0.contains(raw) }) { return exact }
+        if raw.count > 14 {
+            let probe = String(raw.prefix(14))
+            if let partial = pages.firstIndex(where: { $0.contains(probe) }) { return partial }
+        }
+        return nil
+    }
+
+    private func highlightedText(_ pageText: String) -> Text {
+        guard let raw = activeTtsSegment?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty, !pageText.isEmpty else {
+            return Text(pageText)
+        }
+        var matchRange = pageText.range(of: raw)
+        if matchRange == nil && raw.count > 14 {
+            let probe = String(raw.prefix(14))
+            if let pRange = pageText.range(of: probe) {
+                if let nlRange = pageText.range(of: "\n\n", range: pRange.lowerBound..<pageText.endIndex) {
+                    matchRange = pRange.lowerBound..<nlRange.lowerBound
+                } else {
+                    matchRange = pRange.lowerBound..<pageText.endIndex
+                }
+            }
+        }
+        guard let range = matchRange else { return Text(pageText) }
+        var attr = AttributedString(pageText)
+        if let aStart = AttributedString.Index(range.lowerBound, within: attr),
+           let aEnd = AttributedString.Index(range.upperBound, within: attr) {
+            attr[aStart..<aEnd].backgroundColor = ttsHighlightColor
+        }
+        return Text(attr)
+    }
+
     @ViewBuilder
     private func readerContent(pages: [String], width: CGFloat) -> some View {
         switch turnMode {
         case .vertical:
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    Text(chapter.title)
-                        .font(.system(size: fontSize + 4, weight: .bold))
-                        .foregroundColor(readerTheme.fgColor)
-                        .padding(.bottom, 6)
-                    ForEach(Array(chapter.paragraphs.enumerated()), id: \.offset) { _, para in
-                        Text("　　\(para)")
-                            .font(.system(size: fontSize))
-                            .lineSpacing(fontSize * 0.55)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        let isTitleSpeaking = ttsPlayer.isActive && hasChapterTitle && ttsPlayer.currentParagraphIndex == 0
+                        Text(chapter.title)
+                            .font(.system(size: fontSize + 4, weight: .bold))
                             .foregroundColor(readerTheme.fgColor)
-                    }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, isTitleSpeaking ? 6 : 0)
+                            .padding(.vertical, isTitleSpeaking ? 4 : 0)
+                            .background(isTitleSpeaking ? ttsHighlightColor : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .padding(.bottom, 6)
+                            .id(0)
+                        ForEach(Array(chapter.paragraphs.enumerated()), id: \.offset) { paraIdx, para in
+                            let segIdx = paraIdx + ttsTitleOffset
+                            let isSpeaking = ttsPlayer.isActive && ttsPlayer.currentParagraphIndex == segIdx
+                            Text("　　\(para)")
+                                .font(.system(size: fontSize))
+                                .lineSpacing(fontSize * 0.55)
+                                .foregroundColor(readerTheme.fgColor)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, isSpeaking ? 6 : 0)
+                                .padding(.vertical, isSpeaking ? 3 : 0)
+                                .background(isSpeaking ? ttsHighlightColor : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .id(segIdx)
+                        }
                     HStack {
                         Button("上一章") { loadChapter(url: chapter.prevUrl, direction: "prev") }
                             .disabled(chapter.prevUrl == nil && onWebViewLoadChapter == nil)
@@ -200,9 +279,17 @@ struct NovelReaderView: View {
                         Button("下一章") { loadChapter(url: chapter.nextUrl, direction: "next") }
                             .disabled(chapter.nextUrl == nil && onWebViewLoadChapter == nil)
                     }
-                    .padding(.vertical, 20)
+                        .padding(.vertical, 20)
+                    }
+                    .padding(.vertical, 8)
                 }
-                .padding(.vertical, 8)
+                .onChange(of: ttsPlayer.currentParagraphIndex) { newIdx in
+                    if ttsPlayer.isActive {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(newIdx, anchor: .center)
+                        }
+                    }
+                }
             }
             .contentShape(Rectangle())
             .onTapGesture {
@@ -223,7 +310,7 @@ struct NovelReaderView: View {
             ZStack(alignment: .bottomTrailing) {
                 TabView(selection: $currentPage) {
                     ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageText in
-                        Text(pageText)
+                        highlightedText(pageText)
                             .font(.system(size: fontSize))
                             .lineSpacing(fontSize * 0.55)
                             .foregroundColor(readerTheme.fgColor)
@@ -244,6 +331,11 @@ struct NovelReaderView: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
+                .onChange(of: ttsPlayer.currentParagraphIndex) { _ in
+                    if ttsPlayer.isActive, let target = findPageForTtsSegment(pages: pages, segment: activeTtsSegment), target != currentPage {
+                        withAnimation(.easeInOut(duration: 0.2)) { currentPage = target }
+                    }
+                }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 24)
                         .onEnded { value in
@@ -272,7 +364,7 @@ struct NovelReaderView: View {
 
             ZStack(alignment: .bottomTrailing) {
                 readerTheme.bgColor
-                Text(underlying)
+                highlightedText(underlying)
                     .font(.system(size: fontSize))
                     .lineSpacing(fontSize * 0.55)
                     .foregroundColor(readerTheme.fgColor)
@@ -280,7 +372,7 @@ struct NovelReaderView: View {
 
                 ZStack(alignment: .trailing) {
                     readerTheme.bgColor
-                    Text(pages[safeIdx])
+                    highlightedText(pages[safeIdx])
                         .font(.system(size: fontSize))
                         .lineSpacing(fontSize * 0.55)
                         .foregroundColor(readerTheme.fgColor)
@@ -332,6 +424,11 @@ struct NovelReaderView: View {
                     .font(.system(size: 11))
                     .foregroundColor(readerTheme.subFgColor)
                     .padding(.bottom, 4)
+            }
+            .onChange(of: ttsPlayer.currentParagraphIndex) { _ in
+                if ttsPlayer.isActive, let target = findPageForTtsSegment(pages: pages, segment: activeTtsSegment), target != currentPage {
+                    currentPage = target
+                }
             }
         }
     }
@@ -896,7 +993,7 @@ struct NovelReaderView: View {
                 .font(.system(size: 16))
                 .foregroundColor(.accentColor)
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(ttsPlayer.selectedVoice.label) · \(String(format: "%.2g", ttsPlayer.speedMultiplier))x")
+                Text("\(ttsPlayer.engineMode == .online ? "在线" : "系统") · \(ttsPlayer.selectedVoice.label) · \(String(format: "%.2g", ttsPlayer.speedMultiplier))x")
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 let timerNote: String = {
@@ -946,9 +1043,28 @@ struct NovelReaderView: View {
                         .foregroundColor(.secondary)
                         .lineLimit(1)
 
-                    Text("预置声音")
-                        .font(.system(size: 14, weight: .semibold))
                     HStack(spacing: 8) {
+                        ForEach(NovelTtsEngineMode.allCases, id: \.rawValue) { mode in
+                            let selected = ttsPlayer.engineMode == mode
+                            Button {
+                                ttsPlayer.setEngineMode(mode)
+                            } label: {
+                                Text(mode.label)
+                                    .font(.system(size: 13, weight: selected ? .bold : .medium))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(selected ? Color.accentColor.opacity(0.16) : Color(.secondarySystemGroupedBackground))
+                                    .foregroundColor(selected ? .accentColor : .primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Text(ttsPlayer.engineMode == .online ? "在线神经音色（8种）" : "预置音色")
+                        .font(.system(size: 14, weight: .semibold))
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 8) {
                         ForEach(NovelTtsVoice.allCases, id: \.rawValue) { voice in
                             let selected = ttsPlayer.selectedVoice == voice
                             Button {
@@ -957,23 +1073,126 @@ struct NovelReaderView: View {
                                     ttsPlayer.start(chapterTitle: chapter.title, bodyParagraphs: chapter.paragraphs)
                                 }
                             } label: {
-                                VStack(spacing: 4) {
+                                VStack(spacing: 3) {
                                     Text(voice.label)
-                                        .font(.system(size: 13, weight: selected ? .bold : .medium))
+                                        .font(.system(size: 12, weight: selected ? .bold : .medium))
                                         .lineLimit(1)
                                     Text(voice.subtitle)
-                                        .font(.system(size: 10.5))
+                                        .font(.system(size: 9.5))
                                         .foregroundColor(.secondary)
                                         .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .padding(.horizontal, 6)
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 4)
                                 .background(selected ? Color.accentColor.opacity(0.16) : Color(.secondarySystemGroupedBackground))
                                 .foregroundColor(selected ? .accentColor : .primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
                             }
                             .buttonStyle(.plain)
+                        }
+                    }
+
+                    if ttsPlayer.engineMode == .online {
+                        HStack {
+                            Text(ttsPlayer.customApiUrl.isEmpty ? "当前使用：内置 Edge 神经语音（免 Key）" : "当前使用：自定义接口")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button(showCustomTtsApi ? "收起接口" : "自定义接口") {
+                                showCustomTtsApi.toggle()
+                            }
+                            .font(.system(size: 12))
+                        }
+                        if showCustomTtsApi {
+                            VStack(spacing: 8) {
+                                TextField("OpenAI 兼容接口地址（留空用内置）", text: $customTtsUrlInput)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12.5))
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                                SecureField("API Key（可选）", text: $customTtsKeyInput)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12.5))
+                                HStack {
+                                    Button("保存接口") {
+                                        ttsPlayer.setCustomApiConfig(url: customTtsUrlInput, apiKey: customTtsKeyInput)
+                                        toastText = "已保存自定义 TTS 接口"
+                                    }
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    Spacer()
+                                    if !customTtsUrlInput.isEmpty || !customTtsKeyInput.isEmpty {
+                                        Button("恢复内置") {
+                                            customTtsUrlInput = ""
+                                            customTtsKeyInput = ""
+                                            ttsPlayer.setCustomApiConfig(url: "", apiKey: "")
+                                        }
+                                        .font(.system(size: 12.5))
+                                        .foregroundColor(.red)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if ttsPlayer.engineMode == .system && ttsPlayer.usingMaleFallback {
+                        Text("当前设备未下载中文男声语音包，已临时回退到「\(ttsPlayer.activeVoiceLabel)」。请前往系统 设置 → 辅助功能 → 朗读内容 → 声音 → 中文 下载男声（如增强版男声），或在下方手动选择已安装语音包（对应推荐音色：\(ttsPlayer.selectedVoice.edgeNeuralId)）。")
+                            .font(.system(size: 12))
+                            .foregroundColor(.orange)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    if ttsPlayer.engineMode == .system && !ttsPlayer.availableVoices.isEmpty {
+                        HStack {
+                            Text("系统语音包")
+                                .font(.system(size: 14, weight: .semibold))
+                            Spacer()
+                            Text("当前：\(ttsPlayer.activeVoiceLabel)")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                let autoSel = ttsPlayer.customVoiceId.isEmpty
+                                Button {
+                                    ttsPlayer.setCustomVoice("")
+                                } label: {
+                                    Text("自动匹配")
+                                        .font(.system(size: 12, weight: autoSel ? .bold : .regular))
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(autoSel ? Color.accentColor.opacity(0.16) : Color(.secondarySystemGroupedBackground))
+                                        .foregroundColor(autoSel ? .accentColor : .primary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                .buttonStyle(.plain)
+
+                                ForEach(ttsPlayer.availableVoices) { sysVoice in
+                                    let sel = ttsPlayer.customVoiceId == sysVoice.id
+                                    Button {
+                                        ttsPlayer.setCustomVoice(sysVoice.id)
+                                        if !ttsPlayer.isActive {
+                                            ttsPlayer.start(chapterTitle: chapter.title, bodyParagraphs: chapter.paragraphs)
+                                        }
+                                    } label: {
+                                        Text(sysVoice.label)
+                                            .font(.system(size: 12, weight: sel ? .bold : .regular))
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(sel ? Color.accentColor.opacity(0.16) : Color(.secondarySystemGroupedBackground))
+                                            .foregroundColor(sel ? .accentColor : .primary)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                     }
 
