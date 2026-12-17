@@ -908,7 +908,7 @@ struct BrowserView: View {
                         wv.evaluateJavaScript(clickTocJs, completionHandler: nil)
                     }
                     Task { @MainActor in
-                        let extractTocJs = """
+                        let extractTocJs = #"""
                         (function() {
                             var out = [];
                             var seen = {};
@@ -939,7 +939,7 @@ struct BrowserView: View {
                             }
                             return JSON.stringify(out);
                         })();
-                        """
+                        """#
                         var found: [LegadoTocChapter] = []
                         for attempt in 0..<8 {
                             try? await Task.sleep(nanoseconds: attempt == 0 ? 700_000_000 : 500_000_000)

@@ -859,7 +859,7 @@ final class NovelReaderManager {
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             return []
         }
-        let html = decodeHTML(data: data, response: resp)
+        let html = decodeHTML(data: data, contentType: http.value(forHTTPHeaderField: "Content-Type") ?? "")
         let base = URL(string: tocUrl)
 
         if let jsonRe = try? NSRegularExpression(pattern: "\"itemId\"\\s*:\\s*\"?(\\d+)\"?[^}]*?\"title\"\\s*:\\s*\"([^\"]+)\""),
