@@ -4028,7 +4028,7 @@ fun BrowserScreen(
                                 }
                             }
                             val fqBookId = fqBookIdRaw?.trim()?.trim('"').orEmpty()
-                            if (fqBookId.matches(Regex("^\d+$"))) {
+                            if (fqBookId.isNotEmpty() && fqBookId.all { it.isDigit() }) {
                                 val apiToc = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                     NovelReaderManager.fetchToc("https://fanqienovel.com/page/$fqBookId", savedChapterUrl)
                                 }
